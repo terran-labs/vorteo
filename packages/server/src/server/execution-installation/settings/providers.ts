@@ -461,6 +461,8 @@ interface PluginProviderEnrollment {
   serverId: string;
   plugins: readonly PluginListItem[];
   providers: ProviderOverrides;
+  /** Told the definition id of each registration left out because its id is already taken. */
+  onConflict?: (id: string) => void;
 }
 
 function approvedPluginRegistration(plugin: PluginListItem, input: PluginProviderEnrollment) {
@@ -484,12 +486,17 @@ function approvedPluginRegistration(plugin: PluginListItem, input: PluginProvide
     : isDeepStrictEqual(approved.source, plugin.resolvedSource);
 }
 
-function canBindPluginProvider(id: string, plugin: PluginListItem, providers: ProviderOverrides) {
+/** "conflict" when a local account or another runtime already holds the registration's id. */
+function pluginProviderBinding(
+  id: string,
+  plugin: PluginListItem,
+  providers: ProviderOverrides,
+): boolean | "conflict" {
   const local = localProvider(providers, id);
   if (!local) return plugin.builtin === true;
   if (local.removed) return false;
   if (local.extends || local.installationAccountId || resolveProviderType(id, providers) !== id)
-    throw new Error("Plugin provider has a conflicting local account or runtime binding");
+    return "conflict";
   return true;
 }
 
@@ -500,18 +507,26 @@ export function enrollInstallationPluginProviders(
   for (const plugin of input.plugins) {
     if (!approvedPluginRegistration(plugin, input)) continue;
     for (const registration of plugin.providers ?? []) {
-      if (!canBindPluginProvider(registration.id, plugin, input.providers)) continue;
+      const id = `plugin/${encodeURIComponent(plugin.id)}/${encodeURIComponent(registration.id)}`;
+      const binding = pluginProviderBinding(registration.id, plugin, input.providers);
+      // A local account or another runtime already uses this id here. The registration is
+      // left out and named. It once failed the whole environment, which then received no
+      // shared settings at all. Leaving it out adds no binding, so it allows nothing new.
+      if (binding === "conflict") input.onConflict?.(id);
+      if (binding !== true) continue;
       const bound = definitions.find((entry) => entry.bindings[input.serverId] === registration.id);
       if (bound) continue;
-      const id = `plugin/${encodeURIComponent(plugin.id)}/${encodeURIComponent(registration.id)}`;
       const existing = definitions.find((entry) => entry.id === id);
       if (existing) {
+        // The shared catalog holds another kind of provider under this identity.
         if (
           existing.accountId ||
           existing.accountSetup ||
           existing.providerType !== registration.id
-        )
-          throw new Error("Plugin provider has a conflicting shared identity");
+        ) {
+          input.onConflict?.(id);
+          continue;
+        }
         existing.bindings[input.serverId] = registration.id;
       } else {
         definitions.push({

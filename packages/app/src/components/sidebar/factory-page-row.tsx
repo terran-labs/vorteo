@@ -8,7 +8,7 @@ import {
   type CardHeaderSummary,
   type CardTriagePill,
 } from "@/agent-stream/card-triage-strip";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { allFactoriesOverviewRoute } from "@/screens/factory/routes";
 import type { Theme } from "@/styles/theme";
 import { useAllFactories } from "./factory-all-section";
@@ -68,6 +68,10 @@ export function useAllFactoriesLink({ onBeforeNavigate }: { onBeforeNavigate?: (
   label: string;
   /** The state, unless on, and the counts of issues; null with nothing to say. */
   status: ReactNode;
+  /** The issues counted, together, where there is room for one number. */
+  total: number;
+  /** The state `status` names; null for simply on. */
+  notOn: StatusBadgeVariant | null;
   open: () => void;
 } {
   const { t } = useTranslation();
@@ -113,6 +117,8 @@ export function useAllFactoriesLink({ onBeforeNavigate }: { onBeforeNavigate?: (
     title,
     label: `${title} (${stateLabel}${issues.length > 0 ? ` · ${pipeline}` : ""})`,
     status,
+    total: active + queued,
+    notOn: quiet ? null : variant,
     open,
   };
 }
@@ -123,7 +129,9 @@ export function SidebarAllFactoriesPageRow({
 }: {
   onBeforeNavigate?: () => void;
 }) {
-  const { shown, selected, title, label, status, open } = useAllFactoriesLink({ onBeforeNavigate });
+  const { shown, selected, title, label, status, total, notOn, open } = useAllFactoriesLink({
+    onBeforeNavigate,
+  });
   if (!shown) return null;
   return (
     <SidebarPageRow
@@ -134,6 +142,8 @@ export function SidebarAllFactoriesPageRow({
       testID={TEST_ID}
       icon={selected ? selectedIcon : calmIcon}
       trailing={status}
+      total={total}
+      state={notOn}
     />
   );
 }

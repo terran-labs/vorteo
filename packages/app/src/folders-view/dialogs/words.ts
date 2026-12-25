@@ -21,6 +21,11 @@ export const DROP_HOST_OFFLINE =
 export const DROP_HOST_KEEPS_NO_SPOTS =
   "Update the Host that keeps the sidebar to keep a thread where you put it.";
 export const MOVE_DONE = "Moved";
+/** What moved and into which folder, or null for the top level. */
+export function moveDoneMessage(name: string | undefined, folder: string | null | undefined) {
+  if (!name || folder === undefined) return MOVE_DONE;
+  return `Moved “${name}” to ${folder ?? "the top level"}`;
+}
 export const MOVE_UNDO = "Undo";
 export const MOVE_UNDO_FAILED = "That could not be undone.";
 export const TIDY_TITLE = "Tidy folders";

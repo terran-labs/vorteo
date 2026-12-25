@@ -97,6 +97,7 @@ function RestartMenu({
         </TooltipContent>
       </Tooltip>
       <AdaptiveModalSheet
+        compactFullScreen
         visible={visible}
         header={header}
         onClose={close}
@@ -232,7 +233,12 @@ function EnvironmentDiagnostics({
             Full status
           </Button>
           <SettingsStatusLine message="Logs are available on the computer running this environment." />
-          <AdaptiveModalSheet visible={fullStatus} header={fullStatusHeader} onClose={closeStatus}>
+          <AdaptiveModalSheet
+            compactFullScreen
+            visible={fullStatus}
+            header={fullStatusHeader}
+            onClose={closeStatus}
+          >
             <Text selectable style={settingsStyles.rowHint}>
               {JSON.stringify(status, null, 2)}
             </Text>

@@ -12,6 +12,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
 import { Button } from "@/components/ui/button";
 import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -804,6 +805,7 @@ export function ExpandedOpenQuestionsWorkspace({
 }) {
   const answeredServerId = serverId ?? entries[0]?.serverId;
   const compact = useIsCompactFormFactor();
+  const fullScreenSheet = useIsInsideFullScreenSheet();
   const ownFilter = useQuestionFilter(entries);
   const filter = filterProp ?? ownFilter;
   const { bucket } = filter;
@@ -867,6 +869,7 @@ export function ExpandedOpenQuestionsWorkspace({
           style={styles.paneScroll}
           contentContainerStyle={showPager ? styles.mainContentWithPager : styles.mainContent}
           keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets={fullScreenSheet}
           onLayout={handleListLayout}
           onScroll={handleScroll}
           scrollEventThrottle={64}
@@ -1037,6 +1040,7 @@ export function ExpandedOpenQuestionsModal({
       visible={visible}
       onClose={onClose}
       header={header}
+      compactFullScreen
       snapPoints={FULL_SHEET_SNAP_POINTS}
       desktopMaxWidth={1680}
       desktopHeight="100%"

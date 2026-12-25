@@ -1048,6 +1048,7 @@ export function QuestionMediaGalleryModal({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       onClose={onClose}
       header={header}

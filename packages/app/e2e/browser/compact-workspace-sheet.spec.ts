@@ -18,7 +18,7 @@ import {
   expectOpenTabCount,
   openSheetAsTab,
   expectDeclinedDiscardPrompt,
-  expectSheetAtSnap,
+  expectSheetCoversPage,
   replaceSheetFileText,
   selectTabFromSwitcher,
   sheet,
@@ -71,7 +71,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
       const fileSheet = sheet(page, "linked.ts");
       await expect(fileSheet).toBeVisible();
       await expect(fileSheet.getByText("three")).toBeVisible();
-      await expectSheetAtSnap(page, "linked.ts");
+      await expectSheetCoversPage(page, "linked.ts");
       await expect(
         sheetHeader(page, "linked.ts").getByRole("button", { name: "Open as tab" }),
       ).toHaveCount(0);
@@ -90,7 +90,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
 
       const childSheet = sheet(page, child.title);
       await expect(childSheet).toBeVisible();
-      await expectSheetAtSnap(page, child.title);
+      await expectSheetCoversPage(page, child.title);
       await expectOneSheetOpen(page);
       await expect(childSheet.getByRole("textbox", { name: "Message agent..." })).toHaveCount(0);
       // The composer's model, thinking, and mode stand in for it, resolved the same way. An idle
@@ -117,7 +117,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
     await test.step("the parent box in a subagent's sheet closes it onto the parent", async () => {
       await openSubagentFromCompactTrack(page, child.id);
       const childSheet = sheet(page, child.title);
-      await expectSheetAtSnap(page, child.title);
+      await expectSheetCoversPage(page, child.title);
       await expect(childSheet.getByTestId("composer-parent-agent-pill")).toHaveCount(0);
       await childSheet.getByTestId("parent-agent-callout-open").click();
       await expect(childSheet).toHaveCount(0);
@@ -130,7 +130,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
       const childSheet = sheet(page, child.title);
       await openSubagentFromCompactTrack(page, grandchild.id, childSheet);
       const grandchildSheet = sheet(page, grandchild.title);
-      await expectSheetAtSnap(page, grandchild.title);
+      await expectSheetCoversPage(page, grandchild.title);
       await expect(grandchildSheet.getByTestId("parent-agent-callout")).toContainText(child.title);
 
       await grandchildSheet.getByTestId("parent-agent-callout-open").click();
@@ -146,7 +146,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
 
     await test.step("Open as tab promotes the subagent and closes its standalone sheet", async () => {
       await openSubagentFromCompactTrack(page, child.id);
-      await expectSheetAtSnap(page, child.title);
+      await expectSheetCoversPage(page, child.title);
       await openSheetAsTab(page, child.title);
       await expectNoSheetOpen(page);
       await expectOpenTabCount(page, 2);
@@ -177,7 +177,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
       await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
 
       await openSubagentFromCompactTrack(page, child.id);
-      await expectSheetAtSnap(page, child.title);
+      await expectSheetCoversPage(page, child.title);
       await dismissSheetToCard(page, child.title);
       await expectSubagentRowVisible(page, child.id);
       await expectNoSheetOpen(page);
@@ -192,8 +192,6 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
       await replaceSheetFileText(page, "linked.ts", "edited in the sheet");
       await gate.waitForHeldClientRequest();
 
-      await expectDeclinedDiscardPrompt(page, () => tapSheetBackdrop(page));
-      await expect(fileSheet.locator(".cm-content")).toHaveText("edited in the sheet");
       await expectDeclinedDiscardPrompt(page, () =>
         sheetHeader(page, "linked.ts").getByRole("button", { name: "Close" }).click(),
       );

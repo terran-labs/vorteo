@@ -27,7 +27,12 @@ import {
   supervisorAnswerLabel,
   triageReviewerLabel,
 } from "./model";
-import { buildOwnerWaitIndex, isWaitingForOwner, ownerWaitTotal } from "./owner-wait";
+import {
+  buildOwnerWaitIndex,
+  isWaitingForOwner,
+  ownerWaitTotal,
+  ownerWaitUnderThreads,
+} from "./owner-wait";
 
 function question(id: string, overrides: Partial<AgentQuestion> = {}): AgentQuestion {
   return {
@@ -947,6 +952,12 @@ test("a parent row counts what waits for the owner beneath it, exactly as the gl
   expect(isWaitingForOwner(index.get("reviewed"))).toBe(false);
   expect(isWaitingForOwner(index.get("leaving"))).toBe(false);
   expect(isWaitingForOwner(index.get("stranger"))).toBe(false);
+
+  // An archive warns with the same number: a chosen thread beneath another is not counted twice.
+  const underThreads = (threadIds: string[]) =>
+    ownerWaitUnderThreads({ agents: agents as never, threadIds });
+  expect(underThreads(["parent", "child"])).toBe(4);
+  expect(underThreads(["grandchild", "stranger"])).toBe(2);
 
   // The same threads through the global list: the provider's prompt is listed, and the total
   // equals what the top-level rows add up to.

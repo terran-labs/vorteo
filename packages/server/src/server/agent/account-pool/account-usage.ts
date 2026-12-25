@@ -233,7 +233,8 @@ function sampleMetadata(
   const ageMs = Number.isFinite(age) && age >= 0 ? age : null;
   const maxAge = provider === "antigravity" ? GOOGLE_MAX_AGE_MS : ACCOUNT_READING_MAX_AGE_MS;
   const observed = raw.details?.some((detail) => detail.id === "claude-limit-observation");
-  const source = observed ? "from_limit_message" : "provider";
+  let source = observed ? "from_limit_message" : "provider";
+  if (raw.resetAppliedAt) source = "from_reset";
   const markedSignedOut = "signedOutSince" in raw && typeof raw.signedOutSince === "string";
   if (raw.authRecovery || markedSignedOut) {
     return { ageMs, reason: "signed_out", source, reading: null, stale: false };
@@ -241,11 +242,13 @@ function sampleMetadata(
   if (raw.status !== "available")
     return { ageMs, reason: "unavailable", source, reading: null, stale: false };
   if (ageMs === null) return { ageMs, reason: "stale", source, reading: null, stale: false };
-  // An old reading, or one a throttled refresh could not replace, keeps its numbers. A window
-  // whose reset has passed is dropped when it is read, so only numbers still in force remain.
-  if (ageMs > maxAge) return { ageMs, reason: "stale", source, reading: raw, stale: true };
-  if (raw.details?.some((detail) => detail.id.endsWith("-rate-limited")))
-    return { ageMs, reason: "rate_limited", source, reading: raw, stale: true };
+  // An old reading keeps its numbers. A window whose reset has passed is dropped when it is read,
+  // so only numbers still in force remain. A refused check does not age the reading before it.
+  if (ageMs > maxAge) {
+    const throttled = raw.details?.some((detail) => detail.id.endsWith("-rate-limited"));
+    const reason = throttled ? "rate_limited" : "stale";
+    return { ageMs, reason, source, reading: raw, stale: true };
+  }
   return { ageMs, source, reason: null, reading: raw, stale: false };
 }
 

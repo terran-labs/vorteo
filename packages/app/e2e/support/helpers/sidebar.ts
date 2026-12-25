@@ -227,8 +227,8 @@ export async function pinWorkspaceFromSidebar(page: Page, workspaceId: string): 
 }
 
 export async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<void> {
-  // A clean workspace archives with no prompt. Managed worktree backing may raise
-  // a browser confirm for unsynced work, so accept it when present.
+  // An empty, clean workspace archives with no prompt. One with threads, or a worktree with
+  // unsynced work, raises a browser confirm, so accept it when present.
   page.once("dialog", (dialog) => void dialog.accept());
   await clickArchiveWorkspaceMenuItem(page, workspaceId);
 }

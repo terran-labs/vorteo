@@ -33,7 +33,7 @@ import { currentPageId, isSubPageOpen } from "./menu-navigation";
 import { AnchoredSurface, MenuOverlay } from "./menu-overlay";
 import { isHoverPointer } from "./menu-pointer";
 import { getMenuSheetBottomPadding } from "./menu-sheet-layout";
-import type { Alignment, Placement } from "../anchor";
+import type { Alignment, Placement, Rect } from "../anchor";
 import type { KeyboardFocusScope } from "@/keyboard/actions";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
@@ -113,6 +113,8 @@ export interface MenuSurfaceProps {
   sheetTitle?: string;
   /** Controls on the right of the sheet's root title. */
   sheetTrailing?: ReactNode;
+  /** Opens the popover here instead of at the trigger, for a right click on the trigger's row. */
+  anchorRect?: Rect | null;
   side?: Placement;
   align?: Alignment;
   offset?: number;
@@ -215,6 +217,7 @@ function useSubAnchors(): {
 function MenuPopoverSurface({
   children,
   pages = [],
+  anchorRect = null,
   side = "bottom",
   align = "start",
   offset = 4,
@@ -275,7 +278,7 @@ function MenuPopoverSurface({
           <AnchoredSurface
             open={menu.open}
             onClose={handleClose}
-            anchorRect={menu.anchorRect}
+            anchorRect={anchorRect ?? menu.anchorRect}
             anchorRef={menu.triggerRef}
             side={side}
             align={align}

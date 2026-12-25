@@ -256,6 +256,7 @@ describe("the folder sidebar's rows", () => {
         filed("below", "lead", { starterId: "busy-1", state: "running" }),
         filed("busy-2", "lead", { starterId: "coordinator", state: "running" }),
         filed("busy-3", "lead", { starterId: "coordinator", state: "running" }),
+        filed("run", "lead", { starterId: "coordinator", state: "running", isRun: true }),
       ],
     });
     const rows = flattenFolderTree(built);
@@ -264,6 +265,7 @@ describe("the folder sidebar's rows", () => {
         groupOf: (entry) => (entry.state === "needs_input" ? 0 : 2),
         needsYou: (entry) => entry.state === "needs_input",
         isWorking: (entry) => entry.state === "running",
+        isAlwaysShown: (entry) => entry.isRun === true,
         limit: 2,
         filterMinimum: 4,
         filterOf: () => filter,
@@ -280,8 +282,10 @@ describe("the folder sidebar's rows", () => {
       key("below"),
       key("busy-2"),
       "more:1",
+      // A run of a graph that is going is never kept back.
+      key("run"),
     ]);
-    expect(shown("all", true).slice(-2)).toEqual([key("busy-3"), "more:0"]);
+    expect(shown("all", true).slice(-3)).toEqual([key("busy-3"), key("run"), "more:0"]);
     expect(shown("needYou")).toEqual(["folder:lead", key("coordinator"), choices, key("asks")]);
   });
 

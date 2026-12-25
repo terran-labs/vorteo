@@ -143,6 +143,11 @@ import {
 import { useWorkspace } from "@/stores/session-store-hooks";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import {
+  confirmArchiveOverWaitingQuestions,
+  waitingQuestionsUnderAddresses,
+  withWaitingQuestionsWarning,
+} from "@/open-questions/archive-questions";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
@@ -2123,6 +2128,14 @@ function WorkspaceScreenContent({
           }
         }
 
+        // Closing this tab archives the thread: ask first when questions wait on it or beneath it.
+        if (
+          closePolicy.kind !== "layout-only" &&
+          !(await confirmArchiveOverWaitingQuestions(executionServerId, [agentId]))
+        ) {
+          return;
+        }
+
         setHoveredCloseTabKey((current) => (current === tabId ? null : current));
         if (persistenceKey) {
           closeWorkspaceTabWithCleanup({
@@ -2367,16 +2380,27 @@ function WorkspaceScreenContent({
           }).modified,
       ).length;
       const bulkMessage = buildBulkCloseConfirmationMessage(groups, bulkCloseConfirmationLabels);
-      const confirmed = await confirmDialog({
-        title,
-        message:
-          modifiedCount > 0
-            ? `${bulkMessage}\n\n${t("workspace.tabs.confirmations.bulkUnsaved", { count: modifiedCount })}`
-            : bulkMessage,
-        confirmLabel: t("workspace.tabs.confirmations.close"),
-        cancelLabel: t("workspace.tabs.confirmations.cancel"),
-        destructive: true,
-      });
+      const waitingQuestions = waitingQuestionsUnderAddresses(
+        groups.archiveAgentTabs.map(({ agentId }) => ({
+          serverId: agentEnvironment(agentId),
+          agentId,
+        })),
+      );
+      const confirmed = await confirmDialog(
+        withWaitingQuestionsWarning(
+          {
+            title,
+            message:
+              modifiedCount > 0
+                ? `${bulkMessage}\n\n${t("workspace.tabs.confirmations.bulkUnsaved", { count: modifiedCount })}`
+                : bulkMessage,
+            confirmLabel: t("workspace.tabs.confirmations.close"),
+            cancelLabel: t("workspace.tabs.confirmations.cancel"),
+            destructive: true,
+          },
+          waitingQuestions,
+        ),
+      );
       if (!confirmed) {
         return false;
       }

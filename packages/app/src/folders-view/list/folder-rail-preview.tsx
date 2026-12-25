@@ -386,7 +386,7 @@ export function FolderRowHoverCard({
   name: string;
   /** False for an empty folder, which has nothing to show. */
   hasContents: boolean;
-  /** Closes the panel and keeps it closed, as while the row's right-click menu is open. */
+  /** Closes the panel and keeps it closed, as while the row's menu is open. */
   disabled?: boolean;
   /** The folder's row. Optional only so the list can pass it as an element child. */
   children?: ReactElement;

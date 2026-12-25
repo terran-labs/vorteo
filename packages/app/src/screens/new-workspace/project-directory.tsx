@@ -50,7 +50,7 @@ export function useNewWorkspaceProjectDirectory() {
     resolve,
     browse,
     sheet: request ? (
-      <AdaptiveModalSheet visible header={header} onClose={cancel}>
+      <AdaptiveModalSheet compactFullScreen visible header={header} onClose={cancel}>
         <ProjectDirectoryBrowser client={request.client} onSelect={choose} />
       </AdaptiveModalSheet>
     ) : null,

@@ -28,6 +28,8 @@ import {
   type ContextBridge,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useFullScreenSheet } from "@/components/ui/isolated-bottom-sheet-modal/use-full-screen-sheet";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
 import { getCompactSheetSafeAreaPadding } from "@/components/adaptive-modal-sheet-layout";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
@@ -234,11 +236,21 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  // A full-screen sheet's header buttons are finger-sized everywhere, native apps included.
+  fullScreenHeaderButton: {
+    minWidth: 44,
+    minHeight: 44,
+  },
   // Without a header the close button floats over the card's top-right corner.
   floatingClose: {
     position: "absolute",
     top: theme.spacing[4],
     right: theme.spacing[4],
+  },
+  // On a full-screen sheet it sits where a header would have put it.
+  fullScreenFloatingClose: {
+    top: theme.spacing[1],
+    right: theme.spacing[2],
   },
   searchRow: {
     flexDirection: "row",
@@ -380,16 +392,19 @@ export function SheetHandle({
  */
 export function SheetDragArea({ children }: { children: ReactNode }) {
   const { handlePanGestureHandler } = useBottomSheetGestureHandlers();
+  // A sheet that fills the screen has nowhere to be dragged to.
+  const draggable = !useIsInsideFullScreenSheet();
   const gesture = useMemo(
     () =>
       Gesture.Pan()
+        .enabled(draggable)
         .shouldCancelWhenOutside(false)
         .runOnJS(false)
         .onStart(handlePanGestureHandler.handleOnStart)
         .onChange(handlePanGestureHandler.handleOnChange)
         .onEnd(handlePanGestureHandler.handleOnEnd)
         .onFinalize(handlePanGestureHandler.handleOnFinalize),
-    [handlePanGestureHandler],
+    [draggable, handlePanGestureHandler],
   );
   return (
     <GestureDetector gesture={gesture}>
@@ -446,11 +461,12 @@ export function SheetHeaderIconButton({
   testID?: string;
 }) {
   const { theme } = useUnistyles();
+  const fullScreen = useIsInsideFullScreenSheet();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      style={styles.closeButton}
+      style={fullScreen ? [styles.closeButton, styles.fullScreenHeaderButton] : styles.closeButton}
       onPress={onPress}
       testID={testID}
     >
@@ -790,7 +806,7 @@ export interface AdaptiveModalSheetProps {
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
    * a full-height side rail: the desktop card then floats the close button over its top-right
-   * corner, and the compact sheet closes from its handle.
+   * corner, and so does a full-screen compact sheet. A compact drawer closes from its handle.
    */
   header?: SheetHeader;
   visible: boolean;
@@ -801,6 +817,13 @@ export interface AdaptiveModalSheetProps {
   footer?: ReactNode;
   footerContainerStyle?: StyleProp<ViewStyle>;
   snapPoints?: string[];
+  /**
+   * Covers the whole phone screen on compact layouts, with the X in the upper right as the one way
+   * to close it, instead of rising as a drawer. For long or scrolling content, forms and media;
+   * short confirmations and small pickers stay drawers. Wide layouts are unaffected, and themes
+   * that keep the drawer (see `useFullScreenSheet`) still use `snapPoints`.
+   */
+  compactFullScreen?: boolean;
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
@@ -871,6 +894,8 @@ function CompactSheetBody({
   contentStyle?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
+  const fullScreen = useIsInsideFullScreenSheet();
   const insets = useSafeAreaInsets();
   const { contentPaddingBottom = 0, footerPaddingBottom = 0 } = getCompactSheetSafeAreaPadding({
     isCompact: true,
@@ -913,6 +938,8 @@ function CompactSheetBody({
               style={styles.bottomSheetVisibleScroll}
               contentContainerStyle={SCROLL_CONTENT_GROW}
               keyboardShouldPersistTaps="handled"
+              // iOS scrolls the focused field above the keyboard; Android and the web do it anyway.
+              automaticallyAdjustKeyboardInsets={fullScreen}
               showsVerticalScrollIndicator={false}
             >
               <View style={[styles.contentGrow, bodyClearanceStyle]}>
@@ -927,9 +954,66 @@ function CompactSheetBody({
             </View>
           )}
         </View>
+        {fullScreen && !header ? (
+          <View style={[styles.floatingClose, styles.fullScreenFloatingClose]}>
+            <SheetHeaderIconButton
+              icon={X}
+              accessibilityLabel={t("common.actions.close")}
+              onPress={onClose}
+            />
+          </View>
+        ) : null}
       </SheetVisibleFrame>
     </View>
   );
+}
+
+type CompactSheetProps = Pick<
+  ComponentProps<typeof IsolatedBottomSheetModal>,
+  | "contextBridge"
+  | "snapPoints"
+  | "onChange"
+  | "onDismiss"
+  | "enableContentPanningGesture"
+  | "presentation"
+> & {
+  sheetRef: ReturnType<typeof useIsolatedBottomSheetVisibility>["sheetRef"];
+  layer: number;
+  children: ReactNode;
+};
+
+/** The phone's presentation: a drawer, or the whole screen when `fullScreen`. */
+function CompactSheet({
+  sheetRef,
+  layer,
+  fullScreen = false,
+  children,
+  ...sheetProps
+}: CompactSheetProps & { fullScreen?: boolean }) {
+  return (
+    <IsolatedBottomSheetModal
+      {...sheetProps}
+      ref={sheetRef}
+      fullScreen={fullScreen}
+      index={0}
+      enableDynamicSizing={false}
+      backdropOpacity={0.45}
+      enablePanDownToClose
+      backgroundComponent={SheetBackground}
+      handleComponent={SheetHandle}
+      keyboardBehavior="extend"
+      keyboardBlurBehavior="restore"
+      accessible={false}
+    >
+      <OverlayLayerProvider layer={layer}>{children}</OverlayLayerProvider>
+    </IsolatedBottomSheetModal>
+  );
+}
+
+/** Reads the theme only for sheets that ask for the full screen. */
+function FullScreenCompactSheet(props: CompactSheetProps) {
+  const fullScreen = useFullScreenSheet();
+  return <CompactSheet {...props} fullScreen={fullScreen} />;
 }
 
 export function AdaptiveModalSheet({
@@ -944,6 +1028,7 @@ export function AdaptiveModalSheet({
   footer,
   footerContainerStyle,
   snapPoints,
+  compactFullScreen = false,
   testID,
   desktopMaxWidth,
   desktopHeight,
@@ -1061,44 +1146,35 @@ export function AdaptiveModalSheet({
   }, [visible, isMobile, onDismiss, shouldRenderWeb]);
 
   if (isMobile) {
+    const PhoneSheet = compactFullScreen ? FullScreenCompactSheet : CompactSheet;
     return (
-      <IsolatedBottomSheetModal
-        ref={sheetRef}
+      <PhoneSheet
+        sheetRef={sheetRef}
+        layer={modalLayer}
         contextBridge={contextBridge}
         snapPoints={resolvedSnapPoints}
-        index={0}
-        enableDynamicSizing={false}
         onChange={handleSheetChange}
         onDismiss={handleDismiss}
-        backdropOpacity={0.45}
-        enablePanDownToClose
         enableContentPanningGesture={enableContentPanningGesture}
-        backgroundComponent={SheetBackground}
-        handleComponent={SheetHandle}
-        keyboardBehavior="extend"
-        keyboardBlurBehavior="restore"
-        accessible={false}
         presentation={presentation}
       >
-        <OverlayLayerProvider layer={modalLayer}>
-          <CompactSheetBody
-            dialogRef={setOverlayScope}
-            accessibilityLabel={dialogLabel}
-            describedBy={describedBy}
-            header={header}
-            onClose={onClose}
-            testID={testID}
-            footer={footerView}
-            isKeyboardVisible={isKeyboardVisible}
-            onScroll={onScroll}
-            scrollable={scrollable}
-            bodyStyle={bodyStyle}
-            contentStyle={contentStyle}
-          >
-            {children}
-          </CompactSheetBody>
-        </OverlayLayerProvider>
-      </IsolatedBottomSheetModal>
+        <CompactSheetBody
+          dialogRef={setOverlayScope}
+          accessibilityLabel={dialogLabel}
+          describedBy={describedBy}
+          header={header}
+          onClose={onClose}
+          testID={testID}
+          footer={footerView}
+          isKeyboardVisible={isKeyboardVisible}
+          onScroll={onScroll}
+          scrollable={scrollable}
+          bodyStyle={bodyStyle}
+          contentStyle={contentStyle}
+        >
+          {children}
+        </CompactSheetBody>
+      </PhoneSheet>
     );
   }
 

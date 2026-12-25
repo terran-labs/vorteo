@@ -94,6 +94,63 @@
          serves this file only to the signed-in owner, so without use-credentials the browser
          receives the app page instead and reports that the app cannot be installed. -->
     <link rel="manifest" href="/manifest-vorteo-a2d5836d6b64.json" crossorigin="use-credentials" />
+    <script>
+      // The manifest's colour fills Android's navigation bar area around the installed app, so each
+      // built-in theme has its own copy, plus one that hides Android's bars. Keyed by the theme's
+      // canvas colour: [normal, full screen]. Written by scripts/generate-install-manifests.mjs.
+      // install-manifests:start
+      var INSTALL_MANIFESTS = {
+        default: ["a2d5836d6b64", "3a8275225520"],
+        "#f0f0f2": ["9bd0edc3a787", "5944a88bec78"],
+        "#222222": ["b5650fdeb112", "954ccecbc4be"],
+        "#180f0d": ["18a0ee504f3c", "6ce43b4ed3d1"],
+        "#1c1f1e": ["43d3dd3edc8b", "87f7d47c881c"],
+        "#f6f6f7": ["f7f1feb1f549", "c02e6464f80c"],
+      };
+      // install-manifests:end
+      var installCanvas = "default";
+      // Only Android draws its own bars around an installed web app. Chrome on a large Android
+      // screen may ask for the desktop site and then names itself Linux, so a touch-screen Linux
+      // browser counts too; a desktop install treats the full-screen file like the normal one.
+      window.__vorteoCanInstallFullScreen = function () {
+        try {
+          var agent = navigator.userAgent || "";
+          if (/Android/i.test(agent)) return true;
+          if (navigator.userAgentData && navigator.userAgentData.platform === "Android")
+            return true;
+          return (
+            /Linux/i.test(agent) &&
+            !/CrOS/i.test(agent) &&
+            navigator.maxTouchPoints > 1 &&
+            window.matchMedia("(any-pointer: coarse)").matches
+          );
+        } catch (_) {
+          return false;
+        }
+      };
+      // Points the one manifest link at the theme's file; any other colour keeps the default. The
+      // app calls this again when the theme or the full-screen switch changes; see
+      // src/appearance/install-manifest.ts.
+      window.__vorteoLinkInstallManifest = function (canvas) {
+        if (canvas) installCanvas = String(canvas).toLowerCase();
+        var fullScreen = false;
+        try {
+          // A stored choice copied from another device must not apply where the switch is hidden.
+          fullScreen =
+            window.__vorteoCanInstallFullScreen() &&
+            localStorage.getItem("vorteo-full-screen-install-v1") === "on";
+        } catch (_) {
+          /* Storage may be unavailable; the normal file still installs. */
+        }
+        var hashes = INSTALL_MANIFESTS[installCanvas] || INSTALL_MANIFESTS.default;
+        var href = "/manifest-vorteo-" + hashes[fullScreen ? 1 : 0] + ".json";
+        var link = document.querySelector('link[rel="manifest"]');
+        if (!link) return;
+        // Any write makes the browser fetch the manifest again.
+        if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+      };
+      window.__vorteoLinkInstallManifest();
+    </script>
     <link
       rel="apple-touch-icon"
       sizes="1024x1024"
@@ -150,6 +207,7 @@
           document.documentElement.style.colorScheme =
             brand.colorScheme === "light" ? "light" : "dark";
           document.querySelector('meta[name="theme-color"]').content = brand.background;
+          window.__vorteoLinkInstallManifest(brand.background);
         }
       } catch (_) {
         /* Keep the existing dark fallback when storage is unavailable. */

@@ -227,6 +227,7 @@ export function AgentProfilePage({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       testID="agent-profile-edit-modal"
       header={header}

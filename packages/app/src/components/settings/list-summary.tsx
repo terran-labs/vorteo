@@ -59,7 +59,7 @@ export interface SettingsDialogRowProps {
 }
 
 /**
- * A settings row that opens its full editor in a dialog: a bottom sheet on compact layouts and a
+ * A settings row that opens its full editor in a dialog: a full screen on compact layouts and a
  * centered card on desktop. Focus returns to the row's button when the dialog closes. Render it
  * inside a `SettingsCard`.
  */
@@ -124,6 +124,7 @@ export function SettingsDialogRow({
         </Button>
       </View>
       <AdaptiveModalSheet
+        compactFullScreen
         visible={open}
         onClose={close}
         onDismiss={unmount}

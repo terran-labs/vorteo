@@ -30,12 +30,15 @@ import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { usePinnedThreadOptimisticStore } from "@/hooks/use-sidebar-thread-pins";
+import { useSeenRunsStore } from "@/graph-runs/seen-runs";
+import { useGraphRunLists } from "@/graph-runs/use-graph-runs";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { folderCreations } from "./create-before-file";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { byThreadNeed, rollUpFolderStatus, threadNeedGroup } from "./folder-status";
 import { useFolderSummaries, type FolderSummaries } from "./folder-summaries";
+import { withGraphRuns } from "./folder-view-runs";
 import {
   folderPinnedThreads,
   sameFolderSidebarThread,
@@ -238,6 +241,9 @@ export function useBuiltFolderSidebar({
   );
   const { allProjects } = useSidebarModel();
   const managedWorkspaceIdsByKey = useMemo(() => managedWorkspaceIds(allProjects), [allProjects]);
+  const runsByServer = useGraphRunLists(serverIds);
+  const seenRunKeys = useSeenRunsStore((state) => state.seen);
+  const seenRuns = useMemo(() => new Set(seenRunKeys), [seenRunKeys]);
   const [keepUnchangedThreads] = useState(createThreadKeeper);
   // The standard themes group a starter's threads by what they need; the docked ones keep theirs.
   const groupsByNeed = !useIsDockedChrome();
@@ -245,12 +251,16 @@ export function useBuiltFolderSidebar({
   const threads = useMemo(
     () =>
       keepUnchangedThreads(
-        toFolderSidebarThreads({
-          agentsByServer,
-          workspaceEntries,
-          managedWorkspaceIdsByKey,
-          pendingArchiveByServer,
-          startedThreadsReadDone: groupsByNeed,
+        withGraphRuns({
+          threads: toFolderSidebarThreads({
+            agentsByServer,
+            workspaceEntries,
+            managedWorkspaceIdsByKey,
+            pendingArchiveByServer,
+            startedThreadsReadDone: groupsByNeed,
+          }),
+          runsByServer,
+          seen: seenRuns,
         }),
       ),
     [
@@ -259,6 +269,8 @@ export function useBuiltFolderSidebar({
       keepUnchangedThreads,
       managedWorkspaceIdsByKey,
       pendingArchiveByServer,
+      runsByServer,
+      seenRuns,
       workspaceEntries,
     ],
   );

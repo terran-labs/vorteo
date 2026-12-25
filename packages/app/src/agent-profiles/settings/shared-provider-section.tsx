@@ -260,6 +260,7 @@ export function SharedProviderSection({
     ) : null;
   const allSheet = showingAll ? (
     <AdaptiveModalSheet
+      compactFullScreen
       testID="shared-provider-all-profiles-sheet"
       visible
       onClose={closeAll}

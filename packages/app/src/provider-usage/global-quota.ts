@@ -42,6 +42,8 @@ export interface QuotaWindowRow {
   limiting: boolean;
   /** The provider's own tone for the window, when it sends one. */
   tone: ProviderUsageTone | null;
+  /** A reset changed this window and its new level has not been read; `remaining` may be null. */
+  updating?: boolean;
   /** Recorded used percent over time, oldest first; empty from daemons without history. */
   history: { at: number; used: number }[];
 }
@@ -81,6 +83,8 @@ export interface QuotaAccount {
   status: string | null;
   failing: boolean;
   disconnected: boolean;
+  /** A reset was applied and the provider has not reported the new balances yet. */
+  updating?: boolean;
   fetchedAt: string | null;
   /** Failing, nearly out, or on pace to run out before a reset. */
   attention: boolean;
@@ -144,6 +148,7 @@ function quotaAccount(
       : healthyStatus(reading, remaining),
     failing,
     disconnected,
+    updating: provider.resetAppliedAt !== undefined,
     fetchedAt: provider.fetchedAt ?? null,
     attention: failing || pacing || (remaining !== null && remaining < LOW_QUOTA_PCT),
   };
@@ -207,6 +212,7 @@ function windowRows(
       antigravityModelGroup: window.antigravityModelGroup,
       limiting: false,
       tone: window.tone ?? null,
+      updating: window.updating === true,
       history: (window.history ?? []).flatMap((point) => {
         const at = Date.parse(point.at);
         return Number.isFinite(at) ? [{ at, used: point.usedPct }] : [];
