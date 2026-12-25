@@ -10871,13 +10871,19 @@ export class AgentManager {
       throw new DeleteCheckError(
         "This thread's session started before this option existed, or its provider has no delete check. Reload the thread and try again.",
       );
-    if ((await session.getCurrentMode()) !== DELETE_CHECK_MODE)
-      await this.applyAgentMode(agent, DELETE_CHECK_MODE, { ownerManualEdit: true });
+    const mode = await session.getCurrentMode();
+    if (mode === DELETE_CHECK_MODE) {
+      // An earlier change whose reply was lost can have left the thread showing another mode.
+      this.applyObservedMode(agent, mode);
+      if (agent.runtimeInfo) agent.runtimeInfo = { ...agent.runtimeInfo, modeId: mode };
+    } else await this.applyAgentMode(agent, DELETE_CHECK_MODE, { ownerManualEdit: true });
     // On the thread before the session hears of it, and saved: every other save in between then
     // writes it too, and the session never runs without a check that the thread shows as on.
     agent.config.deleteCheckOff = { threadId: agent.id, at: new Date().toISOString() };
     try {
+      this.touchUpdatedAt(agent);
       await this.persistSnapshot(agent);
+      this.emitState(agent, { persist: false });
       await session.setDeleteCheckOff(agent.config.deleteCheckOff);
     } catch (error) {
       // The session may have taken it before its reply was lost. If it cannot be told to drop it,
@@ -17881,7 +17887,8 @@ export class AgentManager {
     try {
       this.applyObservedMode(agent, await agent.session.getCurrentMode());
     } catch {
-      agent.currentModeId = null;
+      // Without a mode the app would show a thread whose delete check is off as an ordinary one.
+      if (!agent.config.deleteCheckOff) agent.currentModeId = null;
     }
 
     try {

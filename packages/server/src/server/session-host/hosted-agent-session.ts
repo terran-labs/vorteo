@@ -672,7 +672,9 @@ export class HostedAgentSession implements AgentSession {
       if (this.snapshot.capabilities?.deleteCheck !== true)
         throw new HostedCallUnsupportedError("setDeleteCheckOff");
       this.deleteCheckOff = mark;
-      await this.invoke({ method: "setDeleteCheckOff", mark });
+      // A call can wait out a reconnect while a later one goes ahead, so each sends what holds when
+      // it leaves: an ended mark must not arrive after the message that ended it.
+      await this.invoke(() => ({ method: "setDeleteCheckOff", mark: this.deleteCheckOff }));
     };
   }
 
@@ -839,8 +841,9 @@ export class HostedAgentSession implements AgentSession {
     };
   }
 
+  /** A function builds the call only once any reconnect is over. */
   private async invoke<M extends SessionHostMethod>(
-    call: CallOf<M>,
+    request: CallOf<M> | (() => CallOf<M>),
   ): Promise<SessionCallResult<M>> {
     if (this.recovery) await this.waitForRecovery();
     const status = this.status;
@@ -848,6 +851,7 @@ export class HostedAgentSession implements AgentSession {
     if (status === "lost") throw new StaleProviderSessionError(this.snapshot.id ?? "hosted");
     if (status === "reattaching") throw new HostedSessionReconnectingError();
     if (status !== "attached") throw new HostedSessionUnavailableError(status);
+    const call = typeof request === "function" ? request() : request;
     let value: JsonValue;
     try {
       value = await this.channel.call(call);

@@ -9851,6 +9851,8 @@ test("the delete check goes off only in an existing thread, and comes back with 
   /** What each session was told, in order. */
   const marks: unknown[] = [];
   let loseReply = false;
+  let loseModeReply = false;
+  let failModeRead = false;
   class BypassSession extends TestAgentSession {
     private mode: string;
     constructor(config: AgentSessionConfig) {
@@ -9862,10 +9864,12 @@ test("the delete check goes off only in an existing thread, and comes back with 
       return ["default", "bypassPermissions"].map((id) => ({ id, label: id })) as never[];
     }
     override async getCurrentMode(): Promise<never> {
+      if (failModeRead) throw new Error("The session host connection was lost.");
       return this.mode as never;
     }
     override async setMode(modeId?: string): Promise<void> {
       this.mode = modeId!;
+      if (loseModeReply) throw new Error("The session host connection was lost.");
     }
     async setDeleteCheckOff(mark: unknown): Promise<void> {
       marks.push(mark);
@@ -9994,6 +9998,26 @@ test("the delete check goes off only in an existing thread, and comes back with 
     }),
   ).toEqual(mark);
   expect(carry({ provider: "codex" }, false)).toBeUndefined();
+
+  // The app never shows an unchecked thread as an ordinary one: not after a mode change whose reply
+  // was lost, and not after a mode that could not be read.
+  const shown = () => toAgentPayload(restarted.getAgent(id)!);
+  loseModeReply = true;
+  await expect(restarted.setAgentMode(id, "bypassPermissions")).rejects.toThrow("was lost");
+  loseModeReply = false;
+  expect(shown().currentModeId).toBe("default");
+  await restarted.setDeleteCheck(id, { off: true });
+  const unchecked = { currentModeId: "bypassPermissions", deleteCheckOff: true };
+  expect(shown()).toMatchObject(unchecked);
+  failModeRead = true;
+  // As after a permission answer.
+  const internal = restarted as unknown as {
+    agents: Map<string, ManagedAgent>;
+    refreshSessionState: (agent: ManagedAgent) => Promise<void>;
+  };
+  await internal.refreshSessionState(internal.agents.get(id)!);
+  failModeRead = false;
+  expect(shown()).toMatchObject(unchecked);
 
   // Turning the check on again counts only once it is saved, or a restart would undo it.
   await restarted.setDeleteCheck(id, { off: true });

@@ -950,6 +950,21 @@ test("a hosted session drops the delete check mark at every attach, until its wo
   await session.getRuntimeInfo();
   expect(given).toEqual([null]);
 
+  // It ends while the connection returns: the restored one never arrives after that.
+  await session.setDeleteCheckOff!(mark);
+  given.length = 0;
+  const ended = new Promise<void>((resolve) => {
+    const stop = session.subscribe(() => {
+      stop();
+      queueMicrotask(() => void session.setDeleteCheckOff!(null).then(resolve));
+    });
+  });
+  fixture.connector.current()?.close();
+  fixture.hosted[0]!.text("while reconnecting");
+  await ended;
+  await session.getRuntimeInfo();
+  expect(given.at(-1)).toBeNull();
+
   // Another worker, which may be older and never mention it.
   await session.setDeleteCheckOff!(mark);
   given.length = 0;
