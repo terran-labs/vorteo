@@ -172,20 +172,21 @@ export const SIDEBAR_FOLDER_PLACE_SERVERS_LIMIT = 64;
 /**
  * COMPAT(folderPlacesPerMachine): added 2026-12-23; drop the `folderPlaces` fallback after
  * 2027-06-23. The directory a folder's new threads start in on one machine, or `null` when the
- * folder has none there: its `folderPlacesByServer` entry for that machine, else its earlier
- * single place when that place names the same machine. The one lookup for the app and the Host.
+ * folder has none there: its single place when that names the machine, else its
+ * `folderPlacesByServer` entry. The single place wins because an older app writes only that one.
+ * The one lookup for the app and the Host.
  */
 export function resolveFolderPlacePath(
   state: Pick<SidebarState, "folderPlaces" | "folderPlacesByServer"> | null | undefined,
   folderId: string,
   serverId: string,
 ): string | null {
+  const single = has(state?.folderPlaces, folderId) ? state!.folderPlaces![folderId] : undefined;
+  if (single?.serverId === serverId) return single.path;
   const servers = has(state?.folderPlacesByServer, folderId)
     ? state!.folderPlacesByServer![folderId]
     : undefined;
-  if (has(servers, serverId)) return servers![serverId]!.path;
-  const single = has(state?.folderPlaces, folderId) ? state!.folderPlaces![folderId] : undefined;
-  return single?.serverId === serverId ? single.path : null;
+  return has(servers, serverId) ? servers![serverId]!.path : null;
 }
 
 type FolderServerPlaces = Record<string, SidebarFolderServerPlace>;
@@ -205,7 +206,7 @@ function liveServerPlaces(
  * A merged `folderPlacesByServer` as it is stored: removed machines and folders left without one
  * are gone. A folder whose machines would pass the limit keeps what was stored for it.
  */
-export function settledFolderPlacesByServer(
+function settledFolderPlacesByServer(
   stored: SidebarState["folderPlacesByServer"],
   merged: SidebarStatePatch["folderPlacesByServer"],
 ): Record<string, FolderServerPlaces> | undefined {
@@ -218,6 +219,129 @@ export function settledFolderPlacesByServer(
     } else if (live !== null) kept.push([id, live]);
   }
   return Object.fromEntries(kept);
+}
+
+type FolderPlaceRecords = Pick<SidebarState, "folderPlaces" | "folderPlacesByServer">;
+
+/**
+ * One folder's directories with each machine in one record only, and the single place filled
+ * whenever the folder has a directory anywhere, so an older app or Host always finds one.
+ */
+function settleOnePlace(
+  single: SidebarFolderPlace | undefined,
+  machines: Map<string, SidebarFolderServerPlace>,
+): SidebarFolderPlace | undefined {
+  const [first] = [...machines.keys()].sort();
+  const settled =
+    single ??
+    (first === undefined ? undefined : { serverId: first, path: machines.get(first)!.path });
+  if (settled) machines.delete(settled.serverId);
+  return settled;
+}
+
+/** One folder's directories in the two records. */
+interface OneFolderPlaces {
+  single: SidebarFolderPlace | undefined;
+  machines: Map<string, SidebarFolderServerPlace>;
+}
+
+/** What an edit says of one folder. */
+interface SentFolderPlaces {
+  /** Its single place: null clears it, undefined leaves it alone. */
+  single: SidebarFolderPlace | null | undefined;
+  /** Its machines by id: a null machine goes, and null removes them all. */
+  machines: Record<string, SidebarFolderServerPlace | null> | null | undefined;
+}
+
+/** The single place after an edit, before one is taken from the other machines. */
+function editedSinglePlace(
+  before: SidebarFolderPlace | undefined,
+  sent: SentFolderPlaces,
+): SidebarFolderPlace | undefined {
+  if (sent.single) return sent.single;
+  if (!before || sent.machines === null) return undefined;
+  // An app that knows one place only cleared it.
+  if (sent.single === null && sent.machines === undefined) return undefined;
+  if (!has(sent.machines, before.serverId)) return before;
+  const named = sent.machines![before.serverId];
+  return named ? { serverId: before.serverId, path: named.path } : undefined;
+}
+
+/** One folder after an edit; see `settleFolderPlaces` for the cases. */
+function settleEditedPlaces(
+  before: SidebarFolderPlace | undefined,
+  mergedMachines: Record<string, SidebarFolderServerPlace> | undefined,
+  sent: SentFolderPlaces,
+): OneFolderPlaces {
+  const machines = new Map(Object.entries(mergedMachines ?? {}));
+  const single = editedSinglePlace(before, sent);
+  if (
+    single &&
+    before &&
+    before.serverId !== single.serverId &&
+    sent.machines !== null &&
+    !has(sent.machines, before.serverId)
+  )
+    // Kept past the limit too, by this one: a machine is never dropped by an edit of another.
+    machines.set(before.serverId, { path: before.path });
+  if (sent.single === null && sent.machines === undefined) return { single, machines };
+  return { single: settleOnePlace(single, machines), machines };
+}
+
+/**
+ * The two folder place records as they are stored after an edit.
+ *
+ * | #  | Edit to a folder                                        | Result |
+ * | -- | ------------------------------------------------------- | ------ |
+ * | P1 | The single place names another machine (an older app)   | The machine it named before keeps its directory in the per-machine record |
+ * | P2 | The single place names a machine stored per machine     | The single place wins; the other entry goes |
+ * | P3 | The single place's machine is removed by name, others are left | The first of them by id becomes the single place |
+ * | P4 | A machine is removed by name in the same edit           | It goes, also where P1 would keep it |
+ * | P5 | Only a per-machine entry names the single place's machine | The single place takes its path |
+ * | P6 | The single place is cleared, naming other machines or a machine already gone | The single place stays |
+ * | P7 | The single place is cleared and no machine is named (an older app) | It goes and none takes its place |
+ *
+ * An edit can arrive twice, when its reply was lost, or from two devices. P6 and P7 make the
+ * second one change nothing: a clear never reaches a machine it does not name.
+ *
+ * KNOWN-LIMITATION(older-app-clear-names-no-machine): an older app's clear that arrives late takes
+ * whichever machine is the single place by then; accepted because its patch does not say which one
+ * it meant; to close: drop P7 once the app floor names machines (folderPlacesPerMachine).
+ */
+export function settleFolderPlaces(input: {
+  stored: FolderPlaceRecords;
+  patch: Pick<SidebarStatePatch, "folderPlaces" | "folderPlacesByServer">;
+  /** The stored records with the patch merged in, removed folders gone from `folderPlaces`. */
+  merged: {
+    folderPlaces: SidebarState["folderPlaces"];
+    folderPlacesByServer: SidebarStatePatch["folderPlacesByServer"];
+  };
+}): FolderPlaceRecords {
+  const { stored, patch, merged } = input;
+  const sentPlaces = patch.folderPlaces ?? {};
+  const sentMachines = patch.folderPlacesByServer ?? {};
+  const servers = settledFolderPlacesByServer(
+    stored.folderPlacesByServer,
+    merged.folderPlacesByServer,
+  );
+  const singles = new Map(Object.entries(merged.folderPlaces ?? {}));
+  const byServer = new Map(Object.entries(servers ?? {}));
+  for (const id of new Set([...Object.keys(sentPlaces), ...Object.keys(sentMachines)])) {
+    const before = has(stored.folderPlaces, id) ? stored.folderPlaces![id] : undefined;
+    const { single, machines } = settleEditedPlaces(before, byServer.get(id), {
+      single: has(sentPlaces, id) ? sentPlaces[id] : undefined,
+      machines: has(sentMachines, id) ? sentMachines[id] : undefined,
+    });
+    if (single) singles.set(id, single);
+    else singles.delete(id);
+    if (machines.size > 0) byServer.set(id, Object.fromEntries(machines));
+    else byServer.delete(id);
+  }
+  // A record a state never had stays absent until used.
+  return {
+    folderPlaces: merged.folderPlaces || singles.size > 0 ? Object.fromEntries(singles) : undefined,
+    folderPlacesByServer: servers || byServer.size > 0 ? Object.fromEntries(byServer) : undefined,
+  };
 }
 
 function assertWellFormed(folders: Record<string, SidebarTreeFolder | null> | undefined): void {
@@ -690,6 +814,11 @@ function applyRestores(
       if (live === null) delete work.placesByServer[id];
       else if (live !== "over-limit") work.placesByServer[id] = live;
     }
+    const machines = new Map(Object.entries(work.placesByServer[id] ?? {}));
+    const single = settleOnePlace(work.places[id], machines);
+    if (single) work.places[id] = single;
+    if (machines.size > 0) work.placesByServer[id] = Object.fromEntries(machines);
+    else delete work.placesByServer[id];
   }
 }
 

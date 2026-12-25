@@ -26,6 +26,7 @@ import {
   PLACE_CLEAR_LABEL,
   PLACE_DIRECTORY_MISSING,
   PLACE_PER_MACHINE_HINT,
+  PLACE_WAITING_FOR_HOST,
   SET_PREFERRED_PLACE_LABEL,
 } from "./words";
 
@@ -61,7 +62,10 @@ export function SetPlaceDialog({
 }: SetPlaceDialogProps) {
   const { t } = useTranslation();
   const hosts = useHosts();
-  const perMachine = useSidebarSyncStatus((state) => state.folderPlacesPerMachine);
+  const support = useSidebarSyncStatus((state) => state.folderPlacesPerMachine);
+  // Until the Host says what it stores, a save could replace a directory this dialog cannot see.
+  const known = support !== "unknown";
+  const perMachine = support !== "unsupported";
   const sidebarHostId = useSidebarSyncStatus((state) => state.serverId);
   const fields = useMemo(
     () => placeFields({ hosts, places, perMachine }),
@@ -136,12 +140,16 @@ export function SetPlaceDialog({
             {t("sidebar.folders.dialogs.cancel")}
           </Button>
         </ActionFooterLeading>
-        <Button onPress={onSave} disabled={unchanged || saving} testID="folder-sidebar-place-save">
+        <Button
+          onPress={onSave}
+          disabled={unchanged || saving || !known}
+          testID="folder-sidebar-place-save"
+        >
           {t("common.actions.save")}
         </Button>
       </ActionFooter>
     ),
-    [onClose, onSave, saving, t, unchanged],
+    [known, onClose, onSave, saving, t, unchanged],
   );
 
   if (browsing && browseClient) {
@@ -180,6 +188,7 @@ export function SetPlaceDialog({
             onBrowse={browse}
           />
         ))}
+        {known ? null : <Text style={styles.hint}>{PLACE_WAITING_FOR_HOST}</Text>}
         {failed ? (
           <Text role="alert" style={styles.error}>
             {failed}

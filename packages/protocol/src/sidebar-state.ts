@@ -4,7 +4,7 @@ import {
   applyOrdinaryTreeEdits,
   applyStructuralTreePatch,
   classifySidebarPatch,
-  settledFolderPlacesByServer,
+  settleFolderPlaces,
   validateSidebarTreePatch,
 } from "./sidebar-tree.js";
 
@@ -511,11 +511,14 @@ function applyOrdinaryPatch(state: SidebarState, patch: SidebarStatePatch): Side
         itemFolder: withoutRemovedKeys(merged.itemFolder),
         childOrder: withoutRemovedKeys(merged.childOrder),
         collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
-        folderPlaces: withoutRemovedKeys(merged.folderPlaces),
-        folderPlacesByServer: settledFolderPlacesByServer(
-          state.folderPlacesByServer,
-          merged.folderPlacesByServer,
-        ),
+        ...settleFolderPlaces({
+          stored: state,
+          patch,
+          merged: {
+            folderPlaces: withoutRemovedKeys(merged.folderPlaces),
+            folderPlacesByServer: merged.folderPlacesByServer,
+          },
+        }),
         startingPlaces: withoutRemovedKeys(merged.startingPlaces),
         treeFolders: withoutRemovedKeys(merged.treeFolders),
         treeOrder: withoutRemovedKeys(merged.treeOrder),

@@ -64,7 +64,9 @@ export function folderPlaceChanges(
   for (const [serverId, path] of entries) {
     if (path !== null) continue;
     if (single?.serverId === serverId) single = undefined;
-    if (Object.hasOwn(storedServers, serverId)) servers[serverId] = null;
+    // Named also when it was the single place: the Host keeps a machine that place moves off.
+    if (stored?.serverId === serverId || Object.hasOwn(storedServers, serverId))
+      servers[serverId] = null;
   }
   for (const [serverId, path] of entries) {
     if (path === null) continue;

@@ -92,3 +92,5 @@ export const TIDY_FOLDERS_NEEDS_SIDEBAR = "Close Settings to tidy from the sideb
 export const UNDO_LAST_TIDY_HINT = "Put back the folders the last tidy folded.";
 export const UNDO_LAST_TIDY_NONE = "Nothing to undo.";
 export const UNDO_LAST_TIDY_DONE = "Last tidy undone";
+export const PLACE_WAITING_FOR_HOST =
+  "Waiting for the machine that keeps your sidebar. You can save when it is connected.";

@@ -696,10 +696,16 @@ on only when `threadFolders` is. The state gains one optional record:
 - `folderPlacesByServer`: folder id to daemon server id to `{ path }`.
 
 It stands beside `folderPlaces` and is never a field in it, because an older app rewrites a
-folder's place whole and would strip the field. `folderPlaces[folderId]` stays as written and is
-the fallback. A reader uses `folderPlacesByServer[folderId][serverId]` when present, else
-`folderPlaces[folderId]` when its `serverId` is that machine, else the folder has no directory
-there. `resolveFolderPlacePath(state, folderId, serverId)` in
+folder's place whole and would strip the field. The Host keeps each machine in one of the
+two records only. A reader uses `folderPlaces[folderId]` when its `serverId` is that machine, else
+`folderPlacesByServer[folderId][serverId]`, else the folder has no directory there. When
+`folderPlaces[folderId]` moves to another machine, which is all an older app can write, the machine
+it named before keeps its directory in `folderPlacesByServer` unless the same patch removes it by
+name. When the single place's machine is removed by name and others are left, the first of them by id
+takes the single place, so an older app and an earlier Host still find a directory. A `null` single
+place clears only the machines the patch names; with none named, as an older app sends it, it
+clears that one place and no other machine takes it. A repeated patch therefore changes nothing.
+`resolveFolderPlacePath(state, folderId, serverId)` in
 [sidebar-tree.ts](../packages/protocol/src/sidebar-tree.ts) is the one lookup for the app and
 the Host.
 
