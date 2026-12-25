@@ -62,7 +62,7 @@ Each idea says why it waits and what should bring it back.
 Added 2026-12-24.
 
 36. **Enforce a run's spending limit.** At the limit a run pauses itself and asks you to raise the limit or stop. Pause and Resume are ready for it. The count is not, and three pieces are missing:
-    - **Claude's running total.** The Claude adapter reads only the context window size from `modelUsage`, the running total the SDK recommends for accounting. It covers helpers inside the thread, and it starts again from zero when a session is resumed or cleared.
+    - **Claude's running total.** The Claude adapter reads only the context window size from `modelUsage`, the running total the SDK recommends for accounting. It covers helpers inside the thread. It starts again from zero when a session is cleared. After a resume it may do either: the SDK's notes say it starts fresh, and the program the SDK ships saves the total with the session and can restore it. Counting every resume as a new start could count the same tokens twice, so compare each reading with the one before.
     - **One saved total per thread.** The daemon keeps only the last reading. The total must go on counting when a session is resumed, cleared or replaced, and be saved at the end of each turn.
     - **An open choice: does re-read cached input count?** It can be most of a long thread's tokens. Codex includes it in its input count and Claude reports it apart, so without one rule the same limit means different things on each.
 

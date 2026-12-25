@@ -70,6 +70,8 @@ export interface RunFacts {
   shownDifferently(runId: string): void;
   /** A timer that stands still while the run is paused. */
   schedule: RunClock["schedule"];
+  /** Tells work that a timer led to when the run is paused. */
+  whileGoing: RunClock["whileGoing"];
 }
 
 export interface RunOutside {
@@ -383,6 +385,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
     shownDifferently: changed,
     schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
   };
   const outside = options.outside(report, records.stepDirectory, facts);
   const locks = createRunLocks({

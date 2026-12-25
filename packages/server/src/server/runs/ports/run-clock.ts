@@ -8,6 +8,11 @@ const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 export interface RunClock {
   /** Runs `expire` once the run has gone on for that long. Returns a way to call it off. */
   schedule(delayMs: number, expire: () => void, runId: string): () => void;
+  /**
+   * Does what a timer led to, with a signal that aborts at the next Pause, or at once when the run
+   * is paused already. A timer that has fired no longer stands still, and its work takes time.
+   */
+  whileGoing<T>(runId: string, work: (paused: AbortSignal) => Promise<T>): Promise<T>;
   setPaused(runId: string, paused: boolean): void;
 }
 
@@ -25,6 +30,11 @@ interface RunTimer {
   halt: () => void;
 }
 
+interface RunWork {
+  runId: string;
+  paused: AbortController;
+}
+
 function noop(): void {}
 
 export function createRunClock({
@@ -33,6 +43,7 @@ export function createRunClock({
 }: RunClockOptions): RunClock {
   const paused = new Set<string>();
   const timers = new Set<RunTimer>();
+  const underWay = new Set<RunWork>();
 
   function run(timer: RunTimer): void {
     const startedAt = nowMs();
@@ -63,6 +74,16 @@ export function createRunClock({
         timer.halt();
       };
     },
+    async whileGoing(runId, work) {
+      const going: RunWork = { runId, paused: new AbortController() };
+      if (paused.has(runId)) going.paused.abort();
+      underWay.add(going);
+      try {
+        return await work(going.paused.signal);
+      } finally {
+        underWay.delete(going);
+      }
+    },
     setPaused(runId, isPaused) {
       if (paused.has(runId) === isPaused) return;
       if (isPaused) paused.add(runId);
@@ -72,6 +93,8 @@ export function createRunClock({
         if (isPaused) timer.halt();
         else run(timer);
       }
+      if (!isPaused) return;
+      for (const going of underWay) if (going.runId === runId) going.paused.abort();
     },
   };
 }

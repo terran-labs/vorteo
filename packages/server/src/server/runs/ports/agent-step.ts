@@ -124,6 +124,8 @@ export interface AgentStepOptions {
   onError(runId: string, error: unknown): void;
   /** Stands still while the run is paused, and so do the waits, looks and limits below. */
   schedule: RunClock["schedule"];
+  /** Holds back a reminder that was on its way when the run was paused. */
+  whileGoing: RunClock["whileGoing"];
   /** A step began or stopped waiting for room. No move is written for that. */
   onWaiting?: (runId: string) => void;
 }
@@ -208,6 +210,7 @@ export function createAgentStepPort({
   accountOfStep,
   onError,
   schedule,
+  whileGoing,
   onWaiting,
 }: AgentStepOptions): AgentStepPort {
   const beginnings = new Map<string, Beginning>();
@@ -288,9 +291,9 @@ export function createAgentStepPort({
     await report.trouble(entry.input.run.runId, entry.input.ticket, "failed", summary);
   }
 
-  async function remind(entry: WatchedStep): Promise<Delivery> {
+  async function remind(entry: WatchedStep, until: AbortSignal): Promise<Delivery> {
     if (!entry.briefed) {
-      const delivery = await deliver(entry, "brief", stepBrief(entry.input));
+      const delivery = await deliver(entry, "brief", stepBrief(entry.input), until);
       if (delivery === "busy") return delivery;
       entry.briefed = true;
       if (delivery === "sent") return delivery;
@@ -298,7 +301,7 @@ export function createAgentStepPort({
     while (entry.reminders < MOST_REMINDERS) {
       const next = entry.reminders + 1;
       const text = stepReminder(entry.input, next === MOST_REMINDERS);
-      const delivery = await deliver(entry, `reminder-${next}`, text);
+      const delivery = await deliver(entry, `reminder-${next}`, text, until);
       if (delivery === "busy") return delivery;
       entry.reminders = next;
       if (delivery === "sent") return delivery;
@@ -306,14 +309,23 @@ export function createAgentStepPort({
     return "already";
   }
 
-  async function nudge(entry: WatchedStep): Promise<void> {
+  async function nudge(entry: WatchedStep, paused: AbortSignal): Promise<void> {
     try {
-      if ((await remind(entry)) !== "already") {
+      paused.throwIfAborted();
+      const delivery = await remind(entry, AbortSignal.any([entry.released.signal, paused]));
+      if (delivery !== "already") {
         lookIn(entry, LOOK_AGAIN_MS);
         return;
       }
+      paused.throwIfAborted();
     } catch (error) {
       if (!isWatched(entry)) return;
+      if (paused.aborted) {
+        // Nothing is asked of the thread during a pause. This look waits for Resume, and a
+        // reminder that did get through is found by its id and not given twice.
+        lookIn(entry, AFTER_TURN_MS);
+        return;
+      }
       if (error instanceof NoRoomYetError) {
         lookIn(entry, LOOK_AGAIN_MS);
         return;
@@ -325,7 +337,7 @@ export function createAgentStepPort({
     await giveUp(entry, "The thread kept ending its turn without finishing the step.");
   }
 
-  async function lookAt(entry: WatchedStep): Promise<void> {
+  async function lookAt(entry: WatchedStep, paused: AbortSignal): Promise<void> {
     if (!isWatched(entry)) return;
     const { run, ticket } = entry.input;
     if (!(await isOpen(run.runId, ticket))) {
@@ -343,7 +355,7 @@ export function createAgentStepPort({
         await giveUp(entry, "The thread was archived or deleted before it finished the step.");
         return;
       case "idle":
-        await nudge(entry);
+        await nudge(entry, paused);
     }
   }
 
@@ -353,7 +365,7 @@ export function createAgentStepPort({
     const { runId } = entry.input.run;
     const look = () => {
       entry.looking = entry.looking
-        .then(() => lookAt(entry))
+        .then(() => whileGoing(runId, (paused) => lookAt(entry, paused)))
         .catch((error: unknown) => {
           onError(runId, error);
           lookIn(entry, LOOK_AGAIN_MS);

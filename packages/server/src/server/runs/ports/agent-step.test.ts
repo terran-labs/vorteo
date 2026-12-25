@@ -64,6 +64,8 @@ class FakeThreads implements ThreadHost {
 
   /** The next message waits here, as while the daemon loads the thread. */
   loading: Promise<void> = Promise.resolve();
+  /** The next look waits here. */
+  looking: Promise<void> = Promise.resolve();
 
   async findThread() {
     return this.created.length ? { agentId: link.agentId, provider: "account-1" } : null;
@@ -85,6 +87,7 @@ class FakeThreads implements ThreadHost {
     this.stopped.push(agentId);
   }
   async look() {
+    await this.looking;
     return this.state;
   }
   watch(_agentId: string, onTurnEnd: (end: TurnEnd) => void) {
@@ -124,6 +127,7 @@ function setup(threads = new FakeThreads()) {
     accountOfStep: async (_runId, step) => (step === "Build" ? "account-1" : null),
     onError: (_runId, error) => errors.push(error),
     schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
   });
   async function fireNext() {
     const next = [...timers].sort((left, right) => left.delayMs - right.delayMs)[0];
@@ -223,13 +227,23 @@ it("gives up on a step that never gets room, and says what it waited for", async
   expect(timers.size).toBe(0);
 });
 
-it("does not give a reminder that was on its way when the step was stopped", async () => {
-  const { port, threads, endTurn, sentIds, troubles } = setup();
+it("does not give a reminder that was on its way when the run was paused or the step stopped", async () => {
+  const { port, threads, clock, fireNext, endTurn, sentIds, troubles } = setup();
   const step = buildStep();
   await port.start(step);
+  const loadedInPause = Promise.withResolvers<void>();
+  threads.loading = loadedInPause.promise;
+  await endTurn();
+  clock.setPaused(RUN_ID, true);
+  loadedInPause.resolve();
+  await settle();
+  expect(sentIds()).toEqual([BRIEF_ID]);
+
+  // It is on its way again after Resume.
   const loaded = Promise.withResolvers<void>();
   threads.loading = loaded.promise;
-  await endTurn();
+  clock.setPaused(RUN_ID, false);
+  await fireNext();
   const stopped = port.stop({ run: step.run, ticket, step: step.step, why: "stop", link });
   loaded.resolve();
   await stopped;
@@ -291,8 +305,20 @@ it("takes no time, room or reminders from a step while its run is paused", async
 
   clock.setPaused(RUN_ID, false);
   expect([...timers].map(({ delayMs }) => delayMs)).toEqual([5 * 60_000, 5_000]);
+
+  // Paused once more after the timer fired, while the thread is still being looked at.
+  const looked = Promise.withResolvers<void>();
+  threads.looking = looked.promise;
   await fireNext();
-  expect(sentIds()).toHaveLength(2);
+  clock.setPaused(RUN_ID, true);
+  looked.resolve();
+  await settle();
+  expect(sentIds()).toEqual([BRIEF_ID]);
+  expect(timers.size).toBe(0);
+
+  clock.setPaused(RUN_ID, false);
+  await fireNext();
+  expect(sentIds()).toEqual([BRIEF_ID, "graph-run:run-1/0/1/1:reminder-1"]);
   expect(troubles).toEqual([]);
 });
 

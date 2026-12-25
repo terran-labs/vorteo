@@ -87,7 +87,7 @@ A paused run stays where it is until Resume. `control_graph_run` pauses, resumes
 - **Open questions stay open.** An answer given while paused is written down and acted on at Resume.
 - **Stop works on a paused run.** The run keeps its lock while paused and keeps renewing it.
 - **A start that was written and not yet made waits too.** Resume makes it under the same ticket.
-- **An agent step's time stands still.** While paused its time limit does not run, the wait for room does not run out, no try for room is made and no reminder is sent. Each carries on at Resume with the time it had left. A thread that ends its turn without finishing therefore rests until Resume.
+- **An agent step's time stands still.** While paused its time limit does not run, the wait for room does not run out, no try for room is made and no reminder is sent. Each carries on at Resume with the time it had left. A thread that ends its turn without finishing therefore rests until Resume. A reminder on its way when Pause comes is held back and given after Resume, unless the daemon has already handed it to the thread.
 - **A check keeps its own time limit**, because a pause does not hold back a command that is running. A check cut off by a daemon restart runs again at once, also while the run is paused: it is a step at work.
 - **A step whose thread was just being made when Pause came still gets its brief.**
 - **The record says who did it.** The moves are `paused` and `resumed`, each with `by`: `{ "kind": "thread", "agentId": "…" }` for the thread that started the run, or `{ "kind": "owner" }` for the owner in the app. The last of the two moves says whether the run is paused. No screen offers the buttons yet; `pauseRun` and `resumeRun` on the run service take either.
