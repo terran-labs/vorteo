@@ -1,10 +1,12 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { workspaceRowState } from "@/hooks/sidebar-status-view-model";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { reportsFinishedTerminals } from "@/workspace-status";
 
 const NO_AGENTS: ReadonlyMap<string, Agent> = new Map();
 const NO_ENTRIES: SidebarWorkspaceEntry[] = [];
@@ -22,6 +24,7 @@ export function useWorkspaceRowStates(
     [enabled, workspaces],
   );
   const pendingState = usePendingArchiveState();
+  const docked = useIsDockedChrome();
   const pendingByServer = useMemo(
     () =>
       new Map(
@@ -34,13 +37,16 @@ export function useWorkspaceRowStates(
   );
   const states = useSessionStore(
     useShallow((state) =>
-      entries.map((workspace) =>
-        workspaceRowState({
+      entries.map((workspace) => {
+        const session = state.sessions[workspace.serverId];
+        return workspaceRowState({
           workspace,
-          agents: state.sessions[workspace.serverId]?.agents ?? NO_AGENTS,
+          agents: session?.agents ?? NO_AGENTS,
           pendingArchive: pendingByServer.get(workspace.serverId),
-        }),
-      ),
+          startedThreadsReadDone: !docked && reportsFinishedTerminals(session),
+          terminalFinished: session?.workspaces.get(workspace.workspaceId)?.terminalFinished,
+        });
+      }),
     ),
   );
   return useMemo(

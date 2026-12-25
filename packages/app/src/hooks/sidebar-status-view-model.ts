@@ -5,7 +5,7 @@ import {
   STATUS_KEY_ORDER,
   type SidebarStatusKeyState,
 } from "@/utils/sidebar-agent-state";
-import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
+import { threadRowBuilder } from "@/utils/workspace-agent-activity";
 import { recordedWorkspaceAgents } from "@/utils/workspace-agent-membership";
 import type { Agent } from "@/stores/session-store";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
@@ -26,20 +26,27 @@ export function workspaceRowState(input: {
   >;
   agents: ReadonlyMap<string, Agent>;
   pendingArchive?: ReadonlySet<string>;
+  /** See `deriveEffectiveWorkspaceStatus`. */
+  startedThreadsReadDone?: boolean;
+  /** A terminal here finished and nobody has looked at it. */
+  terminalFinished?: boolean;
 }): SidebarStatusKeyState {
-  const { workspace, agents, pendingArchive } = input;
+  const { workspace, agents, pendingArchive, startedThreadsReadDone, terminalFinished } = input;
   if (workspace.usageLimitHeld) return "quota_held";
   return resolveWorkspaceStatusState({
     bucket: workspace.statusBucket,
-    threadStates: buildWorkspaceThreadRows(agents, workspace.workspaceId, pendingArchive).map(
-      (thread) => thread.state,
-    ),
+    threadStates: threadRowBuilder(startedThreadsReadDone)(
+      agents,
+      workspace.workspaceId,
+      pendingArchive,
+    ).map((thread) => thread.state),
     reviewTaskCount: workspaceReviewTasks(
       recordedWorkspaceAgents(agents, workspace.workspaceId),
       workspace.workspaceId,
       pendingArchive ?? new Set(),
     ).length,
     factoryWorker: workspace.factoryIssue !== undefined,
+    terminalFinished,
   });
 }
 

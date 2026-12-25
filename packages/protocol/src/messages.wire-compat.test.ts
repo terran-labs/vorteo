@@ -539,31 +539,67 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
   });
 
-  test("background work on an agent snapshot is optional and accepts later kinds", () => {
-    const snapshot = {
-      id: "agent-1",
-      provider: "claude",
-      cwd: "/tmp/project",
-      model: null,
-      createdAt: "2026-12-05T00:00:00.000Z",
-      updatedAt: "2026-12-05T00:00:00.000Z",
-      lastUserMessageAt: null,
-      status: "idle",
-      capabilities: {
-        supportsStreaming: true,
-        supportsSessionPersistence: true,
-        supportsDynamicModes: true,
-        supportsMcpServers: true,
-        supportsReasoningStream: true,
-        supportsToolInvocations: true,
-      },
-      currentModeId: null,
-      availableModes: [],
-      pendingPermissions: [],
-      persistence: null,
-      title: null,
-      labels: {},
+  const snapshot = {
+    id: "agent-1",
+    provider: "claude",
+    cwd: "/tmp/project",
+    model: null,
+    createdAt: "2026-12-05T00:00:00.000Z",
+    updatedAt: "2026-12-05T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: null,
+    labels: {},
+  };
+
+  test("sub-thread list facts on an agent snapshot are optional and older clients drop them", () => {
+    const facts = {
+      stopSeenByParentAt: "2026-12-24T18:00:00.000Z",
+      stopHandledByParentAt: "2026-12-24T18:05:00.000Z",
+      resultSummary: "The branch is committed and with Builds.",
+      quietSince: "2026-12-24T17:40:00.000Z",
     };
+    // An older daemon sends none of them.
+    const fromOlderDaemon = AgentSnapshotPayloadSchema.parse(snapshot);
+    for (const key of Object.keys(facts)) expect(fromOlderDaemon).not.toHaveProperty(key);
+    expect(AgentSnapshotPayloadSchema.parse({ ...snapshot, ...facts })).toMatchObject(facts);
+
+    // A client from before the fields reads the rest of the snapshot exactly as it did.
+    const olderClient = AgentSnapshotPayloadSchema.omit({
+      stopSeenByParentAt: true,
+      stopHandledByParentAt: true,
+      resultSummary: true,
+      quietSince: true,
+    });
+    expect(olderClient.parse({ ...snapshot, ...facts })).toEqual(olderClient.parse(snapshot));
+
+    const info = { status: "server_info", serverId: "srv_test" };
+    const gates = {
+      agentStopSeen: true,
+      agentResultSummary: true,
+      agentQuietSince: true,
+      workspaceTerminalFinished: true,
+    };
+    const older = ServerInfoStatusPayloadSchema.parse(info).features ?? {};
+    for (const key of Object.keys(gates)) expect(older).not.toHaveProperty(key);
+    expect(
+      ServerInfoStatusPayloadSchema.parse({ ...info, features: gates }).features,
+    ).toMatchObject(gates);
+  });
+
+  test("background work on an agent snapshot is optional and accepts later kinds", () => {
     // An older daemon sends no list at all.
     expect(AgentSnapshotPayloadSchema.parse(snapshot).backgroundWork).toBeUndefined();
 

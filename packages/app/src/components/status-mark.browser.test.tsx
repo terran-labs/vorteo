@@ -6,7 +6,7 @@ import { StatusIcon } from "@/components/status-icon";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import { StatusKey } from "@/components/sidebar/status-key";
 import { ComposerTrackMark } from "@/composer/tracks";
-import { STATUS_KEY_ORDER, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { statusKeyEntries, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -95,7 +95,7 @@ describe("status marks", () => {
 
   it("the hover key shows the mark each state really has beside its word", () => {
     const container = mount(<StatusKey current="failed" />);
-    for (const state of STATUS_KEY_ORDER) {
+    for (const { state } of statusKeyEntries("failed")) {
       const entry = container.querySelector(`[data-testid="sidebar-status-key-${state}"]`);
       expect(drawnMarks(entry), state).toEqual([state]);
     }

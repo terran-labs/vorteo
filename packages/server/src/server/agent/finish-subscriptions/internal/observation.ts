@@ -128,6 +128,9 @@ export function createFinishObservation(input: {
         signal.throwIfAborted();
         const unsubscribe = agentManager.subscribe(
           (event) => {
+            // A re-send of the thread's facts is not a change of its lifecycle. A stored thread
+            // always reads as closed and a failed one as failed, so it would pass for the end.
+            if (event.type === "agent_state" && event.factsOnly) return;
             // An automatic release closes a runtime that reopens on demand; it is not the end.
             if (
               event.type === "agent_state" &&

@@ -1423,6 +1423,25 @@ const agentSnapshotPayloadShape = {
   // server_info.features.agentSnapshotBadgeCounts; remove legacy RPC fallbacks after 2027-06-15.
   queuedMessageCount: z.number().int().nonnegative().optional(),
   activeProviderSubagentCount: z.number().int().nonnegative().optional(),
+  // COMPAT(agentStopSeen): added 2026-12-24, advertised by server_info.features.agentStopSeen;
+  // remove the gate after 2027-06-24. `stopSeenByParentAt`: when the thread that started this one
+  // took the notice of its latest stop into a turn. `stopHandledByParentAt`: when that starter
+  // next finished a turn normally. Both are absent while unknown and are cleared when this thread
+  // starts another turn, fails to start one, is rewound, or its starter changes. The first is also
+  // taken back when the starter's turn is stopped before it handled the notice. Absent from older
+  // daemons; older clients ignore them.
+  stopSeenByParentAt: z.string().optional(),
+  stopHandledByParentAt: z.string().optional(),
+  // COMPAT(agentResultSummary): added 2026-12-24, advertised by
+  // server_info.features.agentResultSummary; remove the gate after 2027-06-24. The opening
+  // sentence of this thread's last reply when its latest turn ended, as plain text of at most 200
+  // characters. Absent while a turn is open, when there is no reply, and from older daemons.
+  resultSummary: z.string().optional(),
+  // COMPAT(agentQuietSince): added 2026-12-24, advertised by server_info.features.agentQuietSince;
+  // remove the gate after 2027-06-24. Present only while a turn is open and the provider has sent
+  // nothing for 15 minutes with nothing recorded that explains the silence; the value is when the
+  // provider last sent anything. Absent otherwise and from older daemons.
+  quietSince: z.string().optional(),
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
@@ -5819,6 +5838,18 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
         // queuedMessageCount and activeProviderSubagentCount; remove fallbacks after 2027-06-15.
         agentSnapshotBadgeCounts: z.boolean().optional(),
+        // COMPAT(agentStopSeen): added 2026-12-24; agent snapshots carry stopSeenByParentAt and
+        // stopHandledByParentAt. Remove the gate after 2027-06-24.
+        agentStopSeen: z.boolean().optional(),
+        // COMPAT(agentResultSummary): added 2026-12-24; agent snapshots carry resultSummary.
+        // Remove the gate after 2027-06-24.
+        agentResultSummary: z.boolean().optional(),
+        // COMPAT(agentQuietSince): added 2026-12-24; agent snapshots carry quietSince. Remove the
+        // gate after 2027-06-24.
+        agentQuietSince: z.boolean().optional(),
+        // COMPAT(workspaceTerminalFinished): added 2026-12-24; workspace descriptors carry
+        // terminalFinished. Remove the gate after 2027-06-24.
+        workspaceTerminalFinished: z.boolean().optional(),
         // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
@@ -6418,6 +6449,11 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Present when a workspace's highest non-idle activity is an active usage-limit hold so the
     // app can render the amber clock before agent snapshots hydrate without changing `status`.
     quotaHold: WorkspaceQuotaHoldSchema.nullable().optional(),
+    // COMPAT(workspaceTerminalFinished): added 2026-12-24, advertised by
+    // server_info.features.workspaceTerminalFinished; remove the gate after 2027-06-24. True while
+    // a terminal in the workspace has finished and not been looked at, whatever decides `status`.
+    // Absent otherwise and from older daemons.
+    terminalFinished: z.boolean().optional(),
     activityAt: z.string().nullable(),
     createdAt: z.string().optional(),
     lastUserMessageAt: z.string().nullable().optional(),

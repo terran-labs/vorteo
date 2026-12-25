@@ -8305,6 +8305,7 @@ describe("create_heartbeat MCP tool", () => {
           timezone: "America/New_York",
         },
         target: { type: "agent", agentId: "parent-agent" },
+        createdByAgentId: "parent-agent",
         name: "status heartbeat",
       }),
     );

@@ -6,6 +6,7 @@ import type { Logger } from "pino";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import type { FinishObservationResult } from "./internal/observation-buffer.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import type { PromptDispatchDisposition } from "../agent-prompt.js";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   FINISH_NOTIFICATION_MESSAGE_LIMIT,
@@ -66,6 +67,14 @@ interface Dependencies extends FinishObservation {
   waitForRestartHoldRelease?(signal: AbortSignal): Promise<void>;
   /** A watch on this child started, ended or captured its outcome (#659 approval routing). */
   onWatchesChanged?(childAgentId: string): void;
+  /**
+   * A report that a child on this Host stopped was delivered into a turn of the thread that
+   * started it. `observedAt` is the `updatedAt` of the child's state the report describes, so the
+   * receiver can tell a late report about a stop the child has since left. Not called for a
+   * permission request, a child on another Host, a caller that is not the child's starter, a
+   * report the recipient never took (an archived caller skips it), or one whose delivery failed.
+   */
+  onStopNoticeTaken?(childAgentId: string, starterAgentId: string, observedAt: string): void;
 }
 export interface FinishRegistration {
   /** The prompt was accepted. Replaces preceding registrations for this pair. */
@@ -253,6 +262,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         if (request && permissions.has(request.id)) continue;
         const title = result.final?.title ?? record.childAgentId;
         watch.settlingTerminal = !isCheckpoint(reason);
+        const notice = stopNotice(record, result, Boolean(request));
         const receipt = deps.messages().enqueue({
           recipientId: record.callerAgentId,
           prompt: formatFinishNotificationBody({
@@ -274,10 +284,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           unarchive: false,
           // The saved subscription notifies again after a restart.
           replayedAfterRestart: true,
+          onDispatch: notice.dispatched,
         });
         acknowledgments.push(
           receipt.dispatched.then(() => {
             if (request) permissions.add(request.id);
+            notice.acknowledged();
             return undefined;
           }),
         );
@@ -292,6 +304,39 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (signal.aborted) return false;
     if (reason === "is not running") await recordNotRunningReported(watch);
     return !isCheckpoint(reason);
+  }
+  /**
+   * Reports that the notice of a sub-thread's stop was delivered into a turn of its starter.
+   * Both halves are needed. The dispatch says the starter's thread took the report: the receipt
+   * also resolves for a report an archived recipient skipped. The acknowledgment says delivery
+   * went through: the dispatch is announced before the provider is asked to start the turn, and
+   * the receipt resolves only once that turn has started. A permission request is not a stop.
+   */
+  function stopNotice(
+    record: FinishSubscription,
+    result: FinishObservationResult,
+    forPermission: boolean,
+  ): { dispatched(disposition: PromptDispatchDisposition): void; acknowledged(): void } {
+    const observedAt = result.final?.updatedAt;
+    let taken = false;
+    return {
+      dispatched(disposition) {
+        taken = disposition === "steered" || disposition === "turn_started";
+      },
+      acknowledged() {
+        if (!taken || forPermission || !observedAt || !stoppedChildOfCaller(record, result)) return;
+        deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId, observedAt);
+      },
+    };
+  }
+  /** The child lives on this Host and the caller, also here, is the thread that started it. */
+  function stoppedChildOfCaller(
+    record: FinishSubscription,
+    result: FinishObservationResult,
+  ): boolean {
+    if (record.serverId || !result.final) return false;
+    const parent = getParentAddressFromLabels(result.final.labels, deps.serverId);
+    return parent?.agentId === record.callerAgentId && parent.serverId === deps.serverId;
   }
   /** Checkpoints keep the subscription; anything else is the outcome this watch reports. */
   function isCheckpoint(reason: FinishNotificationReason): boolean {
@@ -340,14 +385,20 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
   /**
    * Every subscription write rewrites one JSON file, so a stored outcome keeps only what its
-   * notice formats: the snapshot's status, title and labels, and the response the notice shows.
+   * notice formats, the snapshot's status, title and labels and the response the notice shows,
+   * and the snapshot's time, by which a delivery after a restart is recorded (`stopNotice`).
    */
   function storedOutcome(result: FinishObservationResult): FinishObservationResult {
     const final = result.final;
     return {
       ...result,
       final: final
-        ? ({ status: final.status, title: final.title, labels: final.labels } as typeof final)
+        ? ({
+            status: final.status,
+            title: final.title,
+            labels: final.labels,
+            updatedAt: final.updatedAt,
+          } as typeof final)
         : null,
       lastMessage: result.lastMessage?.slice(0, FINISH_NOTIFICATION_MESSAGE_LIMIT) ?? null,
     };

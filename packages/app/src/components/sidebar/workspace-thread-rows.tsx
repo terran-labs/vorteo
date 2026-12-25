@@ -47,16 +47,18 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { openGraphRun } from "@/graph-runs/routes";
 import { OpenQuestionCountBadge } from "@/open-questions/workspace-count";
 import { useSessionStore } from "@/stores/session-store";
+import { reportsFinishedTerminals } from "@/workspace-status";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { threadRowStateWord } from "@/utils/sidebar-agent-state";
-import { STATUS_EXPLANATION } from "./explanations";
+import { startedThreadNote, STATUS_EXPLANATION } from "./explanations";
 import {
   buildWorkspaceThreadRows,
   sameWorkspaceThreadRows,
+  threadRowBuilder,
   type WorkspaceThreadRow,
 } from "@/utils/workspace-agent-activity";
 import { useVortonTouch } from "@/vorton-touch";
@@ -89,11 +91,14 @@ export function useWorkspaceThreadRows(
   workspaceId: string,
 ): readonly WorkspaceThreadRow[] {
   const pending = usePendingArchiveAgentIds(serverId);
+  const docked = useIsDockedChrome();
   return useStoreWithEqualityFn(
     useSessionStore,
     (state) => {
-      const agents = state.sessions[serverId]?.agents;
-      return agents ? buildWorkspaceThreadRows(agents, workspaceId, pending) : NO_ROWS;
+      const session = state.sessions[serverId];
+      if (!session?.agents) return NO_ROWS;
+      const forOwner = !docked && reportsFinishedTerminals(session);
+      return threadRowBuilder(forOwner)(session.agents, workspaceId, pending);
     },
     sameWorkspaceThreadRows,
   );
@@ -622,6 +627,8 @@ function useThreadLineDescription({
   if (row.openQuestions > 0) {
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
   }
+  const note = startedThreadNote(row);
+  if (note) tipParts.push(note);
   const description = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
   return { tooltipLabel, a11yLabel, description, runStart: startTime.short };
 }

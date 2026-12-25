@@ -91,6 +91,8 @@ export const StoredScheduleSchema = z.object({
   prompt: z.string().min(1),
   cadence: ScheduleCadenceSchema,
   target: ScheduleTargetSchema,
+  /** The thread that set this for itself. Absent when anyone else did, or on older records. */
+  createdByAgentId: z.guid().optional(),
   status: ScheduleStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -121,6 +123,7 @@ export interface CreateScheduleInput {
   prompt: string;
   cadence: ScheduleCadence;
   target: ScheduleTarget;
+  createdByAgentId?: string;
   maxRuns?: number | null;
   expiresAt?: string | null;
   runOnCreate?: boolean | null;

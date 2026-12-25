@@ -77,6 +77,7 @@ export class ScheduleSession {
         name: request.name,
         cadence: request.cadence,
         target,
+        ...(request.target.type === "self" ? { createdByAgentId: request.target.agentId } : {}),
         maxRuns: request.maxRuns,
         expiresAt: request.expiresAt,
         runOnCreate: request.runOnCreate,

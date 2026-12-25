@@ -468,6 +468,9 @@ export class WorkspaceDirectory {
       ) {
         existing.status = bucket;
       }
+      // Said whatever else decides the status, so the app can tell a finished terminal from a
+      // finished thread when both give the workspace `attention`.
+      if (bucket === "attention") existing.terminalFinished = true;
       const entries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
       entries.push({ bucket, changedAtIso: new Date(activity.changedAt).toISOString() });
       activityEntriesByWorkspaceId.set(workspaceId, entries);

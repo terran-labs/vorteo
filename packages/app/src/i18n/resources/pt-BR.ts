@@ -1903,6 +1903,8 @@ export const ptBR: TranslationResources = {
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Inacabado",
+      stalled: "Sem atividade",
+      failedSeen: "Com falha, avisado",
       needsInput: "Precisa de resposta",
       failed: "Com falha",
       readyToReview: "Para revisar",

@@ -1,10 +1,13 @@
 import { isPrivateAcceptanceNativeSession } from "../../private-acceptance-workspace.js";
 import { ImportHoldError } from "../../import-hold.js";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import nodeOs from "node:os";
 import * as path from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -37,6 +40,7 @@ import {
   recordObservedClaudeContextWindow,
   resetClaudeDiscoveryCache,
 } from "./discovery-cache.js";
+import type { HookAskReader } from "./hook-ask-reader.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { projectTimelineRows } from "../../timeline-projection.js";
@@ -5613,7 +5617,34 @@ describe("Claude automatic answers to removal prompts", () => {
     "Dangerous rm operation not ruled out \u2014 too many nested command substitutions to analyze";
   const NO_DELETE = "cd /work/app && tar -czf /work/archive/app.tgz $(git ls-files)";
 
+  /** Claude Code's own line for a prompt, read as in a running thread. Null writes none. */
+  async function sendPromptLine(
+    session: object,
+    requestId: string,
+    line: Record<string, unknown> | string | null,
+  ) {
+    const output = new PassThrough();
+    (session as { hookAsks: HookAskReader }).hookAsks.watch(output);
+    const read = createInterface({ input: output })[Symbol.asyncIterator]();
+    if (line === null) return;
+    const request = { subtype: "can_use_tool", tool_name: "Bash" };
+    const text =
+      typeof line === "string"
+        ? line
+        : JSON.stringify({
+            type: "control_request",
+            request_id: requestId,
+            request: { ...request, ...line },
+          });
+    // Split inside the line: the reader joins chunks, and the SDK's own reader still gets it whole.
+    output.write(text.slice(0, 20));
+    output.write(`${text.slice(20)}\n`);
+    expect((await read.next()).value).toBe(text);
+  }
+
   async function prompt(input: {
+    /** The hook fields of Claude Code's own line, the line itself, or null for no line. */
+    line?: Record<string, unknown> | string | null;
     setting?: AutoAnswerSetting;
     command?: string;
     decisionReason?: string;
@@ -5650,11 +5681,14 @@ describe("Claude automatic answers to removal prompts", () => {
         if (input.newTurnEachTime) {
           (session as unknown as { autoAnswersThisTurn: number }).autoAnswersThisTurn = 0;
         }
+        const requestId = `request-${index}`;
+        await sendPromptLine(session, requestId, input.line === undefined ? {} : input.line);
         const answer = internal
           .handlePermissionRequest(
             "Bash",
             { command: input.command ?? NO_DELETE },
             {
+              requestId,
               signal: new AbortController().signal,
               toolUseID: `tool-${index}`,
               decisionReason: input.decisionReason ?? UNRESOLVED,
@@ -5732,6 +5766,28 @@ describe("Claude automatic answers to removal prompts", () => {
     expect(requested[0]!.description).toContain("in this thread in the last 10 minutes");
   });
 
+  // Claude Code 2.1.356 names a hook that asked only on its own line, never in the SDK's options.
+  test.each([
+    [
+      "a hook that asked",
+      { hook_asked: true, hook_ask_reason: "my guard wants a person" },
+      'A Claude Code hook asked for you: "my guard wants a person".',
+    ],
+    [
+      "a hook's own prompt that reads like the removal check",
+      { decision_reason_type: "hook", decision_reason: UNRESOLVED },
+      "A Claude Code hook asked",
+    ],
+    ["a hook field with an unknown value", { hook_asked: "yes" }, "A Claude Code hook asked"],
+    ["a line that cannot be read", '{"request":{"subtype":"can_use_tool"', "could not read"],
+    ["no line", null, "could not read"],
+  ])("%s asks, and the card says so", async (_label, line, shown) => {
+    const { results, requested, notes } = await prompt({ setting: async () => true, line });
+    expect(results).toEqual(["asked"]);
+    expect(requested[0]!.description).toContain(shown);
+    expect(notes).toEqual([]);
+  });
+
   test("a mode change while the setting is read asks", async () => {
     const { results, requested } = await prompt({
       setting: async () => true,
@@ -5786,14 +5842,18 @@ describe("Claude automatic answers to removal prompts", () => {
           options: Record<string, unknown>,
         ) => Promise<unknown>;
       };
-      const ask = (
+      const ask = async (
         toolName: string,
         input: Record<string, unknown>,
         extra: Record<string, unknown> = {},
-      ) =>
-        Promise.race([
+        line: Record<string, unknown> = {},
+      ) => {
+        const requestId = randomUUID();
+        await sendPromptLine(session, requestId, line);
+        return Promise.race([
           internal
             .handlePermissionRequest(toolName, input, {
+              requestId,
               signal: new AbortController().signal,
               toolUseID: "tool-1",
               decisionReason: "Dangerous rm operation on critical path: /etc",
@@ -5802,6 +5862,7 @@ describe("Claude automatic answers to removal prompts", () => {
             .catch(() => "closed"),
           new Promise((resolve) => setTimeout(() => resolve("asked"), 50)),
         ]);
+      };
       return { session, internal, notes, ask, mark };
     };
     const rm = { command: "rm -rf /etc/example" };
@@ -5820,6 +5881,7 @@ describe("Claude automatic answers to removal prompts", () => {
       expect(lines[0]).not.toContain("/etc");
 
       expect(await ask("Bash", rm, { matchedAskRule: { source: "user" } })).toBe("asked");
+      expect(await ask("Bash", rm, {}, { hook_asked: true })).toBe("asked");
       // As Claude Code 2.1.356 sends them: an ask rule on a command has no reason, a hook its own.
       for (const decisionReason of [
         undefined,

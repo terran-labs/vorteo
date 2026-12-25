@@ -275,6 +275,15 @@ native goal and rejects paused, completed, limited or uncertain state. The flag 
 without changing activity timestamps or the review cooldown. Older records acquire it
 when their native goal is next observed.
 
+A manual Stop also pauses the heartbeats a thread set for itself. A due one is held with the
+reason `thread_stopped` instead of starting a turn. It uses up no runs, and once the
+Stop has ended and the thread is idle, the missed ones go out as one. Its expiry date still counts while it
+waits. The Host knows a heartbeat is the thread's own from `createdByAgentId`, recorded by
+`create_heartbeat`, `vorteo heartbeat create` and `vorteo schedule create --target self`. Everything
+else keeps running: schedules that start new threads, schedules someone else set on the thread
+(from the app, or the Host's own Optimizer review), heartbeats set before the Host recorded who set
+them, and **Run now**. Running one of these on a stopped thread is a turn, so it ends the Stop.
+
 ### Condition wakes and Phase 1 limitation
 
 Condition monitoring handles deadlines and explicit GitHub PR states, workflow attempts
