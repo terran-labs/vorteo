@@ -63,6 +63,36 @@ const DEPENDENCY_FIELDS = [
   "peerDependencies",
 ];
 
+// The only scripts `npm ci` runs by itself.
+const INSTALL_SCRIPTS = new Set([
+  "preinstall",
+  "install",
+  "postinstall",
+  "prepublish",
+  "preprepare",
+  "prepare",
+  "postprepare",
+  "predependencies",
+  "dependencies",
+  "postdependencies",
+]);
+const RUNS_ANOTHER_SCRIPT = /\b(npm|npx|pnpm|yarn|bun)\b|\brun-[sp]\b|--run\b/;
+
+/** An ordinary script such as "test" cannot change an install, unless an install script of any
+ * package runs another script; that one may live in a different package. */
+function installRunsOtherScripts(manifests) {
+  return manifests.some((manifest) =>
+    Object.entries(manifest.scripts ?? {}).some(
+      ([name, command]) => INSTALL_SCRIPTS.has(name) && RUNS_ANOTHER_SCRIPT.test(command),
+    ),
+  );
+}
+
+function withoutOrdinaryScripts({ scripts = {}, ...manifest }) {
+  const kept = Object.entries(scripts).filter(([name]) => INSTALL_SCRIPTS.has(name));
+  return kept.length > 0 ? { ...manifest, scripts: Object.fromEntries(kept) } : manifest;
+}
+
 /** Drops our own package versions, which the version hook changes on every
  * commit. npm links workspaces whatever their version, so third-party
  * contents, the part worth caching, stay the same. */
@@ -78,10 +108,12 @@ function withoutWorkspaceVersions(manifest, workspaceNames) {
   return result;
 }
 
-/** Everything that can change what `npm ci` writes into node_modules. */
-export function dependencyKey(root, mode, { npmVersion } = {}) {
+/** Everything that can change what `npm ci` writes into node_modules. With `allScripts`, also
+ * every npm script, for a caller that relies on what our own build scripts wrote. */
+export function dependencyKey(root, mode, { npmVersion, allScripts } = {}) {
   return dependencyKeyFromFiles(mode, {
     npmVersion,
+    allScripts,
     read(relative) {
       const file = path.join(root, relative);
       return fs.existsSync(file) ? fs.readFileSync(file) : undefined;
@@ -94,7 +126,7 @@ export function dependencyKey(root, mode, { npmVersion } = {}) {
 }
 
 /** Use the same normalization for an in-memory Git merge and an installed checkout. */
-export function dependencyKeyFromFiles(mode, { npmVersion, read, patchNames }) {
+export function dependencyKeyFromFiles(mode, { npmVersion, allScripts, read, patchNames }) {
   const hash = crypto.createHash("sha256");
   hash.update(
     JSON.stringify({
@@ -109,9 +141,11 @@ export function dependencyKeyFromFiles(mode, { npmVersion, read, patchNames }) {
   );
   const lock = JSON.parse(read("package-lock.json"));
   const directories = directoriesFromLock(lock);
-  const manifests = directories.map((directory) =>
+  let manifests = directories.map((directory) =>
     JSON.parse(read(path.posix.join(directory, "package.json"))),
   );
+  if (!allScripts && !installRunsOtherScripts(manifests))
+    manifests = manifests.map(withoutOrdinaryScripts);
   const workspaceNames = new Set(manifests.map((manifest) => manifest.name).filter(Boolean));
   for (const [index, directory] of directories.entries())
     hash.update(

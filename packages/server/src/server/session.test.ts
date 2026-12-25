@@ -9897,6 +9897,157 @@ test.each(["hold_edit", "failed edit", "delete", "successful edit", "send now"] 
   },
 );
 
+test("only the owner's app can open the queue to agent review, and only its messages are reviewable", async () => {
+  const home = mkdtempSync(join(tmpdir(), "queue-review-owner-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+  const messageQueue = new MessageQueueService(
+    new MessageQueueStore(join(home, "queue")),
+    new QueueAttachmentStore(home),
+  );
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    paseoHome: home,
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    agentManager: {
+      getAgent: manager.getAgent.bind(manager),
+      runAsOwnerApp: manager.runAsOwnerApp.bind(manager),
+      noteOwnerQueuedMessage: manager.noteOwnerQueuedMessage.bind(manager),
+      forgetOwnerQueuedMessage: manager.forgetOwnerQueuedMessage.bind(manager),
+      queueReviewScope: manager.queueReviewScope.bind(manager),
+    },
+    agentStorage: { get: storage.get.bind(storage), list: storage.list.bind(storage) },
+    messageQueue,
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: home, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const mutate = async (operation: QueueOperation, source: object) => {
+      await session.handleMessage(
+        {
+          type: "agent.queue.mutate.request",
+          requestId: operation.operationId,
+          agentId: agent.id,
+          operation,
+        },
+        source,
+      );
+      const response = messages.find(
+        (message) =>
+          message.type === "agent.queue.mutate.response" &&
+          message.payload.requestId === operation.operationId,
+      );
+      if (!response) throw new Error("Expected a queue mutation response");
+      return (response.payload as { error: { code: string } | null }).error?.code ?? null;
+    };
+    const enqueue = (id: string) => ({
+      kind: "enqueue" as const,
+      operationId: `add-${id}`,
+      messageId: id,
+      text: `From ${id}`,
+      attachments: [],
+    });
+    expect(await mutate(enqueue("owner"), ownerApp)).toBeNull();
+    expect(await mutate(enqueue("cli"), commandLine)).toBeNull();
+    const revision = async () => (await messageQueue.read(agent.id)).revision;
+
+    // Neither review nor a message's privacy can be changed from outside the owner's app.
+    expect(
+      await mutate(
+        {
+          kind: "set_review",
+          operationId: "cli-review",
+          enabled: true,
+          expectedRevision: await revision(),
+        },
+        commandLine,
+      ),
+    ).toBe("delivery_conflict");
+    expect((await messageQueue.read(agent.id)).review).toBeUndefined();
+    expect(
+      await mutate(
+        {
+          kind: "set_review",
+          operationId: "owner-review",
+          enabled: true,
+          expectedRevision: await revision(),
+        },
+        ownerApp,
+      ),
+    ).toBeNull();
+    const setPrivate = (operationId: string, hidden: boolean, expectedRevision = 0) => ({
+      kind: "set_private" as const,
+      operationId,
+      messageId: "owner",
+      expectedRevision,
+      private: hidden,
+    });
+    expect(await mutate(setPrivate("cli-private", true), commandLine)).toBe("delivery_conflict");
+
+    // Review is tied to the thread's account, and shows only what the owner's app queued.
+    const snapshot = await messageQueue.read(agent.id);
+    expect(snapshot.review).toMatchObject({ enabled: true, provider: "claude" });
+    expect(snapshot.items.map((item) => [item.id, item.review?.composed === true])).toEqual([
+      ["owner", true],
+      ["cli", false],
+    ]);
+    const gate = { provider: "claude", turnId: "turn" };
+    const review = await messageQueue.reviewQueue(agent.id, gate);
+    expect(review.available && review.messages.map((message) => message.id)).toEqual(["owner"]);
+
+    // Words another client puts in the owner's message are not the owner's: neither shown nor
+    // taken. The owner's own edit keeps a message open to review.
+    const edit = async (id: string, operationId: string) => ({
+      kind: "edit" as const,
+      operationId,
+      messageId: id,
+      expectedRevision:
+        (await messageQueue.read(agent.id)).items.find((item) => item.id === id)?.revision ?? 0,
+      text: `Changed by ${operationId}`,
+      attachments: [],
+    });
+    const reviewed = async () => {
+      const result = await messageQueue.reviewQueue(agent.id, gate);
+      return result.available && result.messages.map((message) => message.excerpt);
+    };
+    expect(await mutate(await edit("owner", "owner-edit"), ownerApp)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit"]);
+    expect(await mutate(enqueue("rewritten"), ownerApp)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit", "From rewritten"]);
+    expect(await mutate(await edit("rewritten", "cli-edit"), commandLine)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit"]);
+    await expect(
+      messageQueue.pickup(agent.id, { messageId: "rewritten", reason: "Relevant", gate }),
+    ).rejects.toMatchObject({ code: "delivery_conflict" });
+    // An owner's later edit does not vouch for a message another client has rewritten.
+    expect(await mutate(await edit("rewritten", "owner-later"), ownerApp)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit"]);
+    expect(await mutate(setPrivate("owner-private", true, 1), ownerApp)).toBeNull();
+    const after = await messageQueue.reviewQueue(agent.id, gate);
+    expect(after.available && after.messages).toEqual([]);
+  } finally {
+    messageQueue.close();
+    await session.cleanup();
+    await manager.flush();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 // Deleting a queued answer clears the owner's saved answer, so it needs what answering needs.
 test("only the owner's app can delete a queued answer", async () => {
   const home = mkdtempSync(join(tmpdir(), "queued-answer-delete-"));

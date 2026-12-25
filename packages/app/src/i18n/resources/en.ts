@@ -890,6 +890,7 @@ export const en = {
     },
     badges: {
       archived: "Archived",
+      finishedHelper: "Finished helper",
       pending: "{{count}} pending",
       attention: "Attention",
       hosted: "Survives restarts",
@@ -3652,8 +3653,6 @@ export const en = {
   },
   staleInterface: {
     title: "This tab is out of date",
-    description:
-      "Vorteo has changed since this tab loaded, so some buttons may not work. Reload when you're ready.",
     reload: "Reload",
   },
   buildQueue: {
@@ -5050,6 +5049,18 @@ export const en = {
       "Automatic starts system threads, such as the Optimizer and Factory, on the ready account with the most usage left, and stays on it while it can run them. Threads that are running keep their current connection.",
     saved: "System threads now use Automatic.",
     eligible: "Automatic may use this account",
+  },
+  accountOrderFloor: {
+    label: "Move threads on at",
+    unit: "% left",
+    fieldLabel: "Percent left at which threads move on",
+    unset: "When it runs out. Enter a percent to move threads on while that much is left.",
+    kept: "Threads that move by themselves leave at {{percent}}% left. This is the last connection of its provider in your order, so that much is kept back: work Vorteo starts by itself waits, and a message you send still goes out.",
+    yields:
+      "Threads that move by themselves leave at {{percent}}% left. What remains is used once no other connection of this provider has room.",
+    newSession:
+      "A thread moved to another account of this provider starts a new session there with a summary of the conversation.",
+    refused: "Enter a whole number from 1 to 90, or leave it empty.",
   },
   vorteoSetup: {
     title: "Set up Vorteo",

@@ -20,17 +20,11 @@ function characterWidth(character: string): number {
   return character >= "\u0370" ? 0.6 : 0.58;
 }
 
-/**
- * How many columns the page links stand in: as many, up to three, as leave every title whole.
- * Every link's title decides, shown or not, and counts and states sit on the icons, so nothing
- * moves when a build starts or a Factory appears. An unmeasured sidebar keeps the list.
- */
-export function sidebarPageColumns({
-  width,
-  inset,
-  fontSize,
-  titles,
-}: {
+/** A full row's two counts and the gaps before them: their icons and padding, then their digits. */
+const COUNTS_CHROME = 55;
+const COUNTS_DIGITS = 2.4;
+
+interface PageLinks {
   /** The sidebar's own width. */
   width: number;
   /** The sidebar's padding on each side. */
@@ -38,15 +32,34 @@ export function sidebarPageColumns({
   /** The titles' text size. */
   fontSize: number;
   titles: readonly string[];
-}): 1 | 2 | 3 {
-  if (!Number.isFinite(width)) return 1;
-  const titleWidth = Math.max(
+}
+
+function longestTitle(titles: readonly string[]): number {
+  return Math.max(
     0,
     ...titles.map((title) =>
       Array.from(title).reduce((sum, character) => sum + characterWidth(character), 0),
     ),
   );
-  const cell = CELL_CHROME + titleWidth * fontSize;
+}
+
+/**
+ * Whether a full row has room for its counts beside the longest title; the title comes first.
+ * `titles` are those of the links that carry counts.
+ */
+export function sidebarPageCountsFit({ width, inset, fontSize, titles }: PageLinks): boolean {
+  const text = (longestTitle(titles) + COUNTS_DIGITS) * fontSize;
+  return CELL_CHROME + COUNTS_CHROME + text <= width - 2 * inset;
+}
+
+/**
+ * How many columns the page links stand in: as many, up to three, as leave every title whole.
+ * Every link's title decides, shown or not, and counts and states sit on the icons, so nothing
+ * moves when a build starts or a Factory appears. An unmeasured sidebar keeps the list.
+ */
+export function sidebarPageColumns({ width, inset, fontSize, titles }: PageLinks): 1 | 2 | 3 {
+  if (!Number.isFinite(width)) return 1;
+  const cell = CELL_CHROME + longestTitle(titles) * fontSize;
   const room = width - 2 * inset;
   const fits = (columns: number) =>
     columns * (cell + SIDEBAR_PAGE_GUTTER) <= room + SIDEBAR_PAGE_GUTTER;

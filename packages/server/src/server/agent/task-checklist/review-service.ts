@@ -53,6 +53,8 @@ export class BlockedTaskReviewService {
   private running = false;
   private stopped = false;
   private readonly attempts = new Map<string, number>();
+  /** When the account order was last found to hold a due thread, which is asked again later. */
+  private readonly held = new Map<string, number>();
   // Start times of reviews that reached a provider. In memory: a daemon restart resets the caps,
   // which only ever allows a few more reviews, and the ladder itself is stored.
   private readonly started = new Map<string, number[]>();
@@ -105,6 +107,7 @@ export class BlockedTaskReviewService {
           return;
         const now = this.now();
         if (this.notDue(record, now) || inPausedFactory(record, paused)) continue;
+        if (this.heldByAccountOrder(record, now)) continue;
         // A heartbeat already wakes this thread; blocked items are still reviewed, because a
         // blocker can clear long before the next scheduled run.
         if (scheduled.has(record.id) && onlyInProgressWork(record, this.options.monitorAvailable))
@@ -150,6 +153,21 @@ export class BlockedTaskReviewService {
       (recentlyAttempted && !record.providerLimitReviewAt) ||
       !blockedReviewDue(record, now, this.options.monitorAvailable)
     );
+  }
+
+  /**
+   * Asked before the thread is loaded. A held review claims nothing, so without its own gap a
+   * thread due after a usage limit would be loaded on every scan for as long as a floor holds.
+   */
+  private heldByAccountOrder(record: StoredAgentRecord, now: number): boolean {
+    const heldAt = this.held.get(record.id);
+    if (heldAt !== undefined && now - heldAt < BLOCKED_REVIEW_DELAYS_MS[0]!) return true;
+    if (this.options.agentManager.accountOrderWouldHold(record.id, record)) {
+      this.held.set(record.id, now);
+      return true;
+    }
+    this.held.delete(record.id);
+    return false;
   }
 
   /** Null when the read failed: every Factory role thread is then skipped for this scan. */

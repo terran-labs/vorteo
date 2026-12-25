@@ -133,6 +133,9 @@ function SessionRowBadges({
       {agent.archivedAt ? (
         <SessionBadge label={t("agentList.badges.archived")} icon={archivedIcon} />
       ) : null}
+      {!agent.archivedAt && agent.finishedHelperSince ? (
+        <SessionBadge label={t("agentList.badges.finishedHelper")} />
+      ) : null}
       {pendingPermissionCount > 0 ? (
         <SessionBadge
           label={t("agentList.badges.pending", { count: pendingPermissionCount })}

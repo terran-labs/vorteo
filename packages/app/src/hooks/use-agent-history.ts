@@ -129,6 +129,7 @@ export async function fetchAgentHistoryPage(input: {
       attentionReason: agent.attentionReason,
       attentionTimestamp: agent.attentionTimestamp ?? null,
       archivedAt: agent.archivedAt ?? null,
+      finishedHelperSince: agent.finishedHelperSince,
       createdAt: agent.createdAt,
       labels: agent.labels,
       projectPlacement: agent.projectPlacement,

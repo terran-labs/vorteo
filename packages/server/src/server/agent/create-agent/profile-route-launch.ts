@@ -582,6 +582,7 @@ const REASONS: Record<string, readonly [string, string]> = {
   "not-ready:signed-out": ["is signed out", "are signed out"],
   "not-ready:turned-off": ["is turned off", "are turned off"],
   "not-ready:error": ["has an error", "have errors"],
+  floor: ["is at the floor you set for it", "are at the floors you set for them"],
   out: ["is out", "are out"],
 };
 
@@ -590,6 +591,7 @@ const PICK_TO_PAY: Record<string, (name: string) => string> = {
   "extra-usage": (name) => `Pick ${name} yourself to use its extra usage.`,
   credits: (name) => `Pick ${name} yourself to use its credits.`,
   "pay-per-use": (name) => `Pick ${name} yourself to pay for it per use.`,
+  floor: (name) => `Pick ${name} yourself to use what its floor keeps back.`,
 };
 
 export interface HoldLabels {

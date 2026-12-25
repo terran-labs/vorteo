@@ -31,6 +31,7 @@ import { MaintenanceDashboard } from "./maintenance-dashboard";
 import { RecoveryBookmark } from "./recovery-bookmark";
 import { MaintenanceProvisioning } from "./maintenance-provisioning";
 import { ClaimedRepairProvisioning } from "./claimed-repair-provisioning";
+import { useCoordinatorDecisions } from "./use-coordinator-decisions";
 import { SettingsExpansion } from "@/components/settings/settings-expansion";
 import { SettingsInfoTip, SettingsRow } from "@/components/settings";
 import { NestedSettingsRows } from "@/components/settings/row-density";
@@ -502,13 +503,13 @@ function CoordinatorMaintenanceReviews() {
   const recovery = getPreclaimRecoveryPanel();
   const claimedRecovery = getClaimedRecoveryPanel();
   return (
-    <>
+    <View {...healthCardAnchorProps("host", "coordinator")}>
       <MaintenanceProvisioning />
       <ClaimedRepairProvisioning />
       {claimedRecovery ? <ClaimedRecoveryReview model={claimedRecovery} /> : null}
       {recovery ? <PreclaimRecoveryReview model={recovery} /> : null}
       {bootstrap ? <BootstrapReview model={bootstrap} /> : null}
-    </>
+    </View>
   );
 }
 
@@ -3518,7 +3519,11 @@ export function useSystemAttention(model: InstallationPanelModel | null) {
   const client = useInstallationOwnerClient();
   const upgrades = useInstallationUpgradeStatus(client);
   const extras = useHealthExtrasCount();
-  const items = systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data);
+  const coordinator = useCoordinatorDecisions();
+  const items = [
+    ...coordinator,
+    ...systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data),
+  ];
   const { count, fault, title, label } = systemAttentionSummary(items, extras);
   // Access unlocks before the first refresh fills the lists; until then a missing item says nothing.
   const loaded = Boolean(state?.unlocked && state.lastUpdatedAt);

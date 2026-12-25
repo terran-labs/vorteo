@@ -898,7 +898,8 @@ test.each([false, true])(
       expect((await client.fetchWorkspaces()).entries.map((workspace) => workspace.id)).toContain(
         created.workspace!.id,
       );
-      await client.archiveWorkspace(created.workspace!.id);
+      // The plugin left an unsaved file, which an archive keeps unless told otherwise.
+      await client.archiveWorkspace(created.workspace!.id, undefined, { worktreeFiles: "discard" });
       await expect(stat(cwd)).rejects.toMatchObject({ code: "ENOENT" });
       const hookRecordsBeforeRestore = await readFile(orderFile, "utf8");
       await client.close();

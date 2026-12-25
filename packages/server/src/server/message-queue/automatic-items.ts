@@ -1,0 +1,26 @@
+import { randomUUID } from "node:crypto";
+
+/**
+ * Queue items Vorteo writes by itself carry one of these id prefixes: a scheduled run, a notice
+ * from another thread, and the continuations after a restart, a session host stop or a usage
+ * limit. Every other item is the owner's own words: a message from the composer, an answer to a
+ * question, feedback on a preview, or a send that was held. The id travels with the item through
+ * a restart and needs no stored field, as the restart continuation's id already shows.
+ */
+const AUTOMATIC_ID_PREFIXES = [
+  "auto-",
+  "schedule-",
+  "restart-",
+  "session-host-",
+  "usage-limit-",
+] as const;
+
+/** An id for an item Vorteo queues by itself, such as a notice from another thread. */
+export function automaticQueueItemId(): string {
+  return `auto-${randomUUID()}`;
+}
+
+/** Whether Vorteo wrote the item by itself, so a connection's floor may hold it. */
+export function isAutomaticQueueItem(item: { readonly id: string }): boolean {
+  return AUTOMATIC_ID_PREFIXES.some((prefix) => item.id.startsWith(prefix));
+}

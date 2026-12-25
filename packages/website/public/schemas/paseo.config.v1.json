@@ -107,11 +107,37 @@
         "autoArchiveAfterMerge": {
           "type": "boolean"
         },
+        "removeMergedWorktrees": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "idleDays": {
+              "type": "number",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
         "threadFolders": {
           "type": "boolean"
         },
         "graphRuns": {
           "type": "boolean"
+        },
+        "hideFinishedHelpers": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "quietHours": {
+              "type": "number",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
         },
         "enableTerminalAgentHooks": {
           "type": "boolean"
@@ -1568,6 +1594,11 @@
               },
               "order": {
                 "type": "number"
+              },
+              "moveOnAtPct": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 90
               },
               "removed": {
                 "type": "boolean"

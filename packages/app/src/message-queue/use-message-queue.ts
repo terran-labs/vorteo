@@ -1,7 +1,7 @@
 import { useFetchQuery } from "@/data/query";
-import { useEffect, useState, useRef, useMemo } from "react";
+import { useCallback, useEffect, useState, useRef, useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
-import type { QueueChangeOperation } from "@getpaseo/protocol/message-queue";
+import type { QueueChangeOperation, QueueItem } from "@getpaseo/protocol/message-queue";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -17,6 +17,7 @@ import {
   messageQueueKey,
   readSharedQueue,
   refreshMessageOutbox,
+  sendQueueReview,
   watchSharedQueue,
   subscribeQueue,
 } from "./runtime";
@@ -47,6 +48,9 @@ export function useMessageQueue(serverId: string, agentId: string) {
   );
   const editHold = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.messageQueueEditHold === true,
+  );
+  const review = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.messageQueueReview === true,
   );
   const archived = useSessionStore(
     (state) => !!state.sessions[serverId]?.agents.get(agentId)?.archivedAt,
@@ -157,11 +161,40 @@ export function useMessageQueue(serverId: string, agentId: string) {
   );
   const canMutate = enabled && !archived && !mutation.isPending && !!queue.data;
   const canSendNow = canMutate && immediateAllowed;
+  const revision = queue.data?.revision;
+  const setReview = useCallback(
+    (reviewEnabled: boolean) => {
+      if (revision === undefined) return;
+      void sendQueueReview(serverId, agentId, {
+        kind: "set_review",
+        operationId: generateMessageId(),
+        enabled: reviewEnabled,
+        expectedRevision: revision,
+      }).catch(reportError);
+    },
+    [agentId, reportError, revision, serverId],
+  );
+  const setPrivate = useCallback(
+    (item: QueueItem, hidden: boolean) => {
+      void sendQueueReview(serverId, agentId, {
+        kind: "set_private",
+        operationId: generateMessageId(),
+        messageId: item.id,
+        expectedRevision: item.revision,
+        private: hidden,
+      }).catch(reportError);
+    },
+    [agentId, reportError, serverId],
+  );
   return {
     visible: true,
     supported,
     /** The daemon holds a message from delivery while it is being edited. */
     editHold,
+    /** The daemon lets the owner allow an agent to read waiting messages during a turn. */
+    review,
+    setReview,
+    setPrivate,
     connected,
     activeTurnId,
     snapshot: queue.data,

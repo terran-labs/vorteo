@@ -141,6 +141,7 @@ export const zhCN: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure: "无法搜索此聊天。请检查主机连接后重试。",
     historyChangedFailure: "搜索期间聊天已更改。请重新搜索。",
@@ -501,6 +502,7 @@ export const zhCN: TranslationResources = {
     },
     badges: {
       archived: "已归档",
+      finishedHelper: "已完成的助手",
       pending: "{{count}} 个待处理",
       attention: "需要注意",
       hosted: "重启后保留",
@@ -2977,7 +2979,6 @@ export const zhCN: TranslationResources = {
   },
   staleInterface: {
     title: "此标签页已过期",
-    description: "自此标签页加载以来 Vorteo 已有更新，部分按钮可能无法使用。准备好后请重新加载。",
     reload: "重新加载",
   },
   buildQueue: {

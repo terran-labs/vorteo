@@ -8,8 +8,11 @@ import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
 import { sidebarIndentStyle } from "@/components/sidebar/indent";
 import { SidebarLeadingSlot } from "@/components/sidebar/leading-slot";
 import { SIDEBAR_PAGE_CELL_END } from "@/components/sidebar/sidebar-page-columns";
-import { SidebarPageCell, useSidebarPageColumns } from "@/components/sidebar/sidebar-page-grid";
-import { SIDEBAR_COUNTS_WIDTH, useSidebarWidth } from "@/components/sidebar/sidebar-width";
+import {
+  SidebarPageCell,
+  useSidebarPageColumns,
+  useSidebarPageCountsFit,
+} from "@/components/sidebar/sidebar-page-grid";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { isWeb } from "@/constants/platform";
 import { followRowSurface, hoverSurface, rowSurface } from "@/styles/hover";
@@ -49,7 +52,7 @@ export function SidebarPageRow({
   onPress: () => void;
   testID: string;
   icon: ReactNode;
-  /** Sits at a full row's right edge; a narrow sidebar drops it so the title stays whole. */
+  /** Sits at a full row's right edge; a row too narrow for both drops it. */
   trailing?: ReactNode;
   /** What `trailing` counts, together, for a cell's icon; its hint is the `accessibilityLabel`. */
   total?: number;
@@ -59,9 +62,9 @@ export function SidebarPageRow({
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
   const columns = useSidebarPageColumns();
-  const wide = useSidebarWidth() >= SIDEBAR_COUNTS_WIDTH;
+  const countsFit = useSidebarPageCountsFit();
   const cell = columns !== null && columns > 1;
-  const shownTrailing = wide && !cell ? trailing : null;
+  const shownTrailing = countsFit && !cell ? trailing : null;
   const marked = cell && (total > 0 || state !== null);
   const rowStyle = useMemo(
     () => [

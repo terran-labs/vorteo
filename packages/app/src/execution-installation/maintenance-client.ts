@@ -18,6 +18,9 @@ interface MaintenanceClientPorts {
   now(): number;
 }
 
+/** The service answered before and its route is gone now, unlike one that failed to answer. */
+export class MaintenanceGoneError extends Error {}
+
 /** The maintenance transport advertises its own readiness. Never infer support from
  * an old Host capability or erase retained status when a known route disappears. */
 export class MaintenanceClient implements BootstrapReviewClient<CoordinatorBootstrapRequestView> {
@@ -43,8 +46,9 @@ export class MaintenanceClient implements BootstrapReviewClient<CoordinatorBoots
       this.retryAt = this.ports.now() + 60_000;
       return null;
     }
-    if (!response.ok || absent)
-      throw new Error("Previously available maintenance controls are unreachable");
+    if (absent)
+      throw new MaintenanceGoneError("Previously available maintenance controls are unreachable");
+    if (!response.ok) throw new Error("Previously available maintenance controls are unreachable");
     const status = CoordinatorMaintenanceStatusSchema.parse(await response.json());
     if (status.installationId !== this.installationId)
       throw new Error("Maintenance belongs to another installation");

@@ -714,7 +714,8 @@ if (
       break;
     case "request-installation-change":
       // One reviewed installation change: installation-name, live-dev, installation-type,
-      // installation-settings (ordinary fields only) or custom-domain. It waits pending and
+      // installation-settings (ordinary fields only), custom-domain or account-order-floor (one
+      // connection's floor: {connection, percent}). It waits pending and
       // cancellable; the full maintenance grant approves it after thirty seconds, otherwise the
       // owner does in Installation controls. --file holds the request, as the owner route takes it.
       if (config.kind !== "host-agent")

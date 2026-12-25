@@ -353,6 +353,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
+  finishedHelperSince: z.string().optional(),
   queuedMessageCount: z.number().int().nonnegative().optional(),
   activeProviderSubagentCount: z.number().int().nonnegative().optional(),
 });
@@ -891,6 +892,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
+    finishedHelperSince: agent.finishedHelperSince,
     queuedMessageCount: agent.queuedMessageCount,
     activeProviderSubagentCount: agent.activeProviderSubagentCount,
   };
