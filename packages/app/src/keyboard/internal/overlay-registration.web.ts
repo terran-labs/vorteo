@@ -6,6 +6,7 @@ type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
 interface WebOverlayEntry {
   getLayer: () => number;
   getFocusBehavior: () => "trap" | "none";
+  isWithinPanel: () => boolean;
   getKeys: () => readonly string[];
   getScope: () => HTMLElement | null;
   getKeyHandler: () => WebOverlayKeyHandler;
@@ -165,6 +166,7 @@ function addWebOverlay(entry: WebOverlayEntry) {
   const registration: OverlayEntry = {
     getLayer: entry.getLayer,
     getFocusBehavior: entry.getFocusBehavior,
+    isWithinPanel: entry.isWithinPanel,
     getKeys: entry.getKeys,
     onKeyDown: (event) => dispatchOverlayEntry(entry, event),
   };
@@ -220,11 +222,14 @@ export function useOverlayRegistration({
   onKeyDown,
   manageFocus = true,
   focusBehavior = "trap",
+  withinPanel = false,
   restoreFocusRef: preferredRestoreFocusRef,
 }: OverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
   const focusBehaviorRef = useRef(focusBehavior);
   focusBehaviorRef.current = focusBehavior;
+  const withinPanelRef = useRef(withinPanel);
+  withinPanelRef.current = withinPanel;
   const keysRef = useRef(keys);
   keysRef.current = keys;
   const layerRef = useRef(layer);
@@ -269,6 +274,7 @@ export function useOverlayRegistration({
     const entry: WebOverlayEntry = {
       getLayer: () => layerRef.current,
       getFocusBehavior: () => focusBehaviorRef.current,
+      isWithinPanel: () => withinPanelRef.current,
       getKeys: () => keysRef.current,
       getScope: () => scopeRef.current,
       getKeyHandler: () => keyHandlerRef.current,

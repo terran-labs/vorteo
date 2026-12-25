@@ -10,7 +10,7 @@ import { useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
 import { usePathname } from "expo-router";
 import { Dimensions } from "react-native";
-import { hasActiveOverlay } from "@/keyboard";
+import { hasActiveOverlay, hasActiveOverlayOverPanels } from "@/keyboard";
 import { useEdgePanReservation } from "./edge-pan-reservation";
 
 const MOBILE_WEB_EDGE_SWIPE_WIDTH = 32;
@@ -157,11 +157,11 @@ export function useOpenAgentListGesture(enabled: boolean) {
     () =>
       enabled &&
       !openGesturesBlocked.value &&
-      !hasActiveOverlay() &&
+      !hasActiveOverlayOverPanels() &&
       !horizontalScroll?.isAnyScrolledRight.value &&
       canBeginMobilePanelGesture(motionState.value, "agent", position.value),
     () =>
-      enabled && !openGesturesBlocked.value && !hasActiveOverlay()
+      enabled && !openGesturesBlocked.value && !hasActiveOverlayOverPanels()
         ? `${pathname}:${usePanelStore.getState().mobilePanel.revision}`
         : null,
     {
