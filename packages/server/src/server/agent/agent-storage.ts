@@ -20,10 +20,13 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  markDefaultNotice,
   mutateQuestions,
   QuestionError,
   resolveQuestionBySupervisor,
   type AnsweredQuestions,
+  type DefaultNotice,
+  type DefaultNoticeMark,
   type EscalateQuestionInput,
   type EscalatedQuestions,
   type InitialQuestionRouting,
@@ -217,6 +220,8 @@ const STORED_AGENT_SCHEMA = z.object({
   // Discovery hint only. Admission always re-reads the native goal.
   blockedGoalReviewNeeded: z.boolean().optional(),
   queueGoalHold: QueueGoalHoldSchema.optional(),
+  // When someone stopped this thread. The next turn clears it.
+  manuallyStoppedAt: z.string().datetime().optional(),
   id: z.string(),
   provider: z.string(),
   cwd: z.string(),
@@ -695,6 +700,19 @@ export class AgentStorage {
           ? { ...record, providerLimitReviewAt: at }
           : null,
       { blockedReviewWrite: true },
+    );
+  }
+
+  /** Kept across restarts, so a restart cannot undo a Stop. Null once the thread runs again. */
+  async setManuallyStopped(agentId: string, at: string | null): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) =>
+        record && Boolean(record.manuallyStoppedAt) !== (at !== null)
+          ? { ...record, manuallyStoppedAt: at ?? undefined }
+          : null,
+      { manualStopWrite: true },
     );
   }
 
@@ -1200,6 +1218,29 @@ export class AgentStorage {
     if (committed === null)
       throw new QuestionError("not_found", "The thread was deleted before delivery was saved.");
     return structuredClone(committed);
+  }
+
+  /** The saved questions, or null when there was nothing to change. A null time takes it back. */
+  async markDefaultNotice(
+    agentId: string,
+    notice: DefaultNotice,
+    mark: DefaultNoticeMark,
+    at: string | null,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const questions = record?.questions ?? [];
+        const marked = markDefaultNotice(questions, notice, mark, at);
+        if (!record || marked === questions) return null;
+        committed = marked;
+        return { ...record, questions: marked };
+      },
+      { questionsWrite: true },
+    );
+    return committed ? structuredClone(committed) : null;
   }
 
   async mutateChecklist(
@@ -1931,6 +1972,7 @@ interface RecordMutationOptions {
   journalWrite?: boolean;
   questionsWrite?: boolean;
   blockedReviewWrite?: boolean;
+  manualStopWrite?: boolean;
   forwardedGovernanceWrite?: boolean;
   factoryRunnerWrite?: boolean;
   workerGovernanceWrite?: boolean;
@@ -1974,6 +2016,7 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
   }
   // The creator is recorded with the thread's first write and never changes afterwards (#659).
   if (existing.createdByAgentId !== undefined) record.createdByAgentId = existing.createdByAgentId;
+  if (!options.manualStopWrite) record.manuallyStoppedAt = existing.manuallyStoppedAt;
   if (!options.blockedReviewWrite) {
     record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;

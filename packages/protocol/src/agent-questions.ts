@@ -218,6 +218,10 @@ export const AgentQuestionSchema = z.object({
   answeredByTitle: z.string().max(200).optional(),
   // COMPAT(agentQuestionAnswerMedia): added December 2026; older clients ignore answerMedia.
   answerMedia: z.array(QuestionAnswerMediaSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
+  // COMPAT(agentQuestionDefaultWake): added 2026-12-24; when the daemon saw defaultAppliesAfter
+  // pass, and when it started the turn that tells the thread. Neither says the default was applied.
+  defaultPassedAt: z.string().datetime().optional(),
+  defaultNoticeDeliveredAt: z.string().datetime().optional(),
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
 
