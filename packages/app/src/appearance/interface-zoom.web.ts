@@ -5,6 +5,9 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 export const INTERFACE_ZOOM_MIN = 75;
 export const INTERFACE_ZOOM_MAX = 200;
 export const INTERFACE_ZOOM_STEP = 5;
+export const INTERFACE_ZOOM_STOPS = [
+  75, 80, 90, 95, 100, 105, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200,
+] as const;
 const KEY = "vorteo-interface-zoom";
 const EVENT = "vorteo-interface-zoom-change";
 let current: number | undefined;
@@ -72,12 +75,17 @@ function setZoom(value: number) {
   applyZoom(current);
   window.dispatchEvent(new Event(EVENT));
 }
-/** Step buttons and shortcuts move to the next multiple of 10 in either direction. */
+/** Step buttons and shortcuts move to the next stop in either direction (10% steps plus 95% and 105%). */
 export function stepInterfaceZoom(value: number, direction: -1 | 1): number {
   const zoom = normalizeInterfaceZoom(value);
-  return normalizeInterfaceZoom(
-    direction < 0 ? Math.ceil(zoom / 10) * 10 - 10 : Math.floor(zoom / 10) * 10 + 10,
-  );
+  if (direction > 0) {
+    return INTERFACE_ZOOM_STOPS.find((stop) => stop > zoom) ?? INTERFACE_ZOOM_MAX;
+  }
+  for (let index = INTERFACE_ZOOM_STOPS.length - 1; index >= 0; index -= 1) {
+    const stop = INTERFACE_ZOOM_STOPS[index];
+    if (stop < zoom) return stop;
+  }
+  return INTERFACE_ZOOM_MIN;
 }
 
 /**

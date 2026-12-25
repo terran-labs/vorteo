@@ -12,20 +12,36 @@ const key = (init: Partial<KeyboardEvent>) => ({
 });
 
 describe("interface zoom shortcuts", () => {
-  it("steps to the next multiple of 10 within the range", () => {
-    expect(stepInterfaceZoom(100, 1)).toBe(110);
+  it("steps through the zoom stops including 95% and 105% without moving other stops", () => {
+    expect(stepInterfaceZoom(75, 1)).toBe(80);
+    expect(stepInterfaceZoom(80, 1)).toBe(90);
+    expect(stepInterfaceZoom(85, 1)).toBe(90);
+    expect(stepInterfaceZoom(90, 1)).toBe(95);
+    expect(stepInterfaceZoom(95, 1)).toBe(100);
+    expect(stepInterfaceZoom(100, 1)).toBe(105);
     expect(stepInterfaceZoom(105, 1)).toBe(110);
-    expect(stepInterfaceZoom(105, -1)).toBe(100);
+    expect(stepInterfaceZoom(110, 1)).toBe(120);
+    expect(stepInterfaceZoom(115, 1)).toBe(120);
     expect(stepInterfaceZoom(200, 1)).toBe(200);
+
+    expect(stepInterfaceZoom(200, -1)).toBe(190);
+    expect(stepInterfaceZoom(115, -1)).toBe(110);
+    expect(stepInterfaceZoom(110, -1)).toBe(105);
+    expect(stepInterfaceZoom(105, -1)).toBe(100);
+    expect(stepInterfaceZoom(100, -1)).toBe(95);
+    expect(stepInterfaceZoom(95, -1)).toBe(90);
+    expect(stepInterfaceZoom(90, -1)).toBe(80);
+    expect(stepInterfaceZoom(85, -1)).toBe(80);
+    expect(stepInterfaceZoom(80, -1)).toBe(75);
     expect(stepInterfaceZoom(75, -1)).toBe(75);
   });
 
   it("maps the platform zoom keys to interface zoom", () => {
-    expect(interfaceZoomForKey(key({ key: "=", metaKey: true }), 100, true)).toBe(110);
-    expect(interfaceZoomForKey(key({ key: "+", metaKey: true }), 100, true)).toBe(110);
-    expect(interfaceZoomForKey(key({ key: "-", metaKey: true }), 100, true)).toBe(90);
+    expect(interfaceZoomForKey(key({ key: "=", metaKey: true }), 100, true)).toBe(105);
+    expect(interfaceZoomForKey(key({ key: "+", metaKey: true }), 100, true)).toBe(105);
+    expect(interfaceZoomForKey(key({ key: "-", metaKey: true }), 100, true)).toBe(95);
     expect(interfaceZoomForKey(key({ key: "0", metaKey: true }), 150, true)).toBe(100);
-    expect(interfaceZoomForKey(key({ code: "NumpadAdd", ctrlKey: true }), 100, false)).toBe(110);
+    expect(interfaceZoomForKey(key({ code: "NumpadAdd", ctrlKey: true }), 100, false)).toBe(105);
   });
 
   it("leaves other modifiers and keys to their own handlers", () => {
