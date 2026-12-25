@@ -1,7 +1,7 @@
 import { clipMime } from "@getpaseo/protocol/agent-questions";
 import { WorkspaceClip } from "@/components/workspace-clip";
 import { usePaneContext } from "@/panels/pane-context";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -173,6 +173,7 @@ function MountedFilePanel({
     },
     [onModifiedChange, setTabModified],
   );
+  useEffect(() => () => onModifiedChange?.(false), [onModifiedChange]);
   const tab = useMemo<PluginTab>(
     () => ({
       setModified,
