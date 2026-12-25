@@ -40,8 +40,6 @@ import { isNative, isWeb } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
 import { clearDataSaverOverride, useDataSaver, useDataSaverOverride } from "@/network-preferences";
-import { canInstallFullScreen } from "@/appearance/install-manifest";
-import { FullScreenInstallRow } from "./full-screen-install-row";
 import { ThemePreviewGrid } from "./theme-preview-grid";
 import {
   EDITOR_MAX,
@@ -558,11 +556,6 @@ export function AppearanceSection() {
             {isWeb ? (
               <View style={settingsStyles.rowBorder}>
                 <BrowserTitleBarRow />
-              </View>
-            ) : null}
-            {canInstallFullScreen() ? (
-              <View style={settingsStyles.rowBorder}>
-                <FullScreenInstallRow />
               </View>
             ) : null}
             <LayoutSettingRows />

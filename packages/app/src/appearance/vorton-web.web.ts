@@ -117,7 +117,10 @@ html[data-vorton-touch="true"] [data-vorton-inline-pill]::after {
 export function applyVortonWeb(touch: boolean): () => void {
   const root = document.documentElement;
   root.dataset.vortonTouch = String(touch);
-  root.dataset.vortonAndroid = String(/Android/i.test(navigator.userAgent));
+  // The page's test also covers Chrome asking for the desktop site on a large Android screen.
+  root.dataset.vortonAndroid = String(
+    window.__vorteoCanInstallFullScreen?.() ?? /Android/i.test(navigator.userAgent),
+  );
   root.dataset.vortonIosStandalone = String(
     "standalone" in navigator &&
       navigator.standalone === true &&
