@@ -961,6 +961,7 @@ it("a connection's floor holds what Vorteo queued until the owner's own words jo
     });
     const worker = new QueueDeliveryWorker(store, { ...port, changed: () => {} });
     await add("auto-notice");
+    await add("graph-run:run-1/0/1/1:brief");
     await worker.wake("agent");
     expect(started).toEqual([]);
     expect((await store.read("agent")).deliveryError).toBeUndefined();

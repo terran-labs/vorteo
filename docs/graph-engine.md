@@ -205,7 +205,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 The step names a thread by its id. The run borrows that thread and never owns it: nothing archives, interrupts or re-labels it.
 
-- **The brief waits in the thread's own message queue**, behind its present turn and everything already there. That queue is on disk, so a restart neither loses the brief nor sends it twice. It arrives as a message from the thread that started the run, never as your words.
+- **The brief waits in the thread's own message queue**, behind its present turn and everything already there. That queue is on disk, so a restart neither loses the brief nor sends it twice. It arrives as a message from the thread that started the run, never as your words, and counts as automatic for an account's usage floor.
 - **A thread does one step at a time.** The steps of other runs wait in the order they were started, as for "one at a time".
 - **The thread says which step it finishes.** The brief holds a step id that names the run and the ticket, and `finish_step` takes it as `step`. A call without it is refused. A late or repeated call finishes the step it names or nothing, never the next one.
 - **The time limit starts when the thread takes the brief.** `get_graph_run` says while a brief still waits. At the limit the step ends as "timed out", and the thread is told, not stopped.

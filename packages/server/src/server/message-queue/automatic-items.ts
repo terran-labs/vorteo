@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 
 /**
  * Queue items Vorteo writes by itself carry one of these id prefixes: a scheduled run, a notice
- * from another thread, and the continuations after a restart, a session host stop or a usage
- * limit. Every other item is the owner's own words: a message from the composer, an answer to a
- * question, feedback on a preview, or a send that was held. The id travels with the item through
- * a restart and needs no stored field, as the restart continuation's id already shows.
+ * from another thread, a graph run's message to an existing thread, and the continuations after
+ * a restart, a session host stop or a usage limit. Every other item is the owner's own words: a
+ * message from the composer, an answer to a question, feedback on a preview, or a send that was
+ * held. The id travels with the item through a restart and needs no stored field, as the restart
+ * continuation's id already shows.
  */
 const AUTOMATIC_ID_PREFIXES = [
   "auto-",
+  "graph-run:",
   "schedule-",
   "restart-",
   "session-host-",
