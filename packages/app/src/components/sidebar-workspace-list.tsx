@@ -59,7 +59,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { ScrollView } from "@/components/ui/scroll-view";
+import { SidebarListScroll } from "@/components/sidebar/list-host";
 import {
   memo,
   useCallback,
@@ -717,7 +717,7 @@ function ProjectKebabMenu({
 }
 
 // Settings and Factory act on the same usable host, not blindly on the project's first host.
-export function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
+function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
   const serverIds = useMemo(() => project.hosts.map((host) => host.serverId), [project.hosts]);
   const statuses = useHostRuntimeConnectionStatuses(serverIds);
   const plugins = useInstalledPlugins();
@@ -777,6 +777,7 @@ function ProjectFactoryNoticeItem({
 
 function ProjectMenuItems({
   surface,
+  insideFolderMenu = false,
   projectViewKey,
   projectName,
   settingsTarget,
@@ -787,6 +788,8 @@ function ProjectMenuItems({
   removeProjectBlockedReason,
 }: {
   surface: ProjectMenuSurface;
+  /** The folder's menu around these has its own settings, New folder and Move to folder. */
+  insideFolderMenu?: boolean;
   projectViewKey: string;
   projectName: string;
   settingsTarget: { serverId: string; projectId: string } | null;
@@ -856,7 +859,7 @@ function ProjectMenuItems({
       ) : (
         <ProjectFactoryNoticeItem surface={surface} notice={factoryNotice} />
       )}
-      {settingsTarget ? (
+      {settingsTarget && !insideFolderMenu ? (
         <ProjectMenuItem
           surface={surface}
           testID={`sidebar-project-menu-open-settings-${projectViewKey}`}
@@ -881,7 +884,7 @@ function ProjectMenuItems({
         path={projectPath}
         testID={`sidebar-project-menu-open-folder-${projectViewKey}`}
       />
-      {createWorkspaceFolder ? (
+      {createWorkspaceFolder && !insideFolderMenu ? (
         <ProjectMenuItem
           surface={surface}
           testID={`sidebar-project-menu-new-folder-${projectViewKey}`}
@@ -891,7 +894,7 @@ function ProjectMenuItems({
           {t("sidebar.folders.actions.newWorkspaceFolder")}
         </ProjectMenuItem>
       ) : null}
-      {moveToFolder ? (
+      {moveToFolder && !insideFolderMenu ? (
         <ProjectMenuItem
           surface={surface}
           testID={`sidebar-project-menu-move-folder-${projectViewKey}`}
@@ -1604,7 +1607,6 @@ export function WorkspaceRowInner({
     <SidebarWorkspaceRowFrame
       workspace={workspace}
       loading={isArchiving || isCreating}
-      showProjectIcon={Boolean(leadingProjectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
       indentLevel={indentLevel}
@@ -2083,6 +2085,42 @@ function useProjectRemoval(project: SidebarProjectEntry, displayName: string) {
   }, [isRemovingProject, displayName, t, toast, project.hosts, project.workspaces]);
 
   return { handleRemoveProject, isRemovingProject, isSystemProject };
+}
+
+/**
+ * What a Project adds to the menu of the folder that stands for it: where its settings open, and
+ * its own actions. Call it outside the menu's surface, so a removal under way outlives the menu.
+ */
+export function useProjectFolderMenu(project: SidebarProjectEntry): {
+  settingsTarget: ProjectMenuTarget["settingsTarget"];
+  items: ReactElement;
+} {
+  const { t } = useTranslation();
+  const { settingsTarget, factoryNotice } = useProjectMenuTarget(project);
+  const localDaemonServerId = useLocalDaemonServerId();
+  const { handleRemoveProject, isRemovingProject, isSystemProject } = useProjectRemoval(
+    project,
+    project.projectName,
+  );
+  return {
+    settingsTarget,
+    items: (
+      <ProjectMenuItems
+        surface="dropdown"
+        insideFolderMenu
+        projectViewKey={project.viewKey}
+        projectName={project.projectName}
+        settingsTarget={settingsTarget}
+        factoryNotice={factoryNotice}
+        projectPath={resolveSidebarProjectLocalPath(project, localDaemonServerId)}
+        onRemoveProject={handleRemoveProject}
+        removeProjectStatus={isRemovingProject ? "pending" : "idle"}
+        removeProjectBlockedReason={
+          isSystemProject ? t("sidebar.project.actions.removeBlockedSystem") : null
+        }
+      />
+    ),
+  };
 }
 
 /**
@@ -3860,7 +3898,7 @@ function ProjectModeListContent({
             {content}
           </NestableScrollContainer>
         ) : (
-          <ScrollView
+          <SidebarListScroll
             ref={scrollTop.setScrollRef}
             style={styles.list}
             contentContainerStyle={styles.listContent}
@@ -3872,7 +3910,7 @@ function ProjectModeListContent({
             testID="sidebar-project-workspace-list-scroll"
           >
             {content}
-          </ScrollView>
+          </SidebarListScroll>
         )}
       </View>
     </SidebarFocusProvider>

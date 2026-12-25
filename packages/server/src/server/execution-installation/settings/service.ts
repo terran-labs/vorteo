@@ -12,6 +12,7 @@ import {
   installationProvidersSettled,
   isHostOnlyProviderDefinition,
   mergeInstallationProviders,
+  type InstallationProviderSkip,
   readInstallationProviders,
   validateProviderAccountSetup,
   withGatewayBindings,
@@ -49,9 +50,9 @@ import {
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import {
-  InstallationAccountBindingUnavailable,
-  projectInstallationSettings,
+  planInstallationSettings,
   readInstallationSettings,
+  type projectInstallationSettings,
 } from "./projection.js";
 
 export interface SettingsEnvironment {
@@ -60,7 +61,13 @@ export interface SettingsEnvironment {
   /** Trusted installation metadata, not a value read from a guest daemon. */
   installationInstructions?: string;
   read(): Promise<MutableDaemonConfig>;
-  prepareProviderAccounts(definitions: readonly InstallationProvider[]): Promise<void>;
+  /**
+   * Resolves with the ids of the definitions that could not be prepared here, or nothing when
+   * all were. Rejects only when the environment could prepare none, such as when it is offline.
+   */
+  prepareProviderAccounts(
+    definitions: readonly InstallationProvider[],
+  ): Promise<readonly string[] | void>;
   readPlugins(options?: { includeBuiltinProviders?: boolean }): Promise<PluginListItem[]>;
   /**
    * Whether the daemon can hold a gateway account and receive its key. Optional: an environment
@@ -103,7 +110,21 @@ interface SettingsProjectionVerification {
   plugins: InstallationSettings["plugins"];
   skillLibrary: InstallationSettings["skillLibrary"];
   excludedPluginIds: readonly string[];
+  /**
+   * What a verified pass records. A provider definition that could not be applied here leaves
+   * the rest applied, but the environment is never reported as synchronized.
+   */
+  applied: "account_binding_unavailable" | null;
 }
+
+const UNPREPARED_REASON = "the account could not be prepared in this environment";
+
+const UNAPPLIED_REASONS: Record<InstallationProviderSkip["reason"], string> = {
+  not_set_up: "no local connection in this environment",
+  type_changed: "the local connection is another provider type",
+  account_changed: "the local connection belongs to another account",
+  shared_binding: "another definition claims the same local connection",
+};
 
 export const SettingsBackupSchema = z.strictObject({
   reason: z.enum([
@@ -231,14 +252,33 @@ export class InstallationSettingsService {
   private projectionRevision: number | null = null;
   private readonly installationInstructions: string[] = [];
   private skillRemovalConfirmations: Record<string, readonly string[]> = {};
-  /** Failed account preparation per environment. Only background polls wait for retryAt. */
+  /**
+   * Failed account preparation per environment. Only background polls wait for retryAt.
+   * `unprepared` lists the accounts still wanted on that failed while the others were
+   * prepared; without it the environment could prepare none.
+   */
   private readonly accountRetries = new Map<
     string,
-    { failures: number; retryAt: number; revision: number }
+    { failures: number; retryAt: number; revision: number; unprepared?: readonly string[] }
   >();
+  /** Plugin providers already named in the log as not shared, per environment. */
+  private readonly loggedPluginConflicts = new Set<string>();
+  /** Plugin providers the current pass left out of each environment because their id is taken. */
+  private readonly pluginConflicts = new Map<string, ReadonlySet<string>>();
   private readonly skillCatalogSettlements = new Map<
     string,
     { environment: SettingsEnvironment; key: string; checkedAt: number }
+  >();
+  /** The revision each unapplied definition was last logged at, per environment and reason. */
+  private readonly loggedSkips = new Map<string, number>();
+  /**
+   * The last projection backup written per environment. A patch that an environment keeps
+   * refusing, such as an older daemon beside a newer coordinator, is retried every pass; the
+   * same revision and observation are backed up once, not every five seconds.
+   */
+  private readonly projectionBackups = new Map<
+    string,
+    { revision: number; observed: InstallationSettings }
   >();
 
   constructor(
@@ -246,6 +286,7 @@ export class InstallationSettingsService {
     private readonly environments: readonly SettingsEnvironment[],
     private readonly now: () => number = Date.now,
     retiringDevId?: string,
+    private readonly warn?: (message: string) => void,
   ) {
     const ids = environments.map((environment) => environment.serverId);
     if (!ids.length || new Set(ids).size !== ids.length || ids.some((id) => !id))
@@ -432,9 +473,12 @@ export class InstallationSettingsService {
   private async enrollPluginProviders(): Promise<Set<string>> {
     const unavailable = new Set<string>();
     const previous = this.snapshot();
+    this.pluginConflicts.clear();
     if (!previous.settings?.providerDefinitions) return unavailable;
     const settings = structuredClone(previous.settings);
     for (const environment of this.environments) {
+      const conflicts = new Set<string>();
+      this.pluginConflicts.set(environment.serverId, conflicts);
       try {
         const plugins = await environment.readPlugins({ includeBuiltinProviders: true });
         if (!plugins.some((plugin) => plugin.providers?.length)) continue;
@@ -444,6 +488,10 @@ export class InstallationSettingsService {
           serverId: environment.serverId,
           plugins,
           providers: local.providers,
+          onConflict: (id) => {
+            conflicts.add(id);
+            this.logPluginConflict(environment.serverId, id);
+          },
         });
       } catch {
         // Projection will be skipped. Its one-use approval must not survive a reconnect.
@@ -1064,6 +1112,49 @@ export class InstallationSettingsService {
     };
   }
 
+  /**
+   * Prepares the managed accounts this environment should hold. Resolves with the accounts
+   * still wanted on that could not be prepared, which is empty when all were. Resolves with
+   * null when the environment could prepare none, or is waiting to retry after that.
+   */
+  private async prepareAccounts(
+    environment: SettingsEnvironment,
+    accounts: readonly InstallationProvider[],
+    background: boolean,
+  ): Promise<readonly string[] | null> {
+    if (!accounts.length) return [];
+    const serverId = environment.serverId;
+    const retry = this.accountRetries.get(serverId);
+    // An owner update can commit during preparation; record a failure against the attempted revision.
+    const revision = this.state.revision;
+    // A new owner revision retries at once; the previous result stays reported while waiting.
+    if (background && retry?.revision === revision && this.now() < retry.retryAt)
+      return retry.unprepared ?? null;
+    let failed: readonly string[] | null = null;
+    try {
+      failed = (await environment.prepareProviderAccounts(accounts)) ?? [];
+    } catch {
+      // The environment could prepare none of them.
+    }
+    if (failed?.length === 0) {
+      this.accountRetries.delete(serverId);
+      return failed;
+    }
+    // One account that cannot be prepared never stops the others. A switched-off account that
+    // cannot be prepared needs nothing from the owner: it is retried, never reported.
+    const unprepared = failed?.filter(
+      (id) => accounts.find((account) => account.id === id)?.policy.enabled !== false,
+    );
+    const failures = (retry?.failures ?? 0) + 1;
+    const retryAt = this.now() + accountRetryDelay(failures);
+    this.accountRetries.set(
+      serverId,
+      unprepared ? { failures, retryAt, revision, unprepared } : { failures, retryAt, revision },
+    );
+    if (!unprepared) this.recordStatus(serverId, "account_binding_unavailable");
+    return unprepared ?? null;
+  }
+
   private async prepareEnvironment(
     environment: SettingsEnvironment,
     settings: InstallationSettings,
@@ -1079,29 +1170,12 @@ export class InstallationSettingsService {
           Object.hasOwn(definition.bindings, environment.serverId) &&
           !excluded.includes(definition.id),
       ) ?? [];
-    if (accounts.length) {
-      const retry = this.accountRetries.get(environment.serverId);
-      // An owner update can commit during preparation; record a failure against the attempted revision.
-      const revision = this.state.revision;
-      // A new owner revision retries at once; the previous error stays reported while waiting.
-      if (background && retry?.revision === revision && this.now() < retry.retryAt) return null;
-      try {
-        await environment.prepareProviderAccounts(accounts);
-        this.accountRetries.delete(environment.serverId);
-      } catch {
-        const failures = (retry?.failures ?? 0) + 1;
-        this.accountRetries.set(environment.serverId, {
-          failures,
-          retryAt: this.now() + accountRetryDelay(failures),
-          revision,
-        });
-        this.recordStatus(environment.serverId, "account_binding_unavailable");
-        return null;
-      }
-    }
+    const unprepared = await this.prepareAccounts(environment, accounts, background);
+    if (!unprepared) return null;
     try {
       const inspected = await this.inspectResources(environment, settings, background);
-      return this.projectionRevision === this.state.revision ? inspected : null;
+      if (this.projectionRevision !== this.state.revision) return null;
+      return Object.assign(inspected, { unprepared });
     } catch {
       this.recordStatus(environment.serverId, "read_failed");
       return null;
@@ -1123,6 +1197,7 @@ export class InstallationSettingsService {
       pluginsSettled,
       skillCatalogSettled,
       excludedPluginIds,
+      unprepared,
     } = inspected;
     if (
       skillPlan?.confirmationRequired?.removals.some((name) => !confirmedRemovals.includes(name))
@@ -1130,17 +1205,23 @@ export class InstallationSettingsService {
       this.recordStatus(environment.serverId, "skill_removal_review_required");
       return;
     }
-    let patch: ReturnType<typeof projectInstallationSettings>;
-    try {
-      patch = projectInstallationSettings(
-        state.settings,
-        environment.serverId,
-        localConfig,
-        environment.installationInstructions,
-        environment.kind,
-      );
-    } catch (error) {
-      if (!(error instanceof InstallationAccountBindingUnavailable)) throw error;
+    const { patch, skippedProviders } = planInstallationSettings(
+      state.settings,
+      environment.serverId,
+      localConfig,
+      environment.installationInstructions,
+      environment.kind,
+    );
+    // A definition that cannot be applied here is left out and named. Everything else in the
+    // revision still applies, and launch admission refuses only that provider. The environment
+    // is not reported as synchronized while one is outstanding.
+    const applied = this.unappliedStatus(
+      environment.serverId,
+      state.revision,
+      skippedProviders,
+      unprepared,
+    );
+    if (applied === "hold") {
       this.recordStatus(environment.serverId, "account_binding_unavailable");
       return;
     }
@@ -1175,17 +1256,13 @@ export class InstallationSettingsService {
           state.settings.resourceExclusions[environment.serverId]?.providerIds,
         ))
     ) {
-      this.recordStatus(environment.serverId, null);
+      this.recordStatus(environment.serverId, applied);
       return;
     }
     const pending = this.snapshot();
     pending.sources[environment.serverId].pendingRevision = state.revision;
     pending.sources[environment.serverId].error = null;
-    this.journal.backup({
-      reason: "environment-projection",
-      previous: this.snapshot(),
-      observations: { [environment.serverId]: observed },
-    });
+    this.backupProjectionOnce(environment.serverId, state.revision, observed);
     this.commit(pending);
     await this.applyProjection(
       {
@@ -1196,6 +1273,7 @@ export class InstallationSettingsService {
         plugins: state.settings.plugins,
         skillLibrary: this.availableSkills(state.settings, environment.serverId),
         excludedPluginIds,
+        applied,
       },
       confirmedRemovals,
     );
@@ -1243,6 +1321,7 @@ export class InstallationSettingsService {
     plugins,
     excludedPluginIds,
     skillLibrary,
+    applied,
   }: SettingsProjectionVerification): Promise<void> {
     let verified: InstallationSettings;
     let verifiedConfig: MutableDaemonConfig;
@@ -1298,8 +1377,88 @@ export class InstallationSettingsService {
         timeZoneSettled(verifiedConfig, patch) &&
         accountOrderMovesSettled(verifiedConfig, patch) &&
         paidUsageSettled(verifiedConfig, patch)
-        ? null
+        ? applied
         : "verification_failed",
+    );
+  }
+
+  /** Backs up what an environment held before a projection, once per revision and observation. */
+  private backupProjectionOnce(
+    serverId: string,
+    revision: number,
+    observed: InstallationSettings,
+  ): void {
+    const last = this.projectionBackups.get(serverId);
+    if (last?.revision === revision && isDeepStrictEqual(last.observed, observed)) return;
+    this.journal.backup({
+      reason: "environment-projection",
+      previous: this.snapshot(),
+      observations: { [serverId]: observed },
+    });
+    this.projectionBackups.set(serverId, { revision, observed });
+  }
+
+  /**
+   * Names each definition a pass left unapplied, once per revision, so a skip that lasts for
+   * weeks cannot flood the log. Ids and reasons only: never labels or config values.
+   */
+  private logUnappliedProviders(
+    serverId: string,
+    revision: number,
+    unapplied: readonly { id: string; reason: string }[],
+    held: boolean,
+  ): void {
+    if (!this.warn) return;
+    const fresh = unapplied.filter((skip) => {
+      const key = JSON.stringify([serverId, skip.id, skip.reason]);
+      if (this.loggedSkips.get(key) === revision) return false;
+      this.loggedSkips.set(key, revision);
+      return true;
+    });
+    if (!fresh.length) return;
+    const named = fresh.map((skip) => `${skip.id} (${skip.reason})`);
+    const rest = held
+      ? "Nothing is written to this environment until the account can be prepared."
+      : "The rest of the revision is not held back.";
+    this.warn(
+      `Shared provider settings were not applied in ${serverId} at revision ${revision}: ${named.join("; ")}. ${rest}`,
+    );
+  }
+
+  /**
+   * What a pass records for the definitions it leaves unapplied, after naming them in the log:
+   * null when there are none. "hold" means an account could not be prepared although its local
+   * entry matches its definition. The plan would write shared policy to an entry that
+   * preparation refused, so nothing is written to this environment until it prepares.
+   * A plugin provider left out of the shared catalog because its id is taken here counts too:
+   * an environment with anything left out is never reported as synchronized.
+   */
+  private unappliedStatus(
+    serverId: string,
+    revision: number,
+    skipped: readonly InstallationProviderSkip[],
+    unprepared: readonly string[],
+  ): "hold" | "account_binding_unavailable" | null {
+    const reported = skipped.filter((skip) => skip.reported && !unprepared.includes(skip.id));
+    const named = [
+      ...unprepared.map((id) => ({ id, reason: UNPREPARED_REASON })),
+      ...reported.map((skip) => ({ id: skip.id, reason: UNAPPLIED_REASONS[skip.reason] })),
+    ];
+    const hold = unprepared.some((id) => !skipped.some((skip) => skip.id === id));
+    this.logUnappliedProviders(serverId, revision, named, hold);
+    if (hold) return "hold";
+    // Named in the log when enrollment found them.
+    const conflicts = this.pluginConflicts.get(serverId)?.size ?? 0;
+    return named.length + conflicts > 0 ? "account_binding_unavailable" : null;
+  }
+
+  /** Names a plugin provider that could not be shared from an environment, once per run. */
+  private logPluginConflict(serverId: string, id: string): void {
+    const key = JSON.stringify([serverId, id]);
+    if (!this.warn || this.loggedPluginConflicts.has(key)) return;
+    this.loggedPluginConflicts.add(key);
+    this.warn(
+      `Plugin provider ${id} was not shared from ${serverId}: a local account or another shared provider already uses its id. The environment's other settings are not held back.`,
     );
   }
 
@@ -1355,8 +1514,17 @@ function environmentCopiesSettled(
     terminalProfiles: [],
     metadataProviders: [],
   };
+  // An unavailable account's placeholder and its real local id read as the same shared
+  // reference, so the ids this daemon holds are compared too. Otherwise an account that
+  // returns with nothing else to patch would keep its placeholder and generate no metadata.
+  const metadataIds = (providers: readonly { provider: string }[] | undefined) =>
+    providers?.map((entry) => entry.provider);
   return (
     isDeepStrictEqual(bindings, patch.installationResourceBindings) &&
+    isDeepStrictEqual(
+      metadataIds(local.metadataGeneration.providers),
+      metadataIds(patch.metadataGeneration.providers),
+    ) &&
     (patch.installationProjectPolicies === undefined ||
       isDeepStrictEqual(local.installationProjectPolicies, patch.installationProjectPolicies)) &&
     (patch.installationPrimaryConnection === undefined ||

@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 
@@ -22,6 +23,48 @@ export function getAgentTabsNeedingOpenLabel(input: {
     }
   }
   return [...agentIds];
+}
+
+/** A sub-agent's tab cannot close because the server that must clear its label is not connected. */
+export class OpenTabLabelOfflineError extends Error {
+  override readonly name = "OpenTabLabelOfflineError";
+}
+
+/**
+ * Clears a thread's open-tab label; its tab may close once this resolves. A sub-agent's label keeps
+ * it from being archived with its parent, so its tab waits for the server. Any other thread closes
+ * at once, connected or not, and a label left from its time as a sub-agent goes in the background.
+ */
+export async function clearOpenTabLabel(input: {
+  agent: Pick<Agent, "id" | "parentAgentId" | "labels"> | null | undefined;
+  client: Pick<DaemonClient, "updateAgent"> | null | undefined;
+  resolveLabel: () => Promise<string>;
+}): Promise<void> {
+  const { agent, client, resolveLabel } = input;
+  if (!agent) return;
+  if (agent.parentAgentId) {
+    if (!client) throw new OpenTabLabelOfflineError();
+    await client.updateAgent(agent.id, { labels: { [await resolveLabel()]: "false" } });
+    return;
+  }
+  if (client) void clearLeftoverLabel(agent, client, resolveLabel);
+}
+
+async function clearLeftoverLabel(
+  agent: Pick<Agent, "id" | "labels">,
+  client: Pick<DaemonClient, "updateAgent">,
+  resolveLabel: () => Promise<string>,
+): Promise<void> {
+  try {
+    const label = await resolveLabel();
+    if (agent.labels[label] !== "true") return;
+    await client.updateAgent(agent.id, { labels: { [label]: "false" } });
+  } catch (error) {
+    console.warn("[OpenAgentTabLabels] Failed to clear a leftover label", {
+      error,
+      agentId: agent.id,
+    });
+  }
 }
 
 const FAILED_WRITE_RETRY_MS = 2_000;

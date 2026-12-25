@@ -851,7 +851,12 @@ export class ProviderCatalogSession {
       });
       const reply = await this.switchedOnUsageReply(usage, msg.forceRefresh === true);
       // The last Off check, after the last await: nothing runs between it and the send.
-      const providers = this.providerUsageService.withoutSwitchedOff(reply.providers);
+      const switchedOn = this.providerUsageService.withoutSwitchedOff(reply.providers);
+      // Synchronous, so the Off check above stays the last thing before the send.
+      const providers =
+        msg.recentHistory === true
+          ? this.providerUsageService.withRecentHistory(switchedOn)
+          : switchedOn;
       const automaticPrimary =
         reply.automaticPrimary &&
         this.providerUsageService.isSwitchedOff(reply.automaticPrimary.providerId)

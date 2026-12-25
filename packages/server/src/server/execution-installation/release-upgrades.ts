@@ -650,7 +650,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     });
     // A hold the Host has not confirmed released is said in every reply until it is (projectJob).
     if (hostJobId) await this.ports.releaseHostHold(hostJobId);
-    if (ended.installerHold && !this.holdingInstaller) await this.releaseInstallerHold(ended);
+    if (ended.installerHold) {
+      // A hold still being taken is released now, which ends its save, and stays recorded so it is
+      // confirmed again once that attempt has settled.
+      if (this.holdingInstaller)
+        await this.requestInstallerRelease(ended.installerHold, "cancelled");
+      else await this.releaseInstallerHold(ended);
+    }
     return this.projectJob(this.records.find((item) => item.id === id) ?? ended);
   }
 
@@ -882,15 +888,21 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       record.hostInstallerVerified || hostStep(record)?.status === "succeeded"
         ? "ready"
         : "cancelled";
-    const confirmed = await withTimeout(
+    if (!(await this.requestInstallerRelease(hold, outcome))) return false;
+    const latest = this.records.find((item) => item.id === record.id);
+    if (latest?.installerHold?.id === hold.id) this.save(latest, { installerHold: undefined });
+    return true;
+  }
+
+  private requestInstallerRelease(
+    hold: NonNullable<UpgradeRecord["installerHold"]>,
+    outcome: "ready" | "cancelled",
+  ): Promise<boolean> {
+    return withTimeout(
       this.ports.installerTurns.releaseInstallerTurns(hold.id, outcome),
       5000,
       "Host admission release timed out.",
     ).catch(() => false);
-    if (!confirmed) return false;
-    const latest = this.records.find((item) => item.id === record.id);
-    if (latest?.installerHold?.id === hold.id) this.save(latest, { installerHold: undefined });
-    return true;
   }
 
   private async releaseFinishedInstallerHolds(): Promise<boolean> {

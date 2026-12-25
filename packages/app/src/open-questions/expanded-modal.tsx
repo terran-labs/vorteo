@@ -12,7 +12,9 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -25,15 +27,12 @@ import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { VORTON_INLINE_PILL } from "@/vorton-touch";
 import type { TodoEntry } from "@/types/stream";
-import {
-  AnsweredQuestions,
-  OpenQuestion,
-  useQuestionAnswer,
-  useQuestionDismiss,
-  type AnswerInput,
-} from "./card";
+import { AnswersOnTheirWay, type AnswerScope } from "./answer-status";
+import { AnsweredQuestions, OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
+import type { AnswerInput } from "./held-answers";
 import { QuestionForgeSummaryBadge } from "./forge-links";
 import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
+import { openOwnerWaitSince } from "./long-wait";
 import {
   QuestionAskedTime,
   questionInputKind,
@@ -68,15 +67,13 @@ export interface ExpandedQuestionEntry {
   /** Optional shared answer controller (used in single-thread mode). */
   answerState?: {
     canAnswer: boolean;
-    pending: boolean;
     onAnswer: (input: AnswerInput) => void;
   };
   /** Optional shared delete controller (used in single-thread mode). */
   dismissState?: {
     supported: boolean;
     canDismiss: boolean;
-    pending: boolean;
-    onDismiss: (questionId: string) => Promise<unknown>;
+    onDismiss: (questionId: string) => void;
   };
   onShowTasks?: () => void;
   /** Rendered above the question body inside the decision card (e.g. thread origin + Open). */
@@ -323,14 +320,13 @@ function RailItem({
         ) : null}
         <QuestionAskedTime
           askedAt={entry.question.askedAt}
+          waitingSince={openOwnerWaitSince(entry.question)}
           compact
           testID={`open-questions-modal-rail-asked-${entry.question.id}`}
         />
       </View>
       {entry.railSubtitle ? (
-        <Text style={styles.railSubtitle} numberOfLines={1}>
-          {entry.railSubtitle}
-        </Text>
+        <FadeText style={styles.railSubtitle}>{entry.railSubtitle}</FadeText>
       ) : null}
     </PressHighlight>
   );
@@ -354,17 +350,11 @@ function ModalQuestionCard({
   const localAnswer = useQuestionAnswer(entry.serverId, entry.agentId, entry.readOnly);
   const localDismiss = useQuestionDismiss(entry.serverId, entry.agentId, entry.readOnly);
   const canAnswer = entry.answerState ? entry.answerState.canAnswer : localAnswer.canAnswer;
-  const pending = entry.answerState
-    ? entry.answerState.pending
-    : localAnswer.pendingId === entry.question.id;
   const onAnswer = entry.answerState ? entry.answerState.onAnswer : localAnswer.answer;
   const dismissSupported = entry.dismissState
     ? entry.dismissState.supported
     : localDismiss.supported;
   const canDismiss = entry.dismissState ? entry.dismissState.canDismiss : localDismiss.canDismiss;
-  const dismissing = entry.dismissState
-    ? entry.dismissState.pending
-    : localDismiss.pendingId === entry.question.id;
   const onDismiss = entry.dismissState ? entry.dismissState.onDismiss : localDismiss.dismiss;
   const position = useMemo(() => ({ index, total, active }), [active, index, total]);
   const handleLayout = useCallback(
@@ -393,10 +383,8 @@ function ModalQuestionCard({
             tasks={entry.tasks}
             first
             canAnswer={canAnswer}
-            pending={pending}
             onAnswer={onAnswer}
             canDismiss={canDismiss}
-            dismissing={dismissing}
             onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
             onShowTasks={entry.onShowTasks}
             context={entry.context}
@@ -574,11 +562,13 @@ function EmptyQuestionsState({
 function AnsweredSection({
   serverId,
   answered,
+  origins,
   open,
   active,
 }: {
   serverId?: string;
   answered: readonly AgentQuestion[];
+  origins?: ReadonlyMap<string, string>;
   open?: boolean;
   active: boolean;
 }) {
@@ -593,6 +583,7 @@ function AnsweredSection({
       <AnsweredQuestions
         serverId={serverId}
         answered={answered}
+        origins={origins}
         visible={visible}
         onToggle={toggle}
       />
@@ -777,6 +768,8 @@ export function ExpandedOpenQuestionsWorkspace({
   entries,
   answered = EMPTY_ANSWERED,
   answeredOpen,
+  answeredOrigins,
+  sendingScope,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -792,6 +785,10 @@ export function ExpandedOpenQuestionsWorkspace({
   answered?: readonly AgentQuestion[];
   /** Opens with the answered list unfolded, for a view opened to read answers. */
   answeredOpen?: boolean;
+  /** The asking thread's title by question id, for answers that came from another thread. */
+  answeredOrigins?: ReadonlyMap<string, string>;
+  /** The threads whose unconfirmed answers this view mentions; every thread when absent. */
+  sendingScope?: AnswerScope;
   leadingContent?: ReactNode;
   leadingCount?: number;
   initialFocusedKey?: string | null;
@@ -808,6 +805,7 @@ export function ExpandedOpenQuestionsWorkspace({
 }) {
   const answeredServerId = serverId ?? entries[0]?.serverId;
   const compact = useIsCompactFormFactor();
+  const fullScreenSheet = useIsInsideFullScreenSheet();
   const ownFilter = useQuestionFilter(entries);
   const filter = filterProp ?? ownFilter;
   const { bucket } = filter;
@@ -871,6 +869,7 @@ export function ExpandedOpenQuestionsWorkspace({
           style={styles.paneScroll}
           contentContainerStyle={showPager ? styles.mainContentWithPager : styles.mainContent}
           keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets={fullScreenSheet}
           onLayout={handleListLayout}
           onScroll={handleScroll}
           scrollEventThrottle={64}
@@ -902,9 +901,11 @@ export function ExpandedOpenQuestionsWorkspace({
               />
             ) : null}
 
+            <AnswersOnTheirWay scope={sendingScope} />
             <AnsweredSection
               serverId={answeredServerId}
               answered={answered}
+              origins={answeredOrigins}
               open={answeredOpen}
               active={active}
             />
@@ -937,6 +938,8 @@ export function ExpandedOpenQuestionsModal({
   entries,
   answered = EMPTY_ANSWERED,
   answeredOpen,
+  answeredOrigins,
+  sendingScope,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -952,6 +955,9 @@ export function ExpandedOpenQuestionsModal({
   entries: readonly ExpandedQuestionEntry[];
   answered?: readonly AgentQuestion[];
   answeredOpen?: boolean;
+  answeredOrigins?: ReadonlyMap<string, string>;
+  /** The threads whose unconfirmed answers this view mentions; every thread when absent. */
+  sendingScope?: AnswerScope;
   /** Optional leading items rendered above questions (e.g. pending approvals in global mode). */
   leadingContent?: ReactNode;
   leadingCount?: number;
@@ -1034,6 +1040,7 @@ export function ExpandedOpenQuestionsModal({
       visible={visible}
       onClose={onClose}
       header={header}
+      compactFullScreen
       snapPoints={FULL_SHEET_SNAP_POINTS}
       desktopMaxWidth={1680}
       desktopHeight="100%"
@@ -1048,6 +1055,8 @@ export function ExpandedOpenQuestionsModal({
         entries={entries}
         answered={answered}
         answeredOpen={answeredOpen}
+        answeredOrigins={answeredOrigins}
+        sendingScope={sendingScope}
         leadingContent={leadingContent}
         leadingCount={leadingCount}
         initialFocusedKey={initialFocusedKey}

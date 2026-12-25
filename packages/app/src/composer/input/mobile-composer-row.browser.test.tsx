@@ -95,8 +95,10 @@ function Harness({
   onSubmit,
   onQueue,
   running = true,
+  rewinding = false,
 }: {
   running?: boolean;
+  rewinding?: boolean;
   onSubmit: (payload: { text: string }) => void;
   onQueue: (payload: { text: string }) => void;
 }) {
@@ -113,6 +115,7 @@ function Harness({
       client={FAKE_CLIENT}
       isReadyForDictation
       isAgentRunning={running}
+      rewinding={rewinding}
       defaultSendBehavior="steer"
       sendShortcut="enter"
       leftContent={PROFILE_SLOT}
@@ -216,5 +219,23 @@ describe("mobile composer horizontal bottom row", () => {
       [expect.objectContaining({ text: "Check the stair dimensions" })],
     ]);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("leaves only Stop beside a draft while a rewind runs", async () => {
+    await page.viewport(390, 844);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    flushSync(() => {
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Harness onSubmit={vi.fn()} onQueue={vi.fn()} rewinding />
+        </QueryClientProvider>,
+      );
+    });
+
+    await page.getByRole("textbox").fill("Check the stair dimensions");
+    await expect.element(page.getByTestId("composer-stop-button")).toBeVisible();
+    await expect.element(page.getByTestId("mobile-queue-message")).not.toBeInTheDocument();
   });
 });

@@ -1,10 +1,13 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import { SIDEBAR_INDENT_UNIT, sidebarIndent } from "@/components/sidebar/indent";
+import { liveMovePlace } from "@/folders-view/dialogs/move-location";
+import { moveDoneMessage } from "@/folders-view/dialogs/words";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import {
   folderTreeEntries,
   type FolderListRow,
+  isTreeRow,
   type FolderTree,
   type FolderViewRow,
   type FolderViewThread,
@@ -12,21 +15,27 @@ import {
 import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { sidebarQueueCanSend } from "../state/create-before-file";
 import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
 import { isFolderSetupInFlight } from "../state/use-folder-setup";
 import {
-  applyFolderDrop,
   folderDropIndex,
   folderDropPlacement,
   planFolderDrop,
   type FolderDrop,
-  type FolderDropPorts,
 } from "./drop-rules";
+import { dropWithUndo, type DropUndoPorts } from "./drop-undo";
+
+interface MovedByDrop {
+  /** Names what moved and where to, since the row may be out of sight after the drop. */
+  message: string;
+  undo: () => Promise<boolean>;
+}
 
 interface FolderTreeDropInput<T extends FolderViewThread> {
-  /** The rows as drawn. The line for finished threads is no place to drop and cannot be dragged. */
+  /** The rows as drawn. The lines the list adds under a starter are no place to drop and cannot be dragged. */
   rows: readonly FolderListRow<T>[];
   /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
   tree: FolderTree<T>;
@@ -37,6 +46,12 @@ interface FolderTreeDropInput<T extends FolderViewThread> {
   baseLevel: number;
   /** Shows why a drop was refused or did not go through. */
   onRefused: (words: string) => void;
+  /** The closed folder the dragged row is held over, or null. */
+  onHoldOver: (folderId: string | null) => void;
+  /** Called after a drop or a cancel. */
+  onDragEnd: () => void;
+  /** Offers Undo for a drop that moved a row into another folder. */
+  onMoved: (result: MovedByDrop) => void;
 }
 
 function liveFolderParent(folderId: string): string | null | undefined {
@@ -44,13 +59,30 @@ function liveFolderParent(folderId: string): string | null | undefined {
   return parents.has(folderId) ? (parents.get(folderId) ?? null) : undefined;
 }
 
-async function dropAndReport(input: {
+function movedMessage<T extends FolderViewThread>(
+  dragged: FolderViewRow<T>,
+  drop: Exclude<FolderDrop, { kind: "refused" }>,
+): string {
+  const name =
+    dragged.kind === "folder" ? dragged.node.folder.name : dragged.node.thread.title?.trim();
+  const to = drop.kind === "folder" ? drop.move.targetFolderId : drop.moves[0]?.targetFolderId;
+  const { treeFolders } = readTreeState(useSidebarFolderStore.getState());
+  return moveDoneMessage(name, to ? treeFolders[to]?.name : null);
+}
+
+async function dropAndReport<T extends FolderViewThread>(input: {
+  dragged: FolderViewRow<T>;
   drop: FolderDrop;
-  ports: FolderDropPorts;
+  ports: DropUndoPorts;
   onRefused: (words: string) => void;
+  onMoved: (result: MovedByDrop) => void;
 }): Promise<void> {
-  const words = await applyFolderDrop(input.drop, input.ports);
+  const { dragged, drop } = input;
+  const { words, undo } = await dropWithUndo(input);
   if (words !== null) input.onRefused(words);
+  if (undo !== null && drop.kind !== "refused") {
+    input.onMoved({ message: movedMessage(dragged, drop), undo });
+  }
 }
 
 /**
@@ -61,10 +93,7 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
   input: FolderTreeDropInput<T>,
 ): DraggableListTreeDrop<{ depth: number }, SidebarDropPlacement> {
   const { baseLevel } = input;
-  const rows = useMemo(
-    () => input.rows.filter((row): row is FolderViewRow<T> => row.kind !== "finished"),
-    [input.rows],
-  );
+  const rows = useMemo(() => input.rows.filter(isTreeRow), [input.rows]);
   const latest = useRef(input);
   useLayoutEffect(() => {
     latest.current = input;
@@ -78,10 +107,16 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
       depthOf: (row) => row.depth,
       outside: "cancel",
       resolve: (drop) => folderDropPlacement({ index, drop }),
+      onOver: (placement) => {
+        const into = placement?.mode === "into" ? placement.container : null;
+        const over = into === null ? undefined : byKey.get(into);
+        const closed = over?.kind === "folder" && over.node.collapsed;
+        latest.current.onHoldOver(closed ? over.node.folder.id : null);
+      },
       onDrop: (activeKey, placement) => {
         const dragged = byKey.get(activeKey);
         if (!dragged) return;
-        const { tree, topFolderId, actions, onRefused } = latest.current;
+        const { tree, topFolderId, actions, onRefused, onMoved } = latest.current;
         const drop = planFolderDrop({
           dragged,
           placement,
@@ -92,17 +127,21 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
             !tree.sorted || useSidebarSyncStatus.getState().threadSpotSupport !== "unsupported",
         });
         if (drop === null) return;
-        const ports: FolderDropPorts = {
+        const ports: DropUndoPorts = {
           actions,
           paused: isFolderSetupInFlight,
           hostOnline: sidebarQueueCanSend,
           watchHostAnswer: waitForSidebarSynced,
           parentOf: liveFolderParent,
+          entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
+          spots: () => readTreeState(useSidebarFolderStore.getState()).treeSpots,
+          restoreSpots: (treeSpots) => commitSidebarPatch({ treeSpots }),
+          placeOf: liveMovePlace,
         };
-        void dropAndReport({ drop, ports, onRefused });
+        void dropAndReport({ dragged, drop, ports, onRefused, onMoved });
       },
       onDragStart: () => {},
-      onDragEnd: () => {},
+      onDragEnd: () => latest.current.onDragEnd(),
     };
   }, [rows, baseLevel]);
 }

@@ -49,26 +49,70 @@ export type AgentLoaderManager = Pick<
   Partial<Pick<AgentManager, "waitForAgentClose">>;
 
 const TIMELINE_FAILURE_RETRY_MS = 30_000;
+// A client that keeps asking for a history that cannot be read waits longer after each failure.
+const TIMELINE_FAILURE_RETRY_MAX_MS = 60 * 60_000;
 const MAX_TIMELINE_FAILURES = 1024;
 interface TimelineHistoryResult {
   saved: AgentTimelineRow[];
   native: ManagedAgent | null;
 }
 interface TimelineHistoryLoads {
-  failures: Map<string, { retryAt: number; message: string; manualRetryUsed: boolean }>;
+  failures: Map<
+    string,
+    {
+      retryAt: number;
+      /** When a polling client may try again; grows with each failure of the same thread state. */
+      pollRetryAt: number;
+      count: number;
+      version: string | undefined;
+      message: string;
+      manualRetryUsed: boolean;
+    }
+  >;
   pending: Map<string, Promise<TimelineHistoryResult[keyof TimelineHistoryResult]>>;
 }
 const timelineHistoryLoads = new WeakMap<AgentLoaderManager, TimelineHistoryLoads>();
 
 export class TimelineHistoryRetryError extends Error {}
 
-/** Coalesce concurrent polling and limit repeated failures without delaying interactive loads. */
+function rememberTimelineFailure(
+  failures: TimelineHistoryLoads["failures"],
+  key: string,
+  error: unknown,
+  state: { repeats: number | undefined; version: string | undefined; manualRetryUsed: boolean },
+): void {
+  const count = (state.repeats ?? 0) + 1;
+  const failedAt = performance.now();
+  failures.delete(key);
+  failures.set(key, {
+    retryAt: failedAt + TIMELINE_FAILURE_RETRY_MS,
+    pollRetryAt:
+      failedAt +
+      Math.min(TIMELINE_FAILURE_RETRY_MS * 2 ** (count - 1), TIMELINE_FAILURE_RETRY_MAX_MS),
+    count,
+    version: state.version,
+    manualRetryUsed: state.manualRetryUsed,
+    message: error instanceof Error ? error.message : String(error),
+  });
+  if (failures.size > MAX_TIMELINE_FAILURES) {
+    const oldest = failures.keys().next().value;
+    if (oldest !== undefined) failures.delete(oldest);
+  }
+}
+
+/**
+ * Coalesce concurrent polling and limit repeated failures without delaying interactive loads.
+ * A polling client (a bridge or tool, not the owner's app) is refused for longer after each
+ * failure, so a history that cannot be read does not start a provider on every request. `version`
+ * names the thread's stored state; a change to it forgets the failure.
+ */
 export async function loadTimelineHistory<Source extends keyof TimelineHistoryResult>(
   manager: AgentLoaderManager,
   agentId: string,
   source: Source,
   load: () => Promise<TimelineHistoryResult[Source]>,
   retryHistory = false,
+  caller: { polling?: boolean; version?: string } = {},
 ): Promise<TimelineHistoryResult[Source]> {
   let loads = timelineHistoryLoads.get(manager);
   if (!loads) {
@@ -81,9 +125,15 @@ export async function loadTimelineHistory<Source extends keyof TimelineHistoryRe
   const inflight = pending.get(key) as Promise<TimelineHistoryResult[Source]> | undefined;
   if (inflight) return inflight;
   const failure = failures.get(key);
-  const withinCooldown = failure !== undefined && performance.now() < failure.retryAt;
+  const now = performance.now();
+  const withinCooldown = failure !== undefined && now < failure.retryAt;
   if (withinCooldown && (!retryHistory || failure.manualRetryUsed)) {
     throw new TimelineHistoryRetryError(failure.message);
+  }
+  // The longer wait holds only while the thread is as it was when the read last failed.
+  const repeated = failure?.version === caller.version ? failure : undefined;
+  if (repeated && caller.polling && !retryHistory && now < repeated.pollRetryAt) {
+    throw new TimelineHistoryRetryError(repeated.message);
   }
   const attempt = Promise.resolve().then(load);
   pending.set(key, attempt);
@@ -92,16 +142,11 @@ export async function loadTimelineHistory<Source extends keyof TimelineHistoryRe
     failures.delete(key);
     return value;
   } catch (error) {
-    failures.delete(key);
-    failures.set(key, {
-      retryAt: performance.now() + TIMELINE_FAILURE_RETRY_MS,
+    rememberTimelineFailure(failures, key, error, {
+      repeats: repeated?.count,
+      version: caller.version,
       manualRetryUsed: withinCooldown,
-      message: error instanceof Error ? error.message : String(error),
     });
-    if (failures.size > MAX_TIMELINE_FAILURES) {
-      const oldest = failures.keys().next().value;
-      if (oldest !== undefined) failures.delete(oldest);
-    }
     throw error;
   } finally {
     pending.delete(key);

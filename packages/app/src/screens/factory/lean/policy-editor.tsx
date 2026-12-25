@@ -234,6 +234,7 @@ function PolicyForm({
   return (
     <>
       <AdaptiveModalSheet
+        compactFullScreen
         visible
         onClose={close}
         header={header}

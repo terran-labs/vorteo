@@ -59,6 +59,14 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
           {t(`message.profileSwitch.goalTransfer.${item.goalTransfer}`)}
         </Text>
       ) : null}
+      {item.settingsNotKept?.map((setting) => (
+        <Text key={`${setting.kind}:${setting.id}`} style={styles.metadata}>
+          {t(`message.profileSwitch.notKept.${setting.kind}`, {
+            to: labels.to,
+            name: setting.label ?? setting.id,
+          })}
+        </Text>
+      ))}
       {expanded ? <ProfileSwitchDetail item={item} /> : null}
       {agentId && item.nativeSession ? (
         <RecordedContextOffer serverId={serverId} agentId={agentId} switchId={item.switchId} />

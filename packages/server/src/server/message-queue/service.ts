@@ -5,6 +5,7 @@ import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from ".
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
+import { allSettledOrThrow } from "../../utils/cancellable-work.js";
 
 interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
   attachments?: readonly CapturedAttachmentSource[];
@@ -83,11 +84,8 @@ export class MessageQueueService {
 
   async restartContinuationReleased(requestId: string): Promise<boolean> {
     await this.initialize();
-    for (const id of await this.store.listAgentIds()) {
-      const retained = await this.store.restartContinuation(id);
-      if (retained?.requestId === requestId && retained.phase !== "held") return true;
-    }
-    return false;
+    const saved = await this.store.restartContinuations(requestId);
+    return saved.some((retained) => retained.phase !== "held");
   }
 
   async abandonRestartContinuation(agentId: string): Promise<void> {
@@ -106,33 +104,32 @@ export class MessageQueueService {
     steered: ReadonlySet<string> = new Set(),
   ): Promise<boolean> {
     await this.initialize();
-    const agents = await this.store.listAgentIds();
-    const matching: string[] = [];
-    for (const id of agents) {
-      const retained = await this.store.restartContinuation(id);
-      if (retained?.requestId === requestId) matching.push(id);
-    }
+    const saved = await this.store.restartContinuations(requestId);
     // Any lifetime may release: a cancelled cause from a dead owner still lets tasks continue.
-    for (const id of matching)
-      await this.store.releaseRestartContinuation(id, {
-        requestId,
-        owner: this.restartOwner,
-        outcome,
-        keepContinuation: steered.has(id),
-      });
-    for (const id of matching) {
-      this.publish(await this.store.read(id));
-      void this.delivery?.wake(id);
-    }
+    // Tasks are independent, so a slow event loop is paid once and not once per task.
+    await allSettledOrThrow(
+      saved.map(({ agentId }) =>
+        this.store.releaseRestartContinuation(agentId, {
+          requestId,
+          owner: this.restartOwner,
+          outcome,
+          keepContinuation: steered.has(agentId),
+        }),
+      ),
+    );
+    await allSettledOrThrow(
+      saved.map(async ({ agentId }) => {
+        this.publish(await this.store.read(agentId));
+        void this.delivery?.wake(agentId);
+      }),
+    );
     return true;
   }
 
   /** Wake released tasks after their daemon admission barrier is gone, including unloaded ones. */
   async wakeRestartContinuation(requestId: string): Promise<void> {
-    for (const id of await this.store.listAgentIds()) {
-      if ((await this.store.restartContinuation(id))?.requestId === requestId)
-        void this.delivery?.wake(id);
-    }
+    for (const { agentId } of await this.store.restartContinuations(requestId))
+      void this.delivery?.wake(agentId);
   }
 
   /** A retried answer keeps its place behind earlier owner messages. */

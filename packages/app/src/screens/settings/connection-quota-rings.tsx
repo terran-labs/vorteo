@@ -6,6 +6,7 @@ import { formatResetIn } from "@/provider-usage/format";
 import { RemainingRingGlyph } from "@/provider-usage/remaining-ring";
 import { ringReading, wholePercent } from "@/provider-usage/ring-reading";
 import type { ProviderUsageWindow } from "@/provider-usage/types";
+import { VORTON_INLINE_PILL } from "@/vorton-touch";
 
 export interface QuotaRingReading {
   /** What is left, 0 to 100; null when the window reported no reading. */
@@ -77,6 +78,7 @@ function QuotaRing({ window }: { window: ProviderUsageWindow }) {
         <PressHighlight
           accessibilityRole="button"
           accessibilityLabel={spoken}
+          dataSet={VORTON_INLINE_PILL}
           style={styles.ring}
           testID={`provider-connection-ring-${window.id}`}
         >

@@ -37,7 +37,9 @@ keeps only agents and terminals. A panel kind opts in with `compactSheet` in its
 sheet and tab, so callers open targets the same way on every layout. Each such sheet holds one
 ordinary `WorkspaceTab` (`SheetTab` in the store) and is an `IsolatedBottomSheetModal` like every
 other sheet in the app, so it sits on the one app-wide stack: a sheet opened from any sheet lands on
-top of it, and closing the top sheet (drag, Close, backdrop, or Android Back) uncovers the one below.
+top of it, and closing the top sheet uncovers the one below. On a phone the sheet fills the screen
+and closes from Close, Escape or Android Back. The Strata themes, and a narrow window whose own
+buttons sit in a top corner, keep a drawer, which also closes by drag and backdrop.
 
 A subagent chosen from the subagents list is the exception. It opens as a page of the list's own
 sheet and replaces the list in place: Back returns to the list, Close ends both, and Open parent
@@ -62,9 +64,10 @@ bottom inset, and its focus. Only the container differs, a workspace sheet in `s
 menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands in one place. The
 container owns Android Back; the pane never subscribes to it.
 
-Sheets are modal and cover both compact sidebars as well as the workspace. The header drags the
-sheet through `SheetDragArea`, because the panel scrolls on its own and content panning would fight
-it. Its trailing rail holds icon buttons only (`SheetHeaderIconButton`): Open as tab is the
+Sheets are modal and cover both compact sidebars as well as the workspace. The header drags a
+drawer through `SheetDragArea`, because the panel scrolls on its own and content panning would fight
+it; a full-screen sheet has nothing to drag.
+Its trailing rail holds icon buttons only (`SheetHeaderIconButton`): Open as tab is the
 full-screen glyph beside Close, so the title keeps its width. Compact sheets use the app overlay
 host: a workspace-local host sits behind the app-level left sidebar. The sheet pane bridge
 (`useSheetPaneBridge`) preserves existing editing sessions, caches, file-link resolution and

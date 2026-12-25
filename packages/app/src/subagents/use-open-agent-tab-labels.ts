@@ -5,6 +5,7 @@ import { type Agent, useSessionStore } from "@/stores/session-store";
 import { getOrCreateClientId } from "@/utils/client-id";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import {
+  clearOpenTabLabel,
   createOpenTabLabelWriter,
   getAgentTabsNeedingOpenLabel,
   type OpenTabLabelWriter,
@@ -29,6 +30,19 @@ async function resolveOpenAgentTabLabel(): Promise<string> {
 function getStoredAgent(serverId: string, agentId: string): Agent | undefined {
   const session = useSessionStore.getState().sessions[serverId];
   return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+}
+
+/** Call before closing a thread's tab. See `clearOpenTabLabel` for which threads wait for it. */
+export async function clearOpenAgentTabLabel(input: {
+  client: DaemonClient | null | undefined;
+  serverId: string;
+  agentId: string;
+}): Promise<void> {
+  await clearOpenTabLabel({
+    agent: getStoredAgent(input.serverId, input.agentId),
+    client: input.client,
+    resolveLabel: resolveOpenAgentTabLabel,
+  });
 }
 
 function acquireHostLabelWriter(serverId: string, client: DaemonClient): HostLabelWriter {

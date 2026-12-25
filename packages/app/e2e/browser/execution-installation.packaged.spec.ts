@@ -4406,7 +4406,9 @@ for (const width of [1280, 390]) {
             response.request().method() === "PATCH",
         );
         const dialog = page.waitForEvent("dialog");
-        const click = family.getByTestId("provider-detail-remove-mock").click();
+        // Remove provider lives in the provider header's menu.
+        await family.getByTestId("provider-family-menu-mock").click();
+        const click = page.getByTestId("provider-detail-remove-mock").click();
         const removalDialog = await dialog;
         expect(removalDialog.message()).toMatch(/^Remove Mock from Vorteo\?/);
         await removalDialog.accept();
@@ -5844,14 +5846,14 @@ test("automatic maintenance shows readiness and preserves owner opt-in across re
   if (testInfo.project.name === "phone") await info.click();
   else await info.hover();
   await expect(page.getByTestId("maintenance-info-host-tooltip")).toContainText(
-    "Only authenticated Host threads qualify",
+    "Only Host threads that prove their identity qualify",
   );
   await page.keyboard.press("Escape");
-  await page.getByText("Automatic maintenance authorization", { exact: true }).click();
+  await page.getByText("Full maintenance delegation", { exact: true }).click();
   await expect(control).toBeVisible();
   // Request readiness explains the permissions and stays folded until opened.
   await page.getByTestId("maintenance-readiness-toggle").click();
-  await expect(page.getByTestId("maintenance-readiness")).toContainText("manual");
+  await expect(page.getByTestId("maintenance-readiness")).toContainText("Needs your approval");
   await control.click();
   await expect(control).toHaveAttribute("aria-checked", "true");
   for (const service of ["container-daemon", "coordinator", "supervisor"])
@@ -5863,11 +5865,11 @@ test("automatic maintenance shows readiness and preserves owner opt-in across re
   await page.getByTestId("system-advanced-toggle").click();
   await expect(control).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("maintenance-readiness-toggle").click();
-  await expect(page.getByTestId("maintenance-readiness")).toContainText("automatic");
+  await expect(page.getByTestId("maintenance-readiness")).toContainText("Automatic");
   await page.screenshot({ path: testInfo.outputPath("maintenance-readiness.png"), fullPage: true });
   await control.click();
   await expect(control).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByTestId("maintenance-readiness")).toContainText("manual");
+  await expect(page.getByTestId("maintenance-readiness")).toContainText("Needs your approval");
 });
 
 for (const failed of [false, true]) {

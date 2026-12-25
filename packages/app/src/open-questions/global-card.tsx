@@ -1,22 +1,16 @@
 import { router } from "expo-router";
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Text, View, type GestureResponderEvent } from "react-native";
 import { useVortonTouch } from "@/vorton-touch";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
-import { GlobalCard, GlobalCardLayoutContext } from "@/components/sidebar/global-card-shell";
+import { OwnerUnlockDialog } from "@/components/settings/owner-lock";
+import { GlobalCard } from "@/components/sidebar/global-card-shell";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -26,6 +20,7 @@ import { useHosts } from "@/runtime/host-runtime";
 import { useShallow } from "zustand/shallow";
 import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
+import { ThreadProjectBadge } from "@/projects/thread-project-badge";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { filledHoverStyle, hoverStyle } from "@/styles/hover";
@@ -47,13 +42,23 @@ import {
   type ThreadApproval,
   type ThreadQuestions,
 } from "./global-model";
-import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
+import {
+  InstallationUpdateItem,
+  installationUpdateLine,
+  installationUpdateWaits,
+  useInstallationUpdate,
+  type InstallationUpdateState,
+} from "./installation-update";
 import { onGlobalQuestionsExpanded, onGoToThreadFromGlobal } from "./single-slot";
+import { isSystemFaultRow, systemRowLine, type SystemRow } from "./system-rows";
+import { useOpenSystemRow, useSystemRows } from "./use-system-rows";
 
 const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
+const FAULT_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
 const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const ThemedSpinner = withUnistyles(LoadingSpinner);
 
 /**
  * 1-click quick pill rendered as a DOM sibling (never nested inside another button).
@@ -248,6 +253,7 @@ function ModalQuestionContext({
       question={question}
       threadTitle={thread.threadTitle}
       origin={origin}
+      thread={thread}
       onOpen={openInThread}
     />
   );
@@ -257,22 +263,35 @@ function ModalQuestionContext({
  * Every waiting question, oldest first across threads, and the waiting approvals, as the
  * All open questions modal and the full-page view show them.
  */
-export function useGlobalOpenQuestionsFeed(onBeforeNavigate?: () => void): {
-  entries: ExpandedQuestionEntry[];
-  approvals: ThreadApproval[];
-  approvalsContent: ReactNode;
-} {
+export function useGlobalOpenQuestionsFeed(onBeforeNavigate?: () => void): OpenQuestionsFeed {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const beforeNavigate = useCallback(() => onBeforeNavigate?.(), [onBeforeNavigate]);
   return useOpenQuestionEntries(threads, approvals, beforeNavigate);
 }
 
+interface OpenQuestionsFeed {
+  entries: ExpandedQuestionEntry[];
+  approvals: ThreadApproval[];
+  /** What the view lists above the questions: a waiting update, system items, then approvals. */
+  leadingContent: ReactNode;
+  /** How many of those wait for the owner; an install in progress is listed but not counted. */
+  leadingCount: number;
+}
+
+/** A failed automatic update is the one update row that is a fault. */
+function updateFailed(update: InstallationUpdateState | null): boolean {
+  return update?.entry.kind === "notice" && update.entry.upgrade.status === "failed";
+}
+
 function useOpenQuestionEntries(
   threads: readonly ThreadQuestions[],
   approvals: ThreadApproval[],
   beforeNavigate: () => void,
-): { entries: ExpandedQuestionEntry[]; approvals: ThreadApproval[]; approvalsContent: ReactNode } {
+): OpenQuestionsFeed {
+  const update = useInstallationUpdate();
+  const system = useSystemRows(update);
+  const systemOpen = useOpenSystemRow(system.rows, beforeNavigate);
   const entries = useMemo<ExpandedQuestionEntry[]>(
     () =>
       collectGlobalOpenQuestions(threads).map(({ key, thread, question }) => {
@@ -303,29 +322,47 @@ function useOpenQuestionEntries(
       }),
     [beforeNavigate, threads],
   );
-  const approvalsContent = useMemo(
-    () =>
-      approvals.length > 0 ? (
-        <View style={styles.modalApprovals}>
-          {approvals.map((approval, index) => (
-            <ArtifactLinkProvider
-              key={approval.key}
-              serverId={approval.serverId}
-              agentId={approval.agentId}
-              lazy
-            >
-              <ApprovalItem
-                approval={approval}
-                first={index === 0}
-                onBeforeNavigate={beforeNavigate}
-              />
-            </ArtifactLinkProvider>
-          ))}
-        </View>
-      ) : null,
-    [approvals, beforeNavigate],
+  const leadingContent = useMemo(
+    () => (
+      <>
+        {update ? (
+          <View style={styles.modalUpdate}>
+            <InstallationUpdateItem {...update} onBeforeNavigate={beforeNavigate} />
+          </View>
+        ) : null}
+        {system.rows.length > 0 ? (
+          <View style={styles.modalUpdate}>
+            {system.rows.map((row) => (
+              <SystemRowItem key={row.key} row={row} onOpen={systemOpen.open} />
+            ))}
+          </View>
+        ) : null}
+        <OwnerUnlockDialog visible={systemOpen.unlockVisible} onClose={systemOpen.closeUnlock} />
+        {approvals.length > 0 ? (
+          <View style={styles.modalApprovals}>
+            {approvals.map((approval, index) => (
+              <ArtifactLinkProvider
+                key={approval.key}
+                serverId={approval.serverId}
+                agentId={approval.agentId}
+                lazy
+              >
+                <ApprovalItem
+                  approval={approval}
+                  first={index === 0}
+                  onBeforeNavigate={beforeNavigate}
+                />
+              </ArtifactLinkProvider>
+            ))}
+          </View>
+        ) : null}
+      </>
+    ),
+    [approvals, beforeNavigate, system.rows, systemOpen, update],
   );
-  return { entries, approvals, approvalsContent };
+  const leadingCount =
+    approvals.length + system.count + Number(update ? installationUpdateWaits(update.entry) : 0);
+  return { entries, approvals, leadingContent, leadingCount };
 }
 
 /** Opens the full-page Open questions view from the modal header. */
@@ -369,7 +406,7 @@ function GlobalOpenQuestionsModal({
     onClose();
     onBeforeNavigate?.();
   }, [onBeforeNavigate, onClose]);
-  const { entries, approvalsContent } = useOpenQuestionEntries(
+  const { entries, leadingContent, leadingCount } = useOpenQuestionEntries(
     threads,
     approvals,
     beforeModalNavigate,
@@ -388,8 +425,8 @@ function GlobalOpenQuestionsModal({
       onClose={onClose}
       title="All open questions"
       entries={entries}
-      leadingContent={approvalsContent}
-      leadingCount={approvals.length}
+      leadingContent={leadingContent}
+      leadingCount={leadingCount}
       initialFocusedKey={initialFocusedKey}
       headerActions={headerActions}
       testID="global-open-questions-modal"
@@ -424,18 +461,14 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const update = useInstallationUpdate();
-  const { setTrailingContentShown, reportTrailingContentHeight } =
-    useContext(GlobalCardLayoutContext);
-  const measureUpdate = useCallback(
-    (event: LayoutChangeEvent) => reportTrailingContentHeight(event.nativeEvent.layout.height),
-    [reportTrailingContentHeight],
-  );
-  const hasUpdate = Boolean(update);
-  useLayoutEffect(() => {
-    setTrailingContentShown(hasUpdate);
-    return () => setTrailingContentShown(false);
-  }, [hasUpdate, setTrailingContentShown]);
-  const count = globalOpenQuestionCount(threads, approvals);
+  // A waiting update is one more question; an install in progress is listed without counting.
+  const updateWaits = update ? installationUpdateWaits(update.entry) : false;
+  // The installation's own items are rows of this list too, each counted once.
+  const system = useSystemRows(update);
+  const systemOpen = useOpenSystemRow(system.rows, onBeforeNavigate);
+  const count = globalOpenQuestionCount(threads, approvals) + Number(updateWaits) + system.count;
+  // Only something broken changes the count's tone; a decision reads as any other question.
+  const fault = system.fault || updateFailed(update);
   const isCompact = useIsCompactFormFactor();
   const globalExpanded = usePanelStore(
     (state) =>
@@ -457,8 +490,9 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const closeModal = useCallback(() => setModal(null), []);
   // The oldest waiting question across threads, or else the first waiting approval.
   const openQuestions = useMemo(() => collectGlobalOpenQuestions(threads), [threads]);
-  // The full view is for answering questions, so it is offered only while one is waiting.
-  const hasQuestions = openQuestions.length > 0;
+  // The full view is for answering questions, so it is offered only while one is waiting; an
+  // update is answered there too, and system items are listed there.
+  const hasQuestions = openQuestions.length > 0 || Boolean(update) || system.count > 0;
   const nextTarget = useMemo(
     () => selectNextGlobalQuestionTarget(openQuestions, approvals),
     [openQuestions, approvals],
@@ -493,64 +527,149 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   if (count === 0 && !update) return null;
   return (
     <>
-      {count > 0 ? (
-        <>
-          <GlobalCard
-            kind="globalQuestions"
-            title="Questions"
-            icon={HEADING_ICON}
-            count={count}
-            countLabel={
-              approvals.length > 0
-                ? `${count} open questions and approvals across all threads`
-                : `${count} open ${count === 1 ? "question" : "questions"} across all threads`
-            }
-            actions={headerActions}
-            testID="global-open-questions-card"
+      <GlobalCard
+        kind="globalQuestions"
+        title="Questions"
+        icon={HEADING_ICON}
+        count={count}
+        countLabel={questionsCountLabel(
+          count,
+          approvals.length > 0,
+          updateWaits || system.count > 0,
+        )}
+        countTone={fault ? "attention" : undefined}
+        actions={headerActions}
+        testID="global-open-questions-card"
+      >
+        {update ? <InstallationUpdateRow entry={update.entry} onOpen={openModal} /> : null}
+        {system.rows.map((row) => (
+          <SystemRowItem key={row.key} row={row} onOpen={systemOpen.open} />
+        ))}
+        {approvals.map((approval, index) => (
+          <ArtifactLinkProvider
+            key={approval.key}
+            serverId={approval.serverId}
+            agentId={approval.agentId}
+            lazy
           >
-            {approvals.map((approval, index) => (
-              <ArtifactLinkProvider
-                key={approval.key}
-                serverId={approval.serverId}
-                agentId={approval.agentId}
-                lazy
-              >
-                <ApprovalItem
-                  approval={approval}
-                  first={index === 0}
-                  onBeforeNavigate={onBeforeNavigate}
-                />
-              </ArtifactLinkProvider>
-            ))}
-            {openQuestions.map(({ key, thread, question }) => (
-              <GlobalQuestionRow
-                key={key}
-                questionKey={key}
-                thread={thread}
-                question={question}
-                onOpen={openModalAt}
-                onBeforeNavigate={onBeforeNavigate}
-              />
-            ))}
-          </GlobalCard>
-          <GlobalOpenQuestionsModal
-            threads={threads}
-            approvals={approvals}
-            visible={modal !== null}
-            onClose={closeModal}
+            <ApprovalItem
+              approval={approval}
+              first={index === 0}
+              onBeforeNavigate={onBeforeNavigate}
+            />
+          </ArtifactLinkProvider>
+        ))}
+        {openQuestions.map(({ key, thread, question }) => (
+          <GlobalQuestionRow
+            key={key}
+            questionKey={key}
+            thread={thread}
+            question={question}
+            onOpen={openModalAt}
             onBeforeNavigate={onBeforeNavigate}
-            initialFocusedKey={modal?.key ?? null}
           />
-        </>
-      ) : null}
-      {update ? (
-        // The card keeps its full height and reports it, so the sections above give up that
-        // room instead of running underneath it.
-        <View style={styles.trailingUpdate} onLayout={measureUpdate}>
-          <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} />
+        ))}
+      </GlobalCard>
+      <GlobalOpenQuestionsModal
+        threads={threads}
+        approvals={approvals}
+        visible={modal !== null}
+        onClose={closeModal}
+        onBeforeNavigate={onBeforeNavigate}
+        initialFocusedKey={modal?.key ?? null}
+      />
+      <OwnerUnlockDialog visible={systemOpen.unlockVisible} onClose={systemOpen.closeUnlock} />
+    </>
+  );
+}
+
+function questionsCountLabel(count: number, approvals: boolean, installation: boolean): string {
+  if (approvals) return `${count} open questions and approvals across all threads`;
+  const noun = count === 1 ? "question" : "questions";
+  // An update or a system item is the installation's question, not a thread's.
+  return installation ? `${count} open ${noun}` : `${count} open ${noun} across all threads`;
+}
+
+/**
+ * One of the installation's own items as an ordinary row. A decision reads as a question; a
+ * fault carries the warning mark and leaves the list when it clears. Pressing it opens the place
+ * that resolves it.
+ */
+function SystemRowItem({ row, onOpen }: { row: SystemRow; onOpen: (row: SystemRow) => void }) {
+  const touch = useVortonTouch();
+  const line = systemRowLine(row);
+  const open = useCallback(() => onOpen(row), [onOpen, row]);
+  const rowStyle = useMemo(
+    () => [
+      styles.questionRow,
+      touch ? styles.questionRowTouch : styles.questionRowDesktop,
+      styles.questionRowHoverable,
+    ],
+    [touch],
+  );
+  return (
+    <View style={rowStyle} testID="global-system-row">
+      <PressHighlight
+        onPress={open}
+        style={styles.questionRowMain}
+        accessibilityRole="button"
+        accessibilityLabel={line}
+        testID={`global-system-row-${row.kind}`}
+      >
+        <Text style={styles.questionRowText} numberOfLines={1}>
+          {line}
+        </Text>
+      </PressHighlight>
+      {isSystemFaultRow(row) ? (
+        <View aria-hidden importantForAccessibility="no-hide-descendants">
+          {FAULT_ICON}
         </View>
       ) : null}
-    </>
+    </View>
+  );
+}
+
+/**
+ * The installation's update as an ordinary row: one line that opens the full view, where its
+ * release notes and decisions are. Installing restarts the Host, so the row itself decides
+ * nothing.
+ */
+function InstallationUpdateRow({
+  entry,
+  onOpen,
+}: {
+  entry: InstallationUpdateState["entry"];
+  onOpen: () => void;
+}) {
+  const touch = useVortonTouch();
+  const line = installationUpdateLine(entry);
+  const rowStyle = useMemo(
+    () => [
+      styles.questionRow,
+      touch ? styles.questionRowTouch : styles.questionRowDesktop,
+      styles.questionRowHoverable,
+    ],
+    [touch],
+  );
+  return (
+    <View style={rowStyle} testID="global-installation-update-row">
+      <PressHighlight
+        onPress={onOpen}
+        style={styles.questionRowMain}
+        accessibilityRole="button"
+        accessibilityLabel={line}
+        testID={`global-installation-update-row-${entry.kind}`}
+      >
+        <Text style={styles.questionRowText} numberOfLines={1}>
+          {line}
+        </Text>
+      </PressHighlight>
+      {entry.kind === "progress" ? (
+        <View aria-hidden importantForAccessibility="no-hide-descendants">
+          <ThemedSpinner size={14} uniProps={mutedIcon} />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -648,24 +767,34 @@ function QuestionContext({
   question,
   threadTitle,
   origin,
+  thread,
   onOpen,
 }: {
   question: AgentQuestion;
   threadTitle: string;
   origin: string;
+  /** The thread that asked, where its Project's badge stands before the origin. */
+  thread: ThreadQuestions;
   onOpen: (question: AgentQuestion) => void;
 }) {
   const open = useCallback(() => onOpen(question), [onOpen, question]);
   return (
     <View style={styles.origin}>
       <View style={styles.originText}>
-        <Text selectable={isNative || undefined} style={styles.thread} numberOfLines={1}>
+        <FadeText selectable={isNative || undefined} style={styles.thread}>
           {threadTitle}
-        </Text>
+        </FadeText>
         {origin ? (
-          <Text selectable={isNative || undefined} style={styles.project} numberOfLines={1}>
-            {origin}
-          </Text>
+          <View style={styles.projectLine}>
+            <ThreadProjectBadge
+              serverId={thread.serverId}
+              agentId={thread.agentId}
+              testID={`global-open-question-project-${question.id}`}
+            />
+            <FadeText selectable={isNative || undefined} style={styles.project}>
+              {origin}
+            </FadeText>
+          </View>
         ) : null}
       </View>
       <Button
@@ -703,7 +832,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: 11,
     fontWeight: theme.fontWeight.medium,
   },
-  trailingUpdate: { flexShrink: 0 },
   origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   originText: { flex: 1, minWidth: 0 },
   thread: {
@@ -712,7 +840,9 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
+  projectLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   project: {
+    flexShrink: 1,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,
     ...(isWeb ? { userSelect: "text" as const } : {}),
@@ -736,6 +866,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.spacing[2],
   },
   questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  modalUpdate: {
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: theme.colors.surface1,
+    overflow: "hidden",
+  },
   modalApprovals: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,

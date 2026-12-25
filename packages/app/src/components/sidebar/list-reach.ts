@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { create } from "zustand";
 import { isWeb } from "@/constants/platform";
+import { SidebarListHostedContext } from "./list-host";
 
 const SCROLL_TOP_THRESHOLD_PX = 24;
 const SCROLL_TOP_DURATION_MS = 220;
@@ -15,6 +16,8 @@ export interface SidebarScrollableTarget {
 interface SidebarScrollTopState {
   scrolled: boolean;
   scrollToTop: (() => void) | null;
+  /** Brings the threads heading to the top; null where nothing offers it. */
+  scrollToThreads: (() => void) | null;
   /** True once the list has scrolled past its top block of page rows and global sections. */
   pastTopBlock: boolean;
   setScrolled: (scrolled: boolean) => void;
@@ -44,11 +47,12 @@ function reportSidebarScrollOffset(offset: number): void {
 
 /**
  * Tracks whether the active sidebar list is scrolled down and exposes a smooth, rapid scroll-to-top
- * handler for the sidebar toolbar's double-caret button.
+ * handler for the pinned icon row and, where that row is absent, the toolbar's double-caret button.
  */
 export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
   scrolled: false,
   scrollToTop: null,
+  scrollToThreads: null,
   pastTopBlock: false,
   setScrolled: (scrolled) => set((state) => (state.scrolled === scrolled ? state : { scrolled })),
   setScrollToTop: (scrollToTop) =>
@@ -63,11 +67,18 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** Smoothly and rapidly (~220ms ease-out) scrolls a web container back to the top. */
-export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => void): () => void {
+/**
+ * Smoothly and rapidly (~220ms ease-out) scrolls a web container to `end`, until the owner scrolls
+ * or presses. Returns the cancel.
+ */
+export function animateElementScroll(
+  node: HTMLElement,
+  end: number,
+  onComplete?: () => void,
+): () => void {
   const start = node.scrollTop;
-  if (start <= 0 || prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
-    node.scrollTop = 0;
+  if (start === end || prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+    node.scrollTop = end;
     onComplete?.();
     return () => {};
   }
@@ -97,7 +108,7 @@ export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => 
     const elapsed = Math.max(0, now - startTime);
     const progress = Math.min(1, elapsed / SCROLL_TOP_DURATION_MS);
     const eased = 1 - (1 - progress) ** 3;
-    node.scrollTop = progress >= 1 ? 0 : Math.round(start * (1 - eased));
+    node.scrollTop = progress >= 1 ? end : Math.round(start + (end - start) * eased);
     if (progress < 1) {
       frameId = requestAnimationFrame(step);
     } else {
@@ -110,14 +121,16 @@ export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => 
   return cancel;
 }
 
-/** Connects a sidebar ScrollView / FlatList to the toolbar's scroll-to-top button. */
+/** Connects a sidebar ScrollView / FlatList to the sidebar's scroll-to-top controls. */
 export function useSidebarScrollTopController(
   forwardOnScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void,
-  enabled = true,
+  requested = true,
 ): {
   setScrollRef: (instance: unknown) => void;
   onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
 } {
+  const hosted = useContext(SidebarListHostedContext);
+  const enabled = requested && !hosted;
   const setScrolled = useSidebarScrollTop((state) => state.setScrolled);
   const setScrollToTop = useSidebarScrollTop((state) => state.setScrollToTop);
   const targetRef = useRef<SidebarScrollableTarget | null>(null);
@@ -146,7 +159,7 @@ export function useSidebarScrollTopController(
     if (isWeb && typeof HTMLElement !== "undefined") {
       const node = target.getScrollableNode?.();
       if (node instanceof HTMLElement) {
-        cancelAnimRef.current = animateElementScrollToTop(node, () => {
+        cancelAnimRef.current = animateElementScroll(node, 0, () => {
           cancelAnimRef.current = null;
           setScrolled(false);
           reportSidebarScrollOffset(0);
@@ -196,13 +209,14 @@ export function useSidebarListReachReporter(forward?: (width: number, height: nu
   onLayout: (event: LayoutChangeEvent) => void;
   onContentSizeChange: (width: number, height: number) => void;
 } {
+  const hosted = useContext(SidebarListHostedContext);
   const setReaches = useSidebarListReach((state) => state.setReaches);
   const sizes = useRef({ viewport: 0, content: 0 });
   const update = useCallback(() => {
     const { viewport, content } = sizes.current;
     // Draw the cut line only when the list genuinely overflows and scrolls underneath the footer.
-    setReaches(viewport > 0 && content > viewport + 1);
-  }, [setReaches]);
+    if (!hosted) setReaches(viewport > 0 && content > viewport + 1);
+  }, [hosted, setReaches]);
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
       sizes.current.viewport = event.nativeEvent.layout.height;
@@ -218,7 +232,10 @@ export function useSidebarListReachReporter(forward?: (width: number, height: nu
     },
     [forward, update],
   );
-  useEffect(() => () => setReaches(false), [setReaches]);
+  useEffect(() => {
+    if (hosted) return;
+    return () => setReaches(false);
+  }, [hosted, setReaches]);
   return { onLayout, onContentSizeChange };
 }
 

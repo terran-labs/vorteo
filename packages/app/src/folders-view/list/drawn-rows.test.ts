@@ -9,10 +9,15 @@ import {
   folderViewThreadKey,
   hideFoldedThreadRows,
 } from "@/folders-view/model/rows";
-import { readTreeState } from "@/folders-view/model/tree-wire";
+import { readTreeState, treeFolderIdForProject } from "@/folders-view/model/tree-wire";
 import { sameFolderSidebarThread, type FolderSidebarThread } from "../state/folder-view-threads";
 import { createUnchangedKeeper } from "../state/keep-unchanged";
-import { createDrawnRowKeeper, drawFolderRows, type OpenThreadInList } from "./drawn-rows";
+import {
+  createDrawnRowKeeper,
+  drawFolderRows,
+  frameAroundFolder,
+  type OpenThreadInList,
+} from "./drawn-rows";
 
 /** The folders as every sidebar edit hands them over: all objects new. */
 function folders() {
@@ -59,7 +64,13 @@ function under(starterId: string, of: FolderSidebarThread, state = of.row.state)
 }
 
 /** The list from one update to the next, as the sidebar keeps it. */
-function mountedList() {
+function mountedList({
+  state,
+  projectFolders = new Map(),
+}: {
+  state?: ReturnType<typeof readTreeState>;
+  projectFolders?: ReadonlyMap<string, string>;
+} = {}) {
   const keepThreads = createUnchangedKeeper({
     keyOf: folderViewThreadKey,
     same: sameFolderSidebarThread,
@@ -74,7 +85,8 @@ function mountedList() {
       selection: { serverId: "host", workspaceId: "oak" },
       thread: shown,
     };
-    const tree = buildFolderTree({ tree: folders(), threads: keepThreads(update) });
+    // Without folders of its own, every update hands over new objects, as a sidebar edit does.
+    const tree = buildFolderTree({ tree: state ?? folders(), threads: keepThreads(update) });
     const finished = finishedHelperFolds(tree, ({ row }) => row.state === "done");
     const shownRows = hideFoldedThreadRows(
       flattenFolderTree(tree),
@@ -85,8 +97,12 @@ function mountedList() {
         rows: foldFinishedHelpers(shownRows, finished, () => false),
         levelOffset: 0,
         marks: { folders: new Map(), threads: new Set() },
-        rollups: new Map([["kitchen", { state: "running", threadCount: update.length }]]),
+        rollups: new Map([
+          ["kitchen", { state: "running", threadCount: update.length, wantsYou: false }],
+        ]),
+        summaries: new Map(),
         projectNames: new Map(),
+        projectFolders,
         workspaceBySpaceKey: new Map(),
         open,
         folderMenuFacts: () => ({ hasPlace: false, project: undefined, space: undefined }),
@@ -128,6 +144,44 @@ it("redraws only the threads left and entered when another one opens", () => {
   const onSink = list(threads, { agentId: "sink", ancestorIds: new Set() });
   const onTiles = list(threads, { agentId: "tiles", ancestorIds: new Set() });
   expect(changedRows(onSink, onTiles)).toEqual(["thread:host:sink", "thread:host:tiles"]);
+});
+
+it("offers Focus on the row of a Project's folder only, not on a folder inside it", () => {
+  const redwood = treeFolderIdForProject("redwood");
+  const folder = (id: string, name: string, parentId: string | null) => ({
+    [id]: { id, name, parentId, createdAt: "2026-12-01T00:00:00Z" },
+  });
+  const state = readTreeState({
+    treeFolders: { ...folder(redwood, "Redwood", null), ...folder("kitchen", "Kitchen", redwood) },
+  });
+  const list = mountedList({ state, projectFolders: new Map([["redwood", redwood]]) });
+  const offered = list([thread("sink")]).flatMap((row) =>
+    row.kind === "folder" ? [[row.folder.name, row.isProject]] : [],
+  );
+  expect(offered).toEqual([
+    ["Redwood", true],
+    ["Kitchen", false],
+  ]);
+});
+
+it("frames a folder with every row below it, and nothing after", () => {
+  const folder = (id: string, createdAt: string) => ({
+    [id]: { id, name: id, parentId: null, createdAt },
+  });
+  const state = readTreeState({
+    treeFolders: {
+      ...folder("kitchen", "2026-12-01T00:00:00Z"),
+      ...folder("roof", "2026-12-02T00:00:00Z"),
+    },
+  });
+  const rows = mountedList({ state })([thread("sink"), thread("tiles")]);
+  expect(rows.map((row) => row.key)).toContain("folder:roof");
+  expect([...frameAroundFolder(rows, "kitchen")]).toEqual([
+    ["folder:kitchen", "first"],
+    ["thread:host:sink", "middle"],
+    ["thread:host:tiles", "last"],
+  ]);
+  expect([...frameAroundFolder(rows, "roof")]).toEqual([["folder:roof", "only"]]);
 });
 
 it("redraws a folded thread when one under it starts to wait for the owner, and no other", () => {

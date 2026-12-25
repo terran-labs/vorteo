@@ -103,6 +103,14 @@ export function focusedThreadRows<T extends FolderViewThread>(
   return flattenFolderTree({ ...tree, children: [node] });
 }
 
+/** Whether a focused thread's rows hold a thread: it is the thread itself or runs under it. */
+export function threadHolds<T extends FolderViewThread>(
+  node: FolderTreeThreadNode<T>,
+  key: string,
+): boolean {
+  return node.key === key || node.helpers.some((helper) => threadHolds(helper, key));
+}
+
 /** The folder a focus shows: the focused folder, or a focused Project's folder; null for none. */
 export function focusedFolderId(
   target: SidebarFocusTarget | null,

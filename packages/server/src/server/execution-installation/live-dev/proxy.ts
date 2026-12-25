@@ -160,8 +160,20 @@ export interface LiveDevProxyOptions {
   liveRevision?: () => Promise<string | null>;
 }
 
-function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<string | null> {
-  return new Promise((resolve) => {
+/** Nothing listens on the dev server's port: it is down, not slow. */
+function isRefused(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === "ECONNREFUSED";
+}
+
+/** `html` is null when the page did not arrive; `refused` says the dev server is not there. */
+interface FetchedPage {
+  html: string | null;
+  refused: boolean;
+}
+
+function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<FetchedPage> {
+  return new Promise((done) => {
+    const resolve = (html: string | null, refused = false) => done({ html, refused });
     const upstream = httpRequest(
       {
         host: "127.0.0.1",
@@ -190,7 +202,48 @@ function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<s
       },
     );
     upstream.on("timeout", () => upstream.destroy());
-    upstream.on("error", () => resolve(null));
+    upstream.on("error", (error) => resolve(null, isRefused(error)));
+    upstream.end();
+  });
+}
+
+/**
+ * Whether the page's app bundle can start, asked only after a bundle request from this dev
+ * server failed. A live page whose bundle cannot build is blank, with no way to reach Settings.
+ * `broken` needs the dev server's own word: a server error, or nothing listening. A slow
+ * build, a page with no recognizable bundle and every other doubt is `unknown`, which serves
+ * the live page as before.
+ */
+function probeEntryBundle(
+  port: number,
+  html: string,
+  host: string | undefined,
+): Promise<"ok" | "broken" | "unknown"> {
+  const source = html.match(/<script[^>]*\ssrc="(\/[^"?]+\.bundle(?:\?[^"]*)?)"/)?.[1];
+  const bundlePath = source?.replaceAll("&amp;", "&");
+  if (!bundlePath || !isLiveDevAssetPath(bundlePath.split("?")[0] ?? "")) {
+    return Promise.resolve("unknown");
+  }
+  return new Promise((resolve) => {
+    const upstream = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        method: "GET",
+        path: bundlePath,
+        timeout: PAGE_TIMEOUT_MS,
+        headers: { host, accept: "*/*", "accept-encoding": "identity" },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        // Only the status matters; the bundle itself is tens of megabytes.
+        res.destroy();
+        if (status === 200) resolve("ok");
+        else resolve(status >= 500 ? "broken" : "unknown");
+      },
+    );
+    upstream.on("timeout", () => upstream.destroy());
+    upstream.on("error", (error) => resolve(isRefused(error) ? "broken" : "unknown"));
     upstream.end();
   });
 }
@@ -239,14 +292,22 @@ function isCompressibleAsset(rawPath: string, upstreamRes: IncomingMessage): boo
 /** Failures already destroyed every stream; the browser sees the cut connection. */
 function ignorePipelineEnd(): void {}
 
+/** Other statuses, such as a 304, say nothing about whether the bundle builds. */
+function reportBundleStatus(report: ((served: boolean) => void) | undefined, status: number): void {
+  if (status === 200) report?.(true);
+  else if (status >= 500) report?.(false);
+}
+
 function pipeAsset(
   port: number,
   req: Request,
   res: Response,
   next: () => void,
   upstreamHost?: string,
+  onBundle?: (served: boolean) => void,
 ): void {
   const rawPath = requestPath(req);
+  const reportBundle = rawPath.endsWith(".bundle") ? onBundle : undefined;
   const encoding = isCompressiblePath(rawPath) ? liveEncoding(req) : null;
   let responded = false;
   let clientClosed = false;
@@ -265,6 +326,7 @@ function pipeAsset(
     },
     (upstreamRes: IncomingMessage) => {
       responded = true;
+      reportBundleStatus(reportBundle, upstreamRes.statusCode ?? 0);
       if (clientClosed || res.destroyed) {
         upstreamRes.destroy();
         return;
@@ -319,7 +381,8 @@ function pipeAsset(
     clientClosed = true;
     if (!res.writableEnded) upstream.destroy();
   });
-  upstream.on("error", () => {
+  upstream.on("error", (error) => {
+    if (!responded && isRefused(error)) reportBundle?.(false);
     if (clientClosed || res.destroyed) return;
     if (!responded && !res.headersSent) next();
     else if (!res.writableEnded) res.destroy();
@@ -354,6 +417,7 @@ function applyStaticIndicator(
  */
 export function createLiveDevMiddleware(options: LiveDevProxyOptions): RequestHandler {
   const lastPage: LastPage = { port: null, html: null };
+  const bundle: BundleHealth = { port: null, failed: false };
   return (req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
       next();
@@ -386,14 +450,17 @@ export function createLiveDevMiddleware(options: LiveDevProxyOptions): RequestHa
       return;
     }
     if (isLiveDevAssetPath(requestPath(req))) {
-      pipeAsset(port, req, res, next, options.upstreamHost);
+      pipeAsset(port, req, res, next, options.upstreamHost, (served) => {
+        bundle.port = port;
+        bundle.failed = !served;
+      });
       return;
     }
     if (!isPage) {
       next();
       return;
     }
-    void servePage(port, req, res, next, options, lastPage);
+    void servePage(port, req, res, next, options, lastPage, bundle);
   };
 }
 
@@ -407,6 +474,31 @@ interface LastPage {
   html: string | null;
 }
 
+/**
+ * Whether the last app bundle this dev server was asked for failed. It only raises the
+ * question; `probeEntryBundle` answers it before a page is withheld.
+ */
+interface BundleHealth {
+  port: number | null;
+  failed: boolean;
+}
+
+const CANNOT_START_DETAIL =
+  "The Live dev server is not serving the app, so the live page could not start. Nothing was restarted.";
+
+/** Asks only when the last bundle request failed, and clears the doubt once it builds. */
+async function bundleCannotStart(
+  port: number,
+  html: string,
+  host: string | undefined,
+  bundle: BundleHealth,
+): Promise<boolean> {
+  if (bundle.port !== port || !bundle.failed) return false;
+  const outcome = await probeEntryBundle(port, html, host);
+  if (outcome === "ok") bundle.failed = false;
+  return outcome === "broken";
+}
+
 async function servePage(
   port: number,
   req: Request,
@@ -414,28 +506,39 @@ async function servePage(
   next: () => void,
   options: LiveDevProxyOptions,
   lastPage: LastPage,
+  bundle: BundleHealth,
 ): Promise<void> {
+  const serveStatic = (state: "slow" | "down", detail?: string) => {
+    if (options.liveMode?.()) res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml(state, detail);
+    // The static page's own assets must come from the static interface too.
+    res.cookie(INTERFACE_COOKIE, "fallback", {
+      httpOnly: true,
+      sameSite: "strict",
+      secure: options.secureCookies,
+      path: "/",
+      maxAge: FALLBACK_SECONDS * 1000,
+    });
+    next();
+  };
   try {
-    const fetched = await fetchPage(port, req, options.upstreamHost);
+    const { html: fetched, refused } = await fetchPage(port, req, options.upstreamHost);
     if (fetched !== null) {
       lastPage.port = port;
       lastPage.html = fetched;
     }
-    const html = fetched ?? (lastPage.port === port ? lastPage.html : null);
+    // A remembered page is for a slow dev server. One that is gone cannot serve its bundle.
+    const html = fetched ?? (!refused && lastPage.port === port ? lastPage.html : null);
     if (fetched === null && html !== null)
       options.logger.info("Live dev page slow; serving the last page from this dev server");
     if (html === null) {
-      options.logger.warn("Live dev page unavailable; serving the static interface");
-      if (options.liveMode?.()) res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml("slow");
-      // The static page's own assets must come from the static interface too.
-      res.cookie(INTERFACE_COOKIE, "fallback", {
-        httpOnly: true,
-        sameSite: "strict",
-        secure: options.secureCookies,
-        path: "/",
-        maxAge: FALLBACK_SECONDS * 1000,
-      });
-      next();
+      options.logger.warn({ refused }, "Live dev page unavailable; serving the static interface");
+      if (refused) serveStatic("down", CANNOT_START_DETAIL);
+      else serveStatic("slow");
+      return;
+    }
+    if (await bundleCannotStart(port, html, options.upstreamHost ?? req.headers.host, bundle)) {
+      options.logger.warn("Live dev bundle cannot start; serving the static interface");
+      serveStatic("down", CANNOT_START_DETAIL);
       return;
     }
     delete res.locals[INJECTED_BODY_HTML];

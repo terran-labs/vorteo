@@ -92,16 +92,153 @@ function localProvider(providers: ProviderOverrides, id: string) {
   return Object.hasOwn(providers, id) ? providers[id] : undefined;
 }
 
-// Discovery can precede the daemon's provider defaults. A display label alone needs
-// no local override. Never manufacture a runtime binding or apply account policy.
-function isPluginLabelOnly(definition: InstallationProvider, localId: string) {
+/** Why one shared definition was left unapplied in one environment. */
+export type InstallationProviderSkipReason =
+  | "not_set_up"
+  | "type_changed"
+  | "account_changed"
+  | "shared_binding";
+
+export interface InstallationProviderSkip {
+  /** The shared definition's id. Never a label. */
+  id: string;
+  localId: string;
+  reason: InstallationProviderSkipReason;
+  /**
+   * False when nothing needs the owner: the definition is off, removed or excluded here, or it
+   * is a plugin's provider that this computer does not have.
+   */
+  reported: boolean;
+}
+
+export interface InstallationProviderPlan {
+  /** A full local replacement, not a merge patch. Omitted portable fields are removed. */
+  providers: ProviderOverrides;
+  skipped: InstallationProviderSkip[];
+}
+
+const SKIP_REFUSALS: Record<InstallationProviderSkipReason, string> = {
+  not_set_up: "The shared provider needs a matching local runtime binding",
+  type_changed: "The shared provider needs a matching local runtime binding",
+  account_changed: "The shared provider account binding changed",
+  shared_binding: "Several shared providers use the same local binding",
+};
+
+/** The refusal a caller gives when it needs exactly this definition applied. */
+export function installationProviderSkipRefusal(reason: InstallationProviderSkipReason): string {
+  return SKIP_REFUSALS[reason];
+}
+
+// A plugin's own provider, not an account. Discovery can precede the daemon's provider
+// defaults, and a plugin can be absent from one computer, so a missing local entry means
+// "not present here" whatever the shared policy says. Reordering in Settings, and the
+// coordinator's own order stamping, give such a definition a position with no local entry.
+function isPluginRuntime(definition: InstallationProvider, localId: string) {
   return (
     definition.id.startsWith("plugin/") &&
     definition.providerType === localId &&
     !definition.accountId &&
-    !definition.accountSetup &&
-    Object.keys(definition.policy).every((key) => key === "label")
+    !definition.accountSetup
   );
+}
+
+/** How many definitions name each local entry here. */
+function countClaims(definitions: readonly InstallationProvider[], serverId: string) {
+  const claims = new Map<string, number>();
+  for (const definition of definitions) {
+    const localId = definition.bindings[serverId];
+    if (localId) claims.set(localId, (claims.get(localId) ?? 0) + 1);
+  }
+  return claims;
+}
+
+/** Why this definition cannot be applied to the local entry it names, or null when it can. */
+function skipReason(
+  definition: InstallationProvider,
+  localId: string,
+  local: ProviderOverrides,
+  contested: boolean,
+): InstallationProviderSkipReason | null {
+  // Several definitions claim this local entry, and nothing says whose it is. None of them
+  // is applied and the entry keeps its current policy. Skipping them is enough: every other
+  // definition names a different local entry and is checked on its own. Saving refuses this
+  // state (validateProviderCatalog), so it takes a damaged journal or an enrollment race.
+  if (contested) return "shared_binding";
+  const provider = localProvider(local, localId);
+  // No usable local entry. Nothing is written, so no runtime binding is manufactured.
+  if (!provider || provider.removed) return "not_set_up";
+  // The local entry runs another provider type, so this policy is not for it.
+  if (resolveProviderType(localId, local) !== definition.providerType) return "type_changed";
+  // The local entry belongs to another installation account, so this account's policy is
+  // never written to it. Each definition is checked against its own local entry, which is
+  // why one mismatch cannot cause a wrong write anywhere else.
+  if (provider.installationAccountId !== definition.accountId) return "account_changed";
+  return null;
+}
+
+/**
+ * Switches off the entries nothing wants on: no definition claims them, or every definition
+ * that claims one without matching it is off, removed or excluded here. An off switch that
+ * cannot be matched must not leave its local entry running. Only `enabled` is touched.
+ */
+function switchOffUnwanted(
+  projected: ProviderOverrides,
+  claims: ReadonlyMap<string, number>,
+  unmatched: ReadonlySet<string>,
+  wantedOn: ReadonlySet<string>,
+) {
+  for (const [id, provider] of Object.entries(projected))
+    if (!claims.has(id) || (unmatched.has(id) && !wantedOn.has(id))) provider.enabled = false;
+}
+
+/**
+ * Applies each shared definition to the local entry it names, one definition at a time. A
+ * definition that cannot be applied here is skipped and listed, and never stops the others:
+ * one plugin provider without a local entry once held back a whole catalog, and with it every
+ * launch. No policy is ever written to a local entry its definition does not match: a skipped
+ * entry keeps what it had, and is switched off when every definition that claims it is off,
+ * removed or excluded here, as an entry nothing claims already is. The launch check
+ * (assertInstallationProviderLaunch) still refuses the affected provider.
+ */
+export function planInstallationProviders(
+  definitions: readonly InstallationProvider[],
+  serverId: string,
+  local: ProviderOverrides,
+  excludedIds: readonly string[] = [],
+): InstallationProviderPlan {
+  const projected = structuredClone(local);
+  const skipped: InstallationProviderSkip[] = [];
+  // Local entries a skipped definition names, and those that one of them still wants on.
+  const unmatched = new Set<string>();
+  const wantedOn = new Set<string>();
+  // Counted before any definition is applied, so list order never picks a winner.
+  const claims = countClaims(definitions, serverId);
+  for (const definition of definitions) {
+    const localId = definition.bindings[serverId];
+    if (!localId) continue;
+    const disabled = definition.removed || excludedIds.includes(definition.id);
+    const reason = skipReason(definition, localId, local, claims.get(localId)! > 1);
+    // Off, removed or excluded here with no usable local entry: there is nothing to apply and
+    // nothing to report. A removed local entry is still marked off.
+    if (disabled && reason === "not_set_up") {
+      if (localProvider(local, localId)) projected[localId]!.enabled = false;
+      continue;
+    }
+    if (reason) {
+      const wanted = !disabled && definition.policy.enabled !== false;
+      const absentPlugin = reason === "not_set_up" && isPluginRuntime(definition, localId);
+      skipped.push({ id: definition.id, localId, reason, reported: wanted && !absentPlugin });
+      unmatched.add(localId);
+      if (wanted) wantedOn.add(localId);
+      continue;
+    }
+    const next = projected[localId]!;
+    for (const key of policyKeys) delete next[key];
+    Object.assign(next, structuredClone(definition.policy));
+    if (disabled) next.enabled = false;
+  }
+  switchOffUnwanted(projected, claims, unmatched, wantedOn);
+  return { providers: projected, skipped };
 }
 
 /** Returns a full local replacement, not a merge patch. Omitted portable fields are removed. */
@@ -111,36 +248,23 @@ export function projectInstallationProviders(
   local: ProviderOverrides,
   excludedIds: readonly string[] = [],
 ): ProviderOverrides {
-  const projected = structuredClone(local);
-  const seen = new Set<string>();
-  for (const definition of definitions) {
-    const localId = definition.bindings[serverId];
-    if (!localId) continue;
-    const provider = localProvider(local, localId);
-    if (seen.has(localId)) throw new Error("Several shared providers use the same local binding");
-    seen.add(localId);
-    const disabled = definition.removed || excludedIds.includes(definition.id);
-    if (!provider && isPluginLabelOnly(definition, localId)) continue;
-    if (disabled && (!provider || provider.removed)) {
-      if (provider) projected[localId]!.enabled = false;
-      continue;
-    }
-    if (
-      !provider ||
-      provider.removed ||
-      resolveProviderType(localId, local) !== definition.providerType
-    )
-      throw new Error("The shared provider needs a matching local runtime binding");
-    if (provider.installationAccountId !== definition.accountId)
-      throw new Error("The shared provider account binding changed");
-    const next = projected[localId]!;
-    for (const key of policyKeys) delete next[key];
-    Object.assign(next, structuredClone(definition.policy));
-    if (disabled) next.enabled = false;
-  }
-  for (const [id, provider] of Object.entries(projected))
-    if (!seen.has(id)) provider.enabled = false;
-  return projected;
+  return planInstallationProviders(definitions, serverId, local, excludedIds).providers;
+}
+
+/**
+ * For a caller that vouches for the named local entries itself (an edit to one, a new account
+ * binding): a definition that cannot be applied refuses the whole call instead of being skipped.
+ */
+export function requireInstallationProviders(
+  definitions: readonly InstallationProvider[],
+  serverId: string,
+  local: ProviderOverrides,
+  excludedIds: readonly string[] = [],
+): ProviderOverrides {
+  const plan = planInstallationProviders(definitions, serverId, local, excludedIds);
+  const refused = plan.skipped[0];
+  if (refused) throw new Error(SKIP_REFUSALS[refused.reason]);
+  return plan.providers;
 }
 
 /** Persist portable replacements without replacing independent local runtime extensions. */
@@ -337,6 +461,8 @@ interface PluginProviderEnrollment {
   serverId: string;
   plugins: readonly PluginListItem[];
   providers: ProviderOverrides;
+  /** Told the definition id of each registration left out because its id is already taken. */
+  onConflict?: (id: string) => void;
 }
 
 function approvedPluginRegistration(plugin: PluginListItem, input: PluginProviderEnrollment) {
@@ -360,12 +486,17 @@ function approvedPluginRegistration(plugin: PluginListItem, input: PluginProvide
     : isDeepStrictEqual(approved.source, plugin.resolvedSource);
 }
 
-function canBindPluginProvider(id: string, plugin: PluginListItem, providers: ProviderOverrides) {
+/** "conflict" when a local account or another runtime already holds the registration's id. */
+function pluginProviderBinding(
+  id: string,
+  plugin: PluginListItem,
+  providers: ProviderOverrides,
+): boolean | "conflict" {
   const local = localProvider(providers, id);
   if (!local) return plugin.builtin === true;
   if (local.removed) return false;
   if (local.extends || local.installationAccountId || resolveProviderType(id, providers) !== id)
-    throw new Error("Plugin provider has a conflicting local account or runtime binding");
+    return "conflict";
   return true;
 }
 
@@ -376,18 +507,26 @@ export function enrollInstallationPluginProviders(
   for (const plugin of input.plugins) {
     if (!approvedPluginRegistration(plugin, input)) continue;
     for (const registration of plugin.providers ?? []) {
-      if (!canBindPluginProvider(registration.id, plugin, input.providers)) continue;
+      const id = `plugin/${encodeURIComponent(plugin.id)}/${encodeURIComponent(registration.id)}`;
+      const binding = pluginProviderBinding(registration.id, plugin, input.providers);
+      // A local account or another runtime already uses this id here. The registration is
+      // left out and named. It once failed the whole environment, which then received no
+      // shared settings at all. Leaving it out adds no binding, so it allows nothing new.
+      if (binding === "conflict") input.onConflict?.(id);
+      if (binding !== true) continue;
       const bound = definitions.find((entry) => entry.bindings[input.serverId] === registration.id);
       if (bound) continue;
-      const id = `plugin/${encodeURIComponent(plugin.id)}/${encodeURIComponent(registration.id)}`;
       const existing = definitions.find((entry) => entry.id === id);
       if (existing) {
+        // The shared catalog holds another kind of provider under this identity.
         if (
           existing.accountId ||
           existing.accountSetup ||
           existing.providerType !== registration.id
-        )
-          throw new Error("Plugin provider has a conflicting shared identity");
+        ) {
+          input.onConflict?.(id);
+          continue;
+        }
         existing.bindings[input.serverId] = registration.id;
       } else {
         definitions.push({

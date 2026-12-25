@@ -10,6 +10,7 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/use-sidebar-workspaces-list";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import {
   resolveSidebarProjectIconTargets,
@@ -59,6 +60,8 @@ export interface SidebarProjectionInput {
   factorySupportedHosts?: ReadonlyMap<string, boolean>;
   /** Null when the sidebar host cannot store folders. */
   folderState?: SidebarFolderState | null;
+  /** Each workspace's row state, which the status view groups by. */
+  workspaceRowStates?: ReadonlyMap<string, SidebarStatusKeyState>;
   /** `given` when a time-based workspace sort decides item order inside folders. */
   workspaceItemOrder?: SidebarTreeItemOrder;
 }
@@ -145,7 +148,12 @@ function buildWorkspaceGroups(
       return [];
     case "status":
       return statusWorkspaceGroups(
-        buildStatusGroups(workspaces, input.projectNamesByViewKey, input.t),
+        buildStatusGroups(
+          workspaces,
+          input.projectNamesByViewKey,
+          input.t,
+          input.workspaceRowStates,
+        ),
       );
   }
 }

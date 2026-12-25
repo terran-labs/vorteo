@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { generateInstallManifests, writeInstallManifest } from "./generate-install-manifests.mjs";
 import { renderMarkSources, shadingOverlay } from "./vorteo-logo-shading.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const brand = path.join(root, "packages/app/assets/brand");
@@ -134,22 +135,7 @@ manifest.icons = [192, 512].map((size) => ({
   type: "image/png",
   purpose: "any maskable",
 }));
-// Format before choosing the URL so the hash covers exactly what gets published.
-const manifestBytes = execFileSync(
-  path.join(root, "node_modules/.bin/oxfmt"),
-  ["--stdin-filepath", `${publicDir}/manifest-vorteo.json`],
-  { cwd: root, input: JSON.stringify(manifest) },
-);
-const manifestHash = crypto.createHash("sha256").update(manifestBytes).digest("hex").slice(0, 12);
-const manifestName = `manifest-vorteo-${manifestHash}.json`;
-const manifestPath = path.join(root, publicDir, manifestName);
-if (fs.existsSync(manifestPath)) {
-  if (!fs.readFileSync(manifestPath).equals(manifestBytes)) {
-    throw new Error(`Manifest URL collision: ${manifestName}`);
-  }
-} else {
-  fs.writeFileSync(manifestPath, manifestBytes, { flag: "wx" });
-}
+const manifestName = `manifest-vorteo-${writeInstallManifest(manifest)}.json`;
 let html = fs.readFileSync(`${publicDir}/index.html`, "utf8");
 html = html
   .replace(/href="\/vorteo-favicon-[^"]+\.png"/, `href="/vorteo-favicon-${hash}.png"`)
@@ -165,6 +151,8 @@ html = html.replace(
 );
 html = markSources.replaceBootMark(html);
 fs.writeFileSync(`${publicDir}/index.html`, html);
+// The themes' manifests copy the one just linked.
+await generateInstallManifests();
 const masterModule = "packages/app/src/components/icons/vorteo-master.ts";
 fs.writeFileSync(masterModule, markSources.module);
 execFileSync("npm", ["run", "format:files", "--", masterModule, `${publicDir}/index.html`], {

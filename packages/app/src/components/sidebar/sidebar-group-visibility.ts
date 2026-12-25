@@ -1,4 +1,5 @@
 import type { SidebarStateBucket } from "@/hooks/sidebar-workspaces-view-model";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 
 export interface SidebarGroupItem {
@@ -26,7 +27,7 @@ export interface SidebarGroupVisibility<T> {
 
 export type SidebarGroupVisibilityPolicy<T> =
   | { kind: "pinned" }
-  | { kind: "workspaces"; getStatusBucket: (item: T) => SidebarStateBucket };
+  | { kind: "workspaces"; getStatusBucket: (item: T) => SidebarStatusKeyState };
 
 // A placement can outrun its entry: a retained sidebar that is inactive (compact layout with the
 // sidebar closed) or still waiting for sessions keeps an empty entry map. A missing entry renders

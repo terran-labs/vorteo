@@ -1055,6 +1055,9 @@ function createToolCatalog(
         throw error;
       }
     };
+  /** The same record for create_agent input refused before the tool's handler runs. */
+  const loggingRefusedInput = (parse: () => Promise<unknown>): Promise<unknown> =>
+    loggingLaunchFailures("create_agent", parse)(undefined, undefined);
   // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
   // Every hook below runs inside guardCeiling, including reading its own arguments.
   const ceilingReport = (operation: CeilingOperation) =>
@@ -1370,7 +1373,14 @@ function createToolCatalog(
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
       }
-      return tool.handler(await parseToolInput(tool, input), context);
+      const parse = () => parseToolInput(tool, input);
+      const parsed = name === "create_agent" ? await loggingRefusedInput(parse) : await parse();
+      return tool.handler(parsed, context);
+    },
+    async logRefusedCreateAgentInput(input: unknown): Promise<void> {
+      const tool = tools.get("create_agent");
+      if (!tool) return;
+      await loggingRefusedInput(() => parseToolInput(tool, input)).catch(() => undefined);
     },
   });
 
@@ -2473,7 +2483,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only.",
+        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only. A feature that is on and that the target does not offer is turned off and listed in droppedFeatures; strictFeatures refuses instead.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2483,6 +2493,7 @@ function createToolCatalog(
         profileId: z.string().min(1).optional(),
         reason: z.string().trim().min(1),
         dryRun: z.boolean().optional().default(false),
+        strictFeatures: z.boolean().optional(),
       },
       outputSchema: { results: z.array(AgentProfileSwitchResultSchema) },
     },
@@ -2495,6 +2506,7 @@ function createToolCatalog(
       profileId,
       reason,
       dryRun,
+      strictFeatures,
     }) => {
       const caller = resolveCallerAgent();
       if (!caller)
@@ -2561,6 +2573,7 @@ function createToolCatalog(
                 profileId,
                 explanation: reason,
                 dryRun,
+                strictFeatures,
               },
               {
                 includeResult: true,

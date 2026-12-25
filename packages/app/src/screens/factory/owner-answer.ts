@@ -58,13 +58,19 @@ export interface FactoryOwnerAnswer {
   decision: string;
 }
 
-type RequestOwner = (path: string, password: string, body: unknown) => Promise<unknown>;
+export type RequestOwner = (path: string, password: string, body: unknown) => Promise<unknown>;
 
-export class StaleFactoryOwnerAnswer extends Error {
+/** The Factory said no, so the answer was not saved. */
+export class FactoryAnswerRefused extends Error {}
+
+export class StaleFactoryOwnerAnswer extends FactoryAnswerRefused {
   constructor() {
     super("This Factory question changed. Review it before answering again.");
   }
 }
+
+/** The request that carries the answer; any before it only check the session. */
+export const FACTORY_ANSWER_PATH = "factory/lean";
 
 export async function submitFactoryOwnerAnswer(
   status: FactoryOwnerStatus,
@@ -100,10 +106,10 @@ export async function submitFactoryOwnerAnswer(
     };
   }
   const { output } = ownerResult.parse(
-    await requestOwner("factory/lean", "", { method: "factory.lean.answer", input }),
+    await requestOwner(FACTORY_ANSWER_PATH, "", { method: "factory.lean.answer", input }),
   );
   if ("refused" in output) {
     if (output.code === "stale_revision") throw new StaleFactoryOwnerAnswer();
-    throw new Error(output.refused);
+    throw new FactoryAnswerRefused(output.refused);
   }
 }

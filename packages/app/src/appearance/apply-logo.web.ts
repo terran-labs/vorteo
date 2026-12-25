@@ -1,8 +1,10 @@
 import type { Theme } from "@/styles/theme";
 import { logoPalette } from "@/components/icons/vorteo-logo-palette";
+import { linkInstallManifest } from "./install-manifest";
 
-/** Keep the pre-React loader on the same palette as mounted brand marks. */
+/** Keep the pre-React loader and the install manifest on the saved theme's palette. */
 export function applyBootLogo(theme: Theme): void {
+  linkInstallManifest(theme.colors.surface0);
   const brand = {
     ...logoPalette(theme),
     background: theme.colors.surface0,

@@ -1,39 +1,74 @@
+import { gitDeletes } from "./delete-git-rules.js";
+import {
+  CODE_COMMANDS,
+  DATA_COMMANDS,
+  deleteOption,
+  isScriptPath,
+  namesDelete,
+  TOOLS,
+} from "./delete-known-commands.js";
+import {
+  codeDeletes,
+  hidesCode,
+  INLINE_DELETE,
+  inlineCode,
+  SCRIPT_INTERPRETERS,
+  scriptAt,
+  scriptDeletes,
+} from "./delete-script-rules.js";
+import { DELETE_VERBS, deleteInText, mentionedDelete } from "./delete-text-rules.js";
+import { addWritten, fileKey, type Written } from "./delete-written-files.js";
+import { readShell, type ShellText, type SimpleCommand, type Word } from "./shell-words.js";
+
 /**
  * Does a shell command visibly delete anything? Used only to decide whether Vorteo may answer
  * Claude Code's dangerous-removal prompt by itself in Bypass mode (#659, part B). It catches an
  * accident, not a hostile agent: anything it cannot read counts as a delete, so the owner is
  * asked.
  *
- * The scan reads the whole command text, including quotes, heredoc bodies, `$(...)`, backticks,
- * process substitutions, subshells and inline `-c` scripts. Shell words are normalised before
- * matching: quoting and concatenation are removed (`r''m`, `"rm"`), and so are a leading
- * backslash and a path prefix (`\rm`, `/bin/rm`, `./node_modules/.bin/rimraf`).
+ * Two readings must both find nothing:
  *
- * The default is to ask. Before any positional analysis, a delete word (`rm`, `rmdir`, `unlink`,
- * `rimraf`, `trash` and the rest of DELETE_VERBS) appearing as a whole token anywhere means ask:
- * in the raw text, and in every word after quote removal and concatenation, whatever its position,
- * including inside quoted arguments, comments and heredoc bodies. Tokens split on anything that is
- * not a letter, digit, `_` or `-`, so `/bin/rm`, `x;rm` and `"rm old file"` all count. Positional
- * parsing may then only add reasons to ask (wrappers, shells, interpreters, `find -delete`, git,
- * the hiding constructs); it never clears a mention, so a parser gap fails toward asking. The cost
- * is a false ask, for example `git commit -m "rm old file"`; a missed delete would be worse.
+ * 1. The text rules (delete-text-rules.ts) read the raw command without splitting it into words:
+ *    a delete word anywhere, in quotes, comments and heredoc bodies too, anything that could
+ *    spell one, anything that runs text not in the command, and commands that delete without a
+ *    delete word. They hold even where the word-by-word reading below misreads the shell.
+ * 2. The word-by-word scan reads the whole command, including `$(...)`, `${...}`, backticks,
+ *    process substitutions, subshells and inline `-c` scripts. Words are normalised first:
+ *    quoting and concatenation are removed (`r''m`, `"rm"`), and so are a leading backslash and a
+ *    path prefix (`\rm`, `./node_modules/.bin/rimraf`). It can only add reasons to ask; it never
+ *    clears a match of the first.
  *
- * Anything the scan cannot read literally also means ask (rule version 2): ANSI-C quoting
- * (`$'...'`) with a backslash escape, which is decoded for the mention check as well; brace
- * expansion (`{a,b}`, `{a..b}`) anywhere in the text; and a command word holding an expansion,
- * a substitution, a glob character or anything outside printable ASCII.
+ * The cost is a false ask, for example `git commit -m "rm old file"`; a missed delete is worse.
  *
- * Some commands that pass can delete indirectly: `make`, `npm run` and other build or script
- * runners, a script that already exists on disk, or `mv` and `cp` onto an existing file. That is
- * acceptable only because the scan is consulted for one kind of prompt: Claude Code's
- * dangerous-removal check, raised because it found an `rm` it could not analyse. Bypass mode
- * already runs those commands without asking whenever Claude Code does not raise that prompt, so
- * passing them here grants nothing Bypass does not. Reviewers: challenge this if the scan is ever
- * used for any other decision.
+ * The command word decides first. A program the scan does not know asks
+ * (delete-known-commands.ts), because it may delete or start another program. A command word held
+ * in a variable (`N=/opt/node; $N script.mjs`) is read as its value when the command assigns it
+ * once, literally; any other expansion as a command word, or as a git or docker subcommand, asks.
+ * A function that uses `"$@"` is read at each call, on the words the call passes. Running a file
+ * this command wrote or downloaded asks when the command names the file, unless a heredoc shows its
+ * text.
+ *
+ * Known limits, accepted because Bypass mode runs the same commands without asking whenever Claude
+ * Code does not raise this prompt:
+ * - a script or package command that already exists on disk (`./build.sh`, `npm run x`, `make`,
+ *   `npx x`), whatever it is passed (`./run "$CMD"`), and what an archive, a `git clone` or a
+ *   `git pull` puts there first;
+ * - a downloaded file the command does not name (`gh release download v1; bash i.sh`, a copied
+ *   folder), or loads as a module (`python3 -m i`, `node -r ./i.js`);
+ * - `git checkout name` where the name is a file or folder that reads like a branch;
+ * - anything that writes over a file: `mv`, `cp`, a redirection, `sed -i`, a formatter, `tar x`,
+ *   `unzip -o`, `curl -o`, `patch -R`;
+ * - tools that apply a plan or replace what runs: `terraform apply`, `pulumi up`, `helm rollback`,
+ *   `kubectl replace --force`, `docker compose down`, `npm ci`;
+ * - SQL that changes rows, or that comes from a file or a variable (`UPDATE`, `psql -f`);
+ * - a value passed as data that the program itself takes for code or a path.
+ * Claude Code's own prompt says a delete by any means needs the user, so this list is the place to
+ * tighten first.
+ * Reviewers: challenge this if the scan is ever used for any other decision.
  */
 
 /** Bump when the rules change; recorded with every automatic answer. */
-export const DELETE_SCAN_RULE_VERSION = 2;
+export const DELETE_SCAN_RULE_VERSION = 3;
 
 export interface DeleteScanResult {
   /** True when the command deletes, may delete, or could not be read. */
@@ -42,67 +77,7 @@ export interface DeleteScanResult {
   finding: string | null;
 }
 
-interface Word {
-  /** The word with quoting removed. */
-  text: string;
-  /** Contains an unquoted expansion or substitution, so its value is unknown before it runs. */
-  dynamic: boolean;
-  /** A process substitution, `<(...)` or `>(...)`. */
-  processSubstitution: boolean;
-  /** Why the word cannot be read literally, such as ANSI-C escapes; it then counts as a delete. */
-  unreadable?: string;
-}
-
-interface SimpleCommand {
-  words: Word[];
-  /** Redirections with their targets, such as `>` `out.txt` or `<` `input.sh`. */
-  redirects: Array<{ op: string; target: Word | null }>;
-  /** Heredoc bodies attached to this command. */
-  heredocs: string[];
-  /** Position in its pipeline: 0 for the first command. */
-  pipelineIndex: number;
-  /** Defined as a function (`name() {` or `function name`). */
-  definesFunction: boolean;
-}
-
-class Untokenizable extends Error {}
-
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"]);
-const SCRIPT_INTERPRETERS = new Set([
-  "python",
-  "python2",
-  "python3",
-  "node",
-  "nodejs",
-  "perl",
-  "ruby",
-  "php",
-  "deno",
-  "bun",
-  "osascript",
-  "lua",
-  "rscript",
-  "awk",
-  "gawk",
-  "mawk",
-  "nawk",
-]);
-const DELETE_VERBS = new Set([
-  "rm",
-  "rmdir",
-  "unlink",
-  "shred",
-  "srm",
-  "truncate",
-  "rimraf",
-  "del",
-  "del-cli",
-  "trash",
-  "trash-put",
-]);
-// Identifiers that delete in the languages an inline script may be written in.
-const INLINE_DELETE =
-  /\b(?:rm|rmdir|unlink|unlinkSync|rmSync|rmdirSync|remove|removedirs|rmtree|delete|truncate|shred|rimraf|system|popen|exec|execSync|spawn|spawnSync|subprocess|child_process|shutil|File\.delete|Deno\.remove)\b/i;
 // Reserved words that may stand before a command word: `do rm x`, `if rm x; then`, `! rm x`.
 const KEYWORD_PREFIXES = new Set([
   "if",
@@ -113,6 +88,7 @@ const KEYWORD_PREFIXES = new Set([
   "while",
   "until",
   "!",
+  "-",
   "coproc",
 ]);
 const WRAPPERS = new Set([
@@ -129,7 +105,32 @@ const WRAPPERS = new Set([
   "stdbuf",
   "xargs",
   "builtin",
+  "noglob",
+  "nocorrect",
+  "setsid",
+  "caffeinate",
+  "arch",
+  "gtimeout",
+  "gnice",
+  "npx",
+  "bunx",
+  "uvx",
+  "pipx",
 ]);
+/** Tools that run another command after a word of their own, such as `uv run pytest`. */
+const RUN_WORDS: Record<string, readonly string[]> = {
+  uv: ["run"],
+  poetry: ["run"],
+  pipx: ["run"],
+  bundle: ["exec"],
+  npm: ["exec", "x"],
+  pnpm: ["exec", "dlx"],
+  yarn: ["exec", "dlx"],
+};
+const CONTAINER_TOOLS = new Set(["docker", "podman", "nerdctl", "kubectl", "oc"]);
+
+/** Commands that run text or files this scan does not follow. */
+const RUNS_OTHER_TEXT = new Set(["alias", "eval", "source", "."]);
 
 /** Scans a shell command. Never throws. */
 export function scanForDelete(command: string): DeleteScanResult {
@@ -140,99 +141,218 @@ export function scanForDelete(command: string): DeleteScanResult {
       finding: `could not read the command: longer than ${MAX_SCAN_LENGTH} characters`,
     };
   }
+  // Each level of nested arithmetic is read again for the one around it.
+  if (command.split("((").length > MAX_ARITHMETIC) return TOO_MUCH;
   try {
-    // bash removes a backslash-newline before it splits words, inside a word too.
-    const joined = command.replace(/\\\n/g, "");
-    return mentionIn(joined) ?? braceExpansionIn(command) ?? scanShell(command, 0);
+    const finding = deleteInText(command);
+    if (finding) return { deletes: true, finding };
+    return scanShell(command, {
+      depth: 0,
+      values: literalValues(command),
+      assigned: new Set(),
+      functions: new Map(),
+      written: new Map(),
+      scripts: new Map(),
+      budget: { words: MAX_WORDS },
+    });
   } catch {
     return { deletes: true, finding: "could not read the command" };
   }
 }
 
 const MAX_DEPTH = 8;
-
-function scanShell(text: string, depth: number): DeleteScanResult {
-  if (depth > MAX_DEPTH) return { deletes: true, finding: "nested too deeply to read" };
-  const nested: string[] = [];
-  const commands = tokenize(text, nested);
-  for (const simple of commands) {
-    const words = [
-      ...simple.words,
-      ...simple.redirects.flatMap((r) => (r.target ? [r.target] : [])),
-    ];
-    for (const word of words) {
-      if (word.unreadable) return { deletes: true, finding: word.unreadable };
-      const mention = mentionIn(word.text);
-      if (mention) return mention;
-    }
-  }
-  for (const inner of nested) {
-    const result = scanShell(inner, depth + 1);
-    if (result.deletes) return result;
-  }
-  const written = new Set<string>();
-  for (const simple of commands) {
-    const result = analyse(simple, written, depth);
-    if (result.deletes) return result;
-    for (const redirect of simple.redirects) {
-      if (redirect.target && /^(?:\d*>>?|&>>?|>\|)$/.test(redirect.op)) {
-        written.add(basenamePath(redirect.target.text));
-      }
-    }
-  }
-  return { deletes: false, finding: null };
-}
-
+const MAX_ARITHMETIC = 300;
+/** Many times what the longest command holds when nothing is read twice. */
+const MAX_WORDS = 100_000;
 const NO_DELETE: DeleteScanResult = { deletes: false, finding: null };
 
-// `{a,b}` or `{a..b}` with no space or operator inside: the shell may expand it into any word.
-/** Commands longer than this are not scanned and ask; every rule below is linear in length. */
-export const MAX_SCAN_LENGTH = 16_384;
+interface Scope {
+  depth: number;
+  /** Variables the text assigns exactly once, to a literal value. */
+  values: ReadonlyMap<string, string>;
+  /** Variables a command assigns; the text may show an assignment that is only in a string. */
+  assigned: Set<string>;
+  /** Functions this text or the text around it defines; null when defined twice. */
+  functions: ReadonlyMap<string, FunctionBody | null>;
+  /** Files written anywhere in this text or around it. */
+  written: Written;
+  /** What each script this command wrote and runs was found to do, so each is read once. */
+  scripts: Map<string, DeleteScanResult>;
+  /** Words still to be read: functions that call functions multiply them. */
+  budget: { words: number };
+}
 
-const BRACE_STOP = new Set([" ", "\t", "\n", ";", "&", "|", "{"]);
+/** The commands of a function that use `"$@"`, to be read at each call. */
+interface FunctionBody {
+  runs: ReadonlyArray<{ simple: SimpleCommand; dropped: number | null }>;
+}
+
+const ASSIGNMENT = /(?<![\w$.{-])([A-Za-z_]\w*)\+?=/g;
+const LITERAL_VALUE = /=(?:"([^"$`\\\n]*)"|'([^'\n]*)'|([^\s;&|()<>"'`$\\]+))(?=[\s;&|)]|$)/y;
+// Other ways a variable gets a value: `for x in`, `read x`, `${x:=...}`, `printf -v x`.
+const OTHER_ASSIGNMENT =
+  /\b(?:for|select|unset|vared)\s+(\w+)|\b(?:read|mapfile|readarray|getopts|printf\s+-v|print\s+-v)\b([^;&|\n]*)|\$\{(\w+):?=/g;
+
+/** A longer value is no command, and splitting it at every use would take time. */
+const MAX_VALUE = 300;
+
+/** `[ -z "$CMD" ] && CMD=x`: the variable may hold something else already. */
+function mayKeepOldValue(text: string, name: string, at: number): boolean {
+  const before = text.slice(Math.max(0, at - 200), at);
+  return (
+    /(?:&&|\|\||\bthen|\belse|\bdo)\s*$/.test(before) &&
+    new RegExp(`\\$\\{?${name}\\b`).test(before)
+  );
+}
+
+function literalValues(text: string): Map<string, string> {
+  const values = new Map<string, string>();
+  const unknown = new Set<string>();
+  for (const match of text.matchAll(ASSIGNMENT)) {
+    const name = match[1]!;
+    LITERAL_VALUE.lastIndex = match.index + match[0].length - 1;
+    const literal = match[0].endsWith("+=") ? null : LITERAL_VALUE.exec(text);
+    const value = literal ? (literal[1] ?? literal[2] ?? literal[3] ?? "") : "";
+    const unusable = value === "" || value.length > MAX_VALUE || /[*?[\]{}]/.test(value);
+    if (unusable || values.has(name) || mayKeepOldValue(text, name, match.index)) unknown.add(name);
+    else values.set(name, value);
+  }
+  for (const match of text.matchAll(OTHER_ASSIGNMENT)) {
+    for (const name of (match[1] ?? match[2] ?? match[3] ?? "").match(/\w+/g) ?? [])
+      unknown.add(name);
+  }
+  for (const name of unknown) values.delete(name);
+  return values;
+}
 
 /**
- * Brace expansion anywhere in the text, quoted or not; null when none. One linear pass: a `{`
- * opens a candidate, a space, operator or another `{` drops it, and a `}` after a `,` or `..`
- * inside it is a match.
+ * The words a `$NAME`, `$NAME/path`, `$=NAME` or `${(z)NAME}` stands for; null when the text does
+ * not say. Split at spaces, as bash does; zsh keeps a bare `$NAME` whole, and then it runs nothing.
  */
-function braceExpansionIn(text: string): DeleteScanResult | null {
-  let open = -1;
-  let expands = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]!;
-    if (char === "{") {
-      open = i;
-      expands = false;
-    } else if (open >= 0 && BRACE_STOP.has(char)) {
-      open = -1;
-    } else if (open >= 0 && (char === "," || (char === "." && text[i + 1] === "."))) {
-      expands = true;
-    } else if (open >= 0 && char === "}") {
-      if (expands) {
-        return {
-          deletes: true,
-          finding: `uses brace expansion: ${text.slice(open, i + 1).slice(0, 80)}`,
-        };
-      }
-      open = -1;
+function literalWords(word: Word, { values, assigned }: Scope): Word[] | null {
+  const match = /^\$(?:=?(\w+)|\{(?:\([zf@]+\)|=)?(\w+)\})((?:\/[\w./@+-]*)?)$/.exec(word.text);
+  const name = match ? (match[1] ?? match[2])! : "";
+  const value = assigned.has(name) ? values.get(name) : undefined;
+  if (value === undefined || value.trim() === "") return null;
+  return `${value}${match![3]!}`
+    .trim()
+    .split(/\s+/)
+    .map((text) => ({ text, dynamic: false, processSubstitution: false }));
+}
+
+/** Notes what the commands write and assign, here and in every substitution. */
+function collect(shell: ShellText, scope: Scope, depth: number): void {
+  if (depth > MAX_DEPTH) return;
+  addWritten(shell.commands, scope.written);
+  for (const { words } of shell.commands) {
+    for (const { text } of words) {
+      const name = /^([A-Za-z_]\w*)=/.exec(text)?.[1];
+      if (name) scope.assigned.add(name);
+    }
+  }
+  for (const inner of shell.nested) collect(readShell(inner), scope, depth + 1);
+}
+
+const TOO_MUCH: DeleteScanResult = { deletes: true, finding: "too much to read" };
+
+function affordable(words: number, { budget }: Scope): boolean {
+  budget.words -= words;
+  return budget.words >= 0;
+}
+
+/** Scans shell text. `stdin` is a heredoc the text's first commands read. */
+function scanShell(text: string, outer: Scope, stdin?: SimpleCommand): DeleteScanResult {
+  // Reading takes time by length, whatever the words.
+  if (!affordable(text.length / 8, outer)) return TOO_MUCH;
+  const shell = readShell(text);
+  collect(shell, outer, outer.depth);
+  for (const simple of stdin?.heredocs.length ? shell.commands : []) {
+    if (simple.pipelineIndex > 0 || simple.heredocs.length > 0) continue;
+    simple.heredocs = stdin!.heredocs;
+    simple.heredocExpands = stdin!.heredocExpands;
+  }
+  return scanCommands(shell, outer);
+}
+
+function scanCommands(shell: ShellText, outer: Scope): DeleteScanResult {
+  if (outer.depth > MAX_DEPTH) return { deletes: true, finding: "nested too deeply to read" };
+  const unread = unreadWord(shell.commands);
+  if (unread) return unread;
+  const functions = new Map(outer.functions);
+  for (const [name, body] of functionBodies(shell)) functions.set(name, body);
+  const scope: Scope = { ...outer, functions };
+  const inside: Scope = { ...scope, depth: scope.depth + 1 };
+  for (const inner of shell.nested) {
+    const result = scanCommands(readShell(inner), inside);
+    if (result.deletes) return result;
+  }
+  for (const simple of shell.commands) {
+    // In a function, a command with `"$@"` is read where the function is called (analyseCall).
+    if (simple.inFunction && simple.words.some(isArguments)) continue;
+    const result = analyse(simple, scope);
+    if (result.deletes) return result;
+  }
+  return NO_DELETE;
+}
+
+/** A word that cannot be read literally, or that holds a delete word once unquoted. */
+function unreadWord(commands: readonly SimpleCommand[]): DeleteScanResult | null {
+  for (const { words, redirects } of commands) {
+    for (const word of [...words, ...redirects.flatMap(({ target }) => target ?? [])]) {
+      if (word.unreadable) return { deletes: true, finding: word.unreadable };
+      const mention = mentionedDelete(word.text);
+      if (mention)
+        return { deletes: true, finding: `mentions ${mention}: ${word.text.slice(0, 180)}` };
     }
   }
   return null;
 }
 
-/** A delete word as a whole token anywhere in the text, case-insensitively; null when none. */
-function mentionIn(text: string): DeleteScanResult | null {
-  for (const token of text.toLowerCase().split(/[^a-z0-9_-]+/)) {
-    if (DELETE_VERBS.has(token)) {
-      return {
-        deletes: true,
-        finding: `mentions ${token}: ${text.replace(/\s+/g, " ").slice(0, 180)}`,
-      };
-    }
+const isArguments = ({ text }: Word) => text === "$@" || text === "${@}";
+
+const OPENS = new Set(["if", "while", "until", "for", "select", "case", "repeat"]);
+const LOOPS = new Set(["while", "until", "for", "repeat"]);
+const CLOSES = new Set(["fi", "done", "esac"]);
+
+/** What each function does with `"$@"`. */
+function functionBodies({ commands, functions }: ShellText): Map<string, FunctionBody | null> {
+  const bodies = new Map<string, FunctionBody | null>();
+  for (const { name, from, to } of functions) {
+    // Two functions of one name: what a call runs is unclear.
+    bodies.set(name, bodies.has(name) ? null : { runs: argumentRuns(commands.slice(from, to)) });
   }
-  return null;
+  return bodies;
 }
+
+/** The commands of a body that use `"$@"`, with how many arguments are gone by then. */
+function argumentRuns(body: readonly SimpleCommand[]): FunctionBody["runs"] {
+  const runs: Array<{ simple: SimpleCommand; dropped: number | null }> = [];
+  let dropped: number | null = 0;
+  let open = 0;
+  for (const simple of body) {
+    const words = texts(simple.words);
+    if (OPENS.has(words[0] ?? "")) open++;
+    if (CLOSES.has(words[0] ?? "")) open--;
+    const shifted = argumentsDropped(words, open > 0 || simple.conditional === true);
+    dropped = dropped === null || shifted === null ? null : dropped + shifted;
+    if (simple.words.some(isArguments)) runs.push({ simple, dropped });
+  }
+  // An unclear `shift` in a loop also counts for the commands before it.
+  const looped = body.some(({ words }) => LOOPS.has(words[0]?.text ?? ""));
+  return looped && dropped === null ? runs.map(({ simple }) => ({ simple, dropped })) : runs;
+}
+
+/** What `shift` drops; null when that depends on something, or when `set --` replaces them all. */
+function argumentsDropped(words: readonly string[], conditional: boolean): number | null {
+  if (words[0] === "set" && words.includes("--")) return null;
+  const at = words.indexOf("shift");
+  if (at < 0) return 0;
+  const count = Number(words[at + 1] ?? 1);
+  return at === 0 && !conditional && Number.isInteger(count) ? count : null;
+}
+
+/** Commands longer than this are not scanned and ask. */
+export const MAX_SCAN_LENGTH = 16_384;
 
 function found(words: readonly Word[], start = 0): DeleteScanResult {
   return {
@@ -252,160 +372,478 @@ function verbOf(word: Word): string {
   return (slash >= 0 ? text.slice(slash + 1) : text).toLowerCase();
 }
 
-function basenamePath(text: string): string {
-  return text.replace(/^\.\//, "");
+function analyse(simple: SimpleCommand, scope: Scope): DeleteScanResult {
+  const length = simple.words.reduce((sum, { text }) => sum + text.length, 0);
+  if (!affordable(simple.words.length + 1 + length / 8, scope)) return TOO_MUCH;
+  if (emptiesFile(simple)) return { deletes: true, finding: "empties a file" };
+  return analyseFrom(simple, commandWord(simple), scope);
 }
 
-function analyse(simple: SimpleCommand, written: Set<string>, depth: number): DeleteScanResult {
-  if (simple.definesFunction) return { deletes: true, finding: "defines a shell function" };
-  for (const heredoc of simple.heredocs) {
-    // A heredoc may be a script for whatever reads it; it is read as shell text too.
-    const result = scanShell(heredoc, depth + 1);
-    if (result.deletes) return result;
-  }
-  let index = 0;
-  const { words } = simple;
-  // Reserved words and assignments in front of the command word.
-  while (
-    index < words.length &&
-    (KEYWORD_PREFIXES.has(words[index]!.text) ||
-      /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]!.text))
-  ) {
-    index++;
-  }
-  return analyseFrom(simple, index, written, depth);
-}
-
-function analyseFrom(
-  simple: SimpleCommand,
-  start: number,
-  written: Set<string>,
-  depth: number,
-): DeleteScanResult {
-  const { words } = simple;
-  if (start >= words.length) return NO_DELETE;
-  const first = words[start]!;
-  if (first.dynamic || first.processSubstitution) {
-    return { deletes: true, finding: `runs a command named by an expansion: ${first.text}` };
-  }
-  // A glob or a character outside printable ASCII in the command word is not read literally.
-  if (first.text !== "[" && first.text !== "[[" && /[*?[\]]|[^\x20-\x7e]/.test(first.text)) {
-    return { deletes: true, finding: `runs a command word it cannot read: ${first.text}` };
-  }
-  const verb = verbOf(first);
-  if (WRAPPERS.has(verb)) {
-    const next = skipWrapperOptions(verb, words, start + 1);
-    return analyseFrom(simple, next, written, depth);
-  }
-  if (DELETE_VERBS.has(verb)) return found(words, start);
-  if (verb === "alias") return { deletes: true, finding: "defines a shell alias" };
-  if (verb === "function") return { deletes: true, finding: "defines a shell function" };
-  if (verb === "eval") return evalScan(words, start, depth);
-  if (verb === "source" || verb === ".") return found(words, start);
-  if (written.has(basenamePath(first.text))) {
-    return { deletes: true, finding: `runs ${first.text}, written earlier in this command` };
-  }
-  const args = words.slice(start + 1);
-  if (SHELLS.has(verb)) return shellScan(simple, start, written, depth);
-  if (SCRIPT_INTERPRETERS.has(verb)) return interpreterScan(simple, start, written);
-  const rule = VERB_RULES[verb];
-  if (rule && rule(args)) return found(words, start);
-  if (verb === "find") return findScan(simple, start, written, depth);
-  return NO_DELETE;
-}
-
-function evalScan(words: readonly Word[], start: number, depth: number): DeleteScanResult {
-  const args = words.slice(start + 1);
-  if (args.some((word) => word.dynamic)) return found(words, start);
-  return scanShell(args.map((word) => word.text).join(" "), depth + 1);
-}
-
-function shellScan(
-  simple: SimpleCommand,
-  start: number,
-  written: Set<string>,
-  depth: number,
-): DeleteScanResult {
-  const { words } = simple;
-  const args = words.slice(start + 1);
-  const inline = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word.text));
-  if (inline >= 0) {
-    const script = args[inline + 1];
-    if (!script || script.dynamic) return found(words, start);
-    return scanShell(script.text, depth + 1);
-  }
-  if (args.some((word) => word.processSubstitution)) return found(words, start);
-  const file = args.find((word) => !word.text.startsWith("-"));
-  if (file) {
-    if (file.dynamic || written.has(basenamePath(file.text))) return found(words, start);
-    return NO_DELETE;
-  }
-  // No script argument: the shell reads its commands from stdin.
-  const stdin = { deletes: true, finding: `pipes commands into ${verbOf(words[start]!)}` };
-  if (simple.pipelineIndex > 0) return stdin;
-  if (simple.redirects.some((redirect) => redirect.op === "<")) return stdin;
-  // A heredoc on stdin was already scanned as shell text.
-  return simple.heredocs.length > 0 ? NO_DELETE : stdin;
-}
-
-function interpreterScan(
-  simple: SimpleCommand,
-  start: number,
-  written: Set<string>,
-): DeleteScanResult {
-  const { words } = simple;
-  const verb = verbOf(words[start]!);
-  const args = words.slice(start + 1);
-  const inline = inlineCodeVerdict(verb, args);
-  if (inline !== null) return inline ? found(words, start) : NO_DELETE;
-  const moduleRun = moduleVerdict(args);
-  if (moduleRun !== null) return moduleRun ? found(words, start) : NO_DELETE;
-  if (args.some((word) => word.processSubstitution)) return found(words, start);
-  const file = args.find((word) => !word.text.startsWith("-"));
-  if (file && file.text !== "-") {
-    return file.dynamic || written.has(basenamePath(file.text)) ? found(words, start) : NO_DELETE;
-  }
-  // Code from stdin: a heredoc whose text passes, or else a pipe or redirect that cannot be read.
-  if (simple.heredocs.length === 0) return found(words, start);
-  return simple.heredocs.some((body) => INLINE_DELETE.test(body)) ? found(words, start) : NO_DELETE;
-}
-
-/** True or false for inline code (`-c`, `-e` and the like, or awk's program), null if none. */
-function inlineCodeVerdict(verb: string, args: readonly Word[]): boolean | null {
-  let code: Word | undefined;
-  if (verb.endsWith("awk")) {
-    code = programOf(args);
-  } else {
-    const flags =
-      verb.startsWith("python") || verb === "osascript"
-        ? ["-c", "-e"]
-        : ["-e", "-E", "-p", "--eval", "--print", "-r"];
-    const at = args.findIndex((word) => flags.includes(word.text));
-    if (at < 0) return null;
-    code = args[at + 1];
-  }
-  return !code || code.dynamic || INLINE_DELETE.test(code.text);
-}
-
-function programOf(args: readonly Word[]): Word | undefined {
-  return args.find((word) => !word.text.startsWith("-"));
-}
-
-/** `python -m pip uninstall …` deletes; other modules do not; null when no `-m`. */
-function moduleVerdict(args: readonly Word[]): boolean | null {
-  const at = args.findIndex((word) => word.text === "-m");
-  if (at < 0) return null;
+/** `> file`, `: > file` and `cat /dev/null > file` do nothing but empty the file. */
+function emptiesFile({ words, redirects, heredocs, ofGroup }: SimpleCommand): boolean {
+  if (ofGroup || heredocs.length > 0) return false;
+  const writes = redirects.some(({ op, target }) => /^>\|?$/.test(op) && !isDevice(target?.text));
+  const text = words.map((word) => word.text).join(" ");
   return (
-    args[at + 1]?.text === "pip" && args.slice(at + 2).some((word) => word.text === "uninstall")
+    writes && /^(?:(?:do|then|else)(?: |$))?(?:|:|true|cat \/dev\/null|echo -n|printf )$/.test(text)
   );
 }
 
-function findScan(
+const isDevice = (file: string | undefined) => file?.startsWith("/dev/") ?? true;
+
+/** Where the command word stands, after reserved words and assignments. */
+function commandWord({ words }: SimpleCommand): number {
+  let index = 0;
+  while (index < words.length) {
+    const { text } = words[index]!;
+    if (text === "repeat") index += 2;
+    // zsh: `if [[ -d x ]] command`.
+    else if (text === "[[") index = afterTest(words, index);
+    else if (KEYWORD_PREFIXES.has(text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) index++;
+    else break;
+  }
+  return index;
+}
+
+function afterTest(words: readonly Word[], start: number): number {
+  const end = words.findIndex(({ text }, at) => at > start && text === "]]");
+  return end < 0 ? words.length : end + 1;
+}
+
+function analyseFrom(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const { words } = simple;
+  if (start >= words.length) return NO_DELETE;
+  const first = words[start]!;
+  const value = first.dynamic ? literalWords(first, scope) : null;
+  if (value) {
+    const named = [...words.slice(0, start), ...value, ...words.slice(start + 1)];
+    return analyseFrom({ ...simple, words: named }, start, scope);
+  }
+  // `$HOME/bin/tool`: the folder is unknown, the program is not.
+  if ((first.dynamic && !isScriptPath(first.text)) || first.processSubstitution) {
+    return { deletes: true, finding: `runs a command named by an expansion: ${first.text}` };
+  }
+  // A glob or a character outside printable ASCII in the command word is not read literally.
+  if (!first.dynamic && first.text !== "[" && /[*?[\]]|[^\x20-\x7e]/.test(first.text)) {
+    return { deletes: true, finding: `runs a command word it cannot read: ${first.text}` };
+  }
+  if (scope.functions.has(first.text)) return analyseCall(simple, start, scope);
+  const verb = verbOf(first);
+  if (WRAPPERS.has(verb)) return analyseWrapped(verb, simple, start, scope);
+  const own = scope.written.get(fileKey(first.text));
+  if (own !== undefined && isScriptPath(first.text)) return ownScript(first.text, own, scope);
+  return analyseVerb(verb, simple, start, scope);
+}
+
+/** What `nice`, `env`, `xargs` and the like run. */
+function analyseWrapped(
+  verb: string,
   simple: SimpleCommand,
   start: number,
-  written: Set<string>,
-  depth: number,
+  scope: Scope,
 ): DeleteScanResult {
+  const { words } = simple;
+  const next = skipWrapperOptions(verb, words, start + 1);
+  const options = words.slice(start + 1, next).map(({ text }) => text);
+  // `command -v x` only looks a name up; `env -S` and `npx -c` run a string.
+  if (verb === "command" && options.some((text) => /^-[vV]+$/.test(text))) return NO_DELETE;
+  if (options.some((text) => (verb === "env" ? /^-\w*S/ : /^(?:-c|--call)$/).test(text)))
+    return found(words, start);
+  if (next >= words.length && verb !== "xargs") return bareWrapper(verb, simple, start, scope);
+  if (verb !== "xargs") {
+    const bare = /^(?:npx|bunx|uvx|pipx)$/.test(verb) ? withoutVersion(simple, next) : simple;
+    return analyseFrom(bare, next, scope);
+  }
+  // The text that stands for each input: `xargs -I{} sh -c '{}'` runs the input.
+  const flag = options.findIndex((text) => /^-[IJ]/.test(text));
+  const token = flag < 0 ? "" : options[flag]!.slice(2) || (options[flag + 1] ?? "");
+  const fill = (word: Word): Word => ({
+    text: word.text.replaceAll(token, "$XARGS_INPUT"),
+    dynamic: true,
+    processSubstitution: word.processSubstitution,
+  });
+  const filled = words.map((word, at) =>
+    at >= next && token !== "" && word.text.includes(token) ? fill(word) : word,
+  );
+  return analyseFrom({ ...simple, words: filled, viaXargs: token === "" }, next, scope);
+}
+
+/** A wrapper with nothing to run: `sudo -s` starts a shell, which reads what comes in. */
+function bareWrapper(
+  verb: string,
+  simple: SimpleCommand,
+  start: number,
+  scope: Scope,
+): DeleteScanResult {
+  const options = texts(simple.words.slice(start + 1));
+  const shell =
+    /^(?:sudo|doas)$/.test(verb) &&
+    options.some((text) => /^-[A-Za-z]*[si]|^--(?:shell|login)$/.test(text));
+  if (shell && simple.heredocs.length > 0)
+    return scanHeredocs(simple, { ...scope, depth: scope.depth + 1 });
+  const fed = simple.pipelineIndex > 0 || simple.heredocs.length > 0;
+  return shell || fed || simple.viaXargs ? found(simple.words, start) : NO_DELETE;
+}
+
+/** `npx prettier@3` runs prettier. */
+function withoutVersion(simple: SimpleCommand, at: number): SimpleCommand {
+  const words = [...simple.words];
+  const program = words[at];
+  if (program) words[at] = { ...program, text: program.text.replace(/(.)@[\w.^~-]+$/, "$1") };
+  return { ...simple, words };
+}
+
+// Expansions that may give several words, so the ones after them have no fixed place.
+const MANY_WORDS = /^\$\{\(|\[[@*]\]|^\$\{?[@*]/;
+
+/** A call of a function: each command of its body that uses `"$@"`, on the words passed. */
+function analyseCall(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const body = scope.functions.get(simple.words[start]!.text);
+  if (!body || scope.depth > MAX_DEPTH) return found(simple.words, start);
+  const args = simple.words.slice(start + 1);
+  for (const { simple: inner, dropped } of body.runs) {
+    if (dropped === null || args.slice(0, dropped).some((word) => MANY_WORDS.test(word.text)))
+      return found(simple.words, start);
+    if (args.length > scope.budget.words) return found(simple.words, start);
+    const words = inner.words.flatMap((word) => (isArguments(word) ? args.slice(dropped) : word));
+    const result = analyse({ ...inner, words }, { ...scope, depth: scope.depth + 1 });
+    if (result.deletes) return result;
+  }
+  return NO_DELETE;
+}
+
+/** Running a file this same command wrote: read as shell and as any other language. */
+function ownScript(name: string, text: string | null, scope: Scope): DeleteScanResult {
+  const known = scope.scripts.get(name);
+  if (known) return known;
+  // Set first, so a script that runs itself ends.
+  scope.scripts.set(name, NO_DELETE);
+  let result: DeleteScanResult = NO_DELETE;
+  if (text === null || INLINE_DELETE.test(text)) {
+    result = { deletes: true, finding: `runs ${name}, written earlier in this command` };
+  } else if (!/^#!.*\b(?:node|python[\d.]*|ruby|perl|php|deno|bun|tsx)\b/.test(text)) {
+    result = scanShell(text, { ...scope, depth: scope.depth + 1 });
+  }
+  scope.scripts.set(name, result);
+  return result;
+}
+
+function analyseVerb(
+  verb: string,
+  simple: SimpleCommand,
+  start: number,
+  scope: Scope,
+): DeleteScanResult {
+  const { words } = simple;
+  const args = words.slice(start + 1);
+  if (DELETE_VERBS.has(verb) || (RUNS_OTHER_TEXT.has(verb) && !activates(args)))
+    return found(words, start);
+  if (Object.hasOwn(VERB_RULES, verb) && VERB_RULES[verb]!(args)) return found(words, start);
+  if (SHELLS.has(verb)) return shellScan(simple, start, scope);
+  if (SCRIPT_INTERPRETERS.has(verb)) return interpreterScan(simple, start, scope);
+  if (Object.hasOwn(VERB_SCANS, verb)) return VERB_SCANS[verb]!(simple, start, scope);
+  if (DATA_COMMANDS.has(verb)) return fileRunnerDeletes(verb, simple, start, scope);
+  return programScan(verb, simple, start, scope);
+}
+
+/** `open x.command` and `psql -f x.sql` run a file this command may have written. */
+function fileRunnerDeletes(
+  verb: string,
+  { words, redirects }: SimpleCommand,
+  start: number,
+  scope: Scope,
+): DeleteScanResult {
+  if (!/^(?:open|psql|mysql|sqlite3)$/.test(verb)) return NO_DELETE;
+  const files = [...words.slice(start + 1), ...redirects.flatMap(({ target }) => target ?? [])];
+  return files.some((word) => ownTextDeletes(word, scope)) ? found(words, start) : NO_DELETE;
+}
+
+type VerbScan = (simple: SimpleCommand, start: number, scope: Scope) => DeleteScanResult;
+
+const VERB_SCANS: Record<string, VerbScan> = {
+  git: gitScan,
+  find: findScan,
+  ssh: sshScan,
+  trap: trapScan,
+  for: loopScan,
+  foreach: loopScan,
+  select: loopScan,
+  case: () => NO_DELETE,
+  function: () => NO_DELETE,
+};
+
+function gitScan(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const args = simple.words.slice(start + 1).flatMap((arg) => literalWords(arg, scope) ?? arg);
+  const deletes = gitDeletes(texts(args), { viaXargs: simple.viaXargs });
+  return deletes ? found(simple.words, start) : NO_DELETE;
+}
+
+/** `for x in ...`, or `for x` alone; zsh also allows `for x (...) command`, which is not read. */
+function loopScan({ words }: SimpleCommand, start: number): DeleteScanResult {
+  const head = texts(words.slice(start + 1));
+  const read = head.length <= 1 ? !head[0]?.includes("(") : head.slice(1, 6).includes("in");
+  return read ? NO_DELETE : found(words, start);
+}
+
+function programScan(
+  verb: string,
+  simple: SimpleCommand,
+  start: number,
+  scope: Scope,
+): DeleteScanResult {
+  const { words } = simple;
+  const args = words.slice(start + 1);
+  if (args.some((word) => ownTextDeletes(word, scope))) return found(words, start);
+  if (CODE_COMMANDS.has(verb))
+    return deleteOption(texts(args)) || nonOptions(args).some(({ text }) => namesDelete([text]))
+      ? found(words, start)
+      : NO_DELETE;
+  if (TOOLS.has(verb)) return toolScan(verb, simple, start, scope);
+  // A script already on disk is a known limit; any other name nobody here knows asks.
+  if (isScriptPath(words[start]!.text))
+    return namesDelete(texts(args)) ? found(words, start) : NO_DELETE;
+  return { deletes: true, finding: `runs a program it does not know: ${verb.slice(0, 80)}` };
+}
+
+const texts = (words: readonly Word[]) => words.map(({ text }) => text);
+
+/** `source .venv/bin/activate` only sets variables. */
+const activates = (args: readonly Word[]) => /(?:^|\/)bin\/activate$/.test(args[0]?.text ?? "");
+
+function toolScan(
+  verb: string,
+  simple: SimpleCommand,
+  start: number,
+  scope: Scope,
+): DeleteScanResult {
+  const { words } = simple;
+  const args = words.slice(start + 1);
+  const operands = texts(nonOptions(args));
+  // The first operand says what the tool does; hidden, it may delete.
+  if (simple.viaXargs && operands.length === 0) return found(words, start);
+  const verbAt = args.findIndex(
+    ({ text }, at) => !text.startsWith("-") && !args[at - 1]?.text.startsWith("-"),
+  );
+  if (/^[$`]/.test(args[verbAt]?.text ?? "")) return found(words, start);
+  const inner = CONTAINER_TOOLS.has(verb) ? containerCommand(args) : null;
+  if (inner !== null) return containerScan(simple, start, inner, scope);
+  if (Object.hasOwn(RUN_WORDS, verb)) {
+    const at = runWord(args, RUN_WORDS[verb]!);
+    if (at >= 0) return analyseFrom(simple, skipWrapperOptions(verb, words, start + at + 2), scope);
+  }
+  return namesDelete(operands) || deleteOption(texts(args)) ? found(words, start) : NO_DELETE;
+}
+
+/** `exec` in `pnpm -C x --filter y exec z`; not the `x` in `npm view x`. */
+function runWord(args: readonly Word[], runs: readonly string[]): number {
+  for (const [at, { text }] of args.entries()) {
+    if (runs.includes(text)) return at;
+    const before = args[at - 1]?.text ?? "";
+    const passed = /^-|^(?:workspace|workspaces|foreach|recursive|tool)$/;
+    if (!passed.test(text) && !passed.test(before)) return -1;
+  }
+  return -1;
+}
+
+/** Options of `docker exec` and `docker run` that take no value. */
+const CONTAINER_FLAG =
+  /^(?:-[itdTPq]+|--(?:rm|init|privileged|tty|interactive|detach|no-deps|no-TTY|quiet|publish-all|service-ports|read-only|build|stdin)|--[\w-]+=.*|-[ewupv].+)$/;
+
+/** Where the command inside a container starts among `args`; null when nothing runs in one. */
+function containerCommand(args: readonly Word[]): number | null {
+  const exec = args.findIndex(({ text }) => text === "exec" || text === "run");
+  if (exec < 0 || exec > 20) return null;
+  const separator = args.findIndex(({ text }, at) => at > exec && text === "--");
+  if (separator >= 0) return separator + 1;
+  let index = exec + 1;
+  while (index < args.length && args[index]!.text.startsWith("-")) {
+    index += CONTAINER_FLAG.test(args[index]!.text) ? 1 : 2;
+  }
+  // Past the container or the image.
+  return index + 1;
+}
+
+function containerScan(
+  simple: SimpleCommand,
+  start: number,
+  inner: number,
+  scope: Scope,
+): DeleteScanResult {
+  const { words } = simple;
+  const args = words.slice(start + 1);
+  const first = start + 1 + inner;
+  // `--entrypoint sh image -c '...'` runs that program with the words after the image.
+  const entry = args.findIndex(({ text }) => /^--entrypoint(?:=|$)/.test(text));
+  if (entry >= 0 && entry < inner) {
+    const { text } = args[entry]!;
+    const program = text.includes("=")
+      ? { ...args[entry]!, text: text.slice(text.indexOf("=") + 1) }
+      : args[entry + 1]!;
+    return analyseFrom({ ...simple, words: [program, ...words.slice(first)] }, 0, scope);
+  }
+  // An image's own program, with options for it.
+  if (first >= words.length || words[first]!.text.startsWith("-")) return NO_DELETE;
+  // A shell on a terminal reads what a person types.
+  const terminal = args.slice(0, inner).some(({ text }) => /^-\w*t\w*$|^--tty$/.test(text));
+  if (terminal && first === words.length - 1 && SHELLS.has(verbOf(words[first]!))) return NO_DELETE;
+  return analyseFrom(simple, first, scope);
+}
+
+/** `trap 'commands' EXIT`: the first argument is shell text. */
+function trapScan({ words }: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const script = words[start + 1]?.text ?? "";
+  if (/^-\w?$/.test(script)) return NO_DELETE;
+  return scanShell(script, { ...scope, depth: scope.depth + 1 });
+}
+
+const SOURCE_FILE =
+  /\.(?:sh|bash|zsh|fish|py|[cm]?[jt]sx?|rb|pl|php|lua|swift|go|java|kts?|scala|rs|c|cc|cpp|mk|applescript|scpt|command|gradle|sql|jar)$/i;
+
+/** A source file this command wrote, whose text deletes or is not shown. */
+function ownTextDeletes(word: Word, scope: Scope): boolean {
+  const own = scope.written.get(fileKey(word.text));
+  if (own === undefined || !SOURCE_FILE.test(word.text)) return false;
+  return own === null || !affordable(own.length / 8, scope) || INLINE_DELETE.test(own);
+}
+
+const SSH_WITH_VALUE = /^-[bcDEeFIiJLlmOopQRSWw]$/;
+
+/** `ssh host command`: the words after the host are shell text on the other computer. */
+function sshScan(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const { words, heredocs } = simple;
+  let index = start + 1;
+  while (index < words.length && words[index]!.text.startsWith("-")) {
+    index += SSH_WITH_VALUE.test(words[index]!.text) ? 2 : 1;
+  }
+  const remote = texts(words.slice(index + 1)).join(" ");
+  const inside: Scope = { ...scope, depth: scope.depth + 1 };
+  if (remote.trim() !== "") return scanShell(remote, inside, simple);
+  // Without a command, the other computer's shell runs what comes in.
+  if (heredocs.length === 0) return found(words, start);
+  return scanHeredocs(simple, inside);
+}
+
+function scanHeredocs({ heredocs }: SimpleCommand, scope: Scope): DeleteScanResult {
+  for (const heredoc of heredocs) {
+    const result = scanShell(heredoc, scope);
+    if (result.deletes) return result;
+  }
+  return NO_DELETE;
+}
+
+const STDIN_FILE = /^(?:-|\/dev\/stdin|\/dev\/fd\/0)$/;
+
+/** Where the script a shell runs stands, past its options; -1 when it reads its input. */
+function shellScript(args: readonly Word[]): number {
+  for (let index = 0; index < args.length; index++) {
+    const { text } = args[index]!;
+    if (/^-[A-Za-z]*s[A-Za-z]*$/.test(text) || STDIN_FILE.test(text)) return -1;
+    // `-o pipefail`, `-euo pipefail` and `--rcfile x` take a value.
+    if (/^[-+][A-Za-z]*[oO]$|^--(?:rcfile|init-file)$/.test(text)) index++;
+    else if (!/^[-+]./.test(text)) return index;
+  }
+  return -1;
+}
+
+function shellScan(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const { words } = simple;
+  const args = words.slice(start + 1);
+  const inside: Scope = { ...scope, depth: scope.depth + 1 };
+  const fileAt = shellScript(args);
+  const inline = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word.text));
+  // After the script, `-c` is the script's own option.
+  if (inline >= 0 && (fileAt < 0 || inline < fileAt)) {
+    const script = args[inline + 1];
+    return script ? scanShell(script.text, inside, simple) : found(words, start);
+  }
+  if (args.some((word) => word.processSubstitution)) return found(words, start);
+  if (args.length === 1 && /^--(?:version|help)$/.test(args[0]!.text)) return NO_DELETE;
+  const file = args[fileAt];
+  if (file) {
+    const own = scope.written.get(fileKey(file.text));
+    if (own !== undefined) return ownScript(file.text, own, scope);
+    if (/[*?[]/.test(file.text) && wroteUnseen(scope)) return found(words, start);
+    return file.dynamic && !isScriptPath(file.text) ? found(words, start) : NO_DELETE;
+  }
+  // No script argument: the shell reads its commands from stdin.
+  if (simple.heredocs.length > 0) return scanHeredocs(simple, inside);
+  return { deletes: true, finding: `pipes commands into ${verbOf(words[start]!)}` };
+}
+
+/** An option value, module or argument that names a script nobody saw, such as `--import x.mjs`. */
+function unseenScript(args: readonly Word[], verb: string, scope: Scope): boolean {
+  return args.some(({ text }) => {
+    const own = scope.written.get(fileKey(text));
+    if (own === undefined || (!SOURCE_FILE.test(text) && /\.\w+$/.test(text))) return false;
+    return own === null || !affordable(own.length / 8, scope) || scriptDeletes(verb, own);
+  });
+}
+
+/** This command saved a script, or a file without an extension, whose text it does not show. */
+const wroteUnseen = ({ written }: Scope) =>
+  [...written].some(
+    ([key, text]) => text === null && (SOURCE_FILE.test(key) || !/\.\w+$/.test(key)),
+  );
+
+function interpreterScan(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
+  const { words } = simple;
+  const verb = verbOf(words[start]!);
+  const args = words.slice(start + 1);
+  if (verb === "bun" && args[0]?.text === "x")
+    return analyseFrom(simple, skipWrapperOptions("bunx", words, start + 2), scope);
+  const code = inlineCode(verb, args);
+  if (code.some((word) => codeDeletes(verb, word))) return found(words, start);
+  // After the script, `-c`, `-e` and `-p` are the script's own options.
+  const scriptIndex = scriptAt(verb, args);
+  const codeFirst =
+    verb.endsWith("awk") || scriptIndex < 0 || args.indexOf(code[0]!) <= scriptIndex;
+  if (code.length > 0 && codeFirst) return NO_DELETE;
+  if (unseenScript(args, verb, scope)) return found(words, start);
+  const moduleRun = moduleVerdict(args);
+  if (moduleRun !== null) return moduleRun ? found(words, start) : NO_DELETE;
+  if (args.some((word) => word.processSubstitution)) return found(words, start);
+  if (args.length === 1 && /^(?:-v|-V|--version|--help)$/.test(args[0]!.text)) return NO_DELETE;
+  // A lone `-` reads the script from stdin; the words after it are its arguments.
+  const file = args[scriptIndex];
+  if (file && !STDIN_FILE.test(file.text)) return scriptFileScan(file, simple, start, scope);
+  // Code from stdin: a heredoc whose text passes, or else a pipe or redirect that cannot be read.
+  if (simple.heredocs.length === 0) return found(words, start);
+  return simple.heredocs.some(
+    (body) => scriptDeletes(verb, body) || (simple.heredocExpands && hidesCode(body)),
+  )
+    ? found(words, start)
+    : NO_DELETE;
+}
+
+function scriptFileScan(
+  file: Word,
+  simple: SimpleCommand,
+  start: number,
+  scope: Scope,
+): DeleteScanResult {
+  const { words } = simple;
+  const name = literalWords(file, scope)?.[0] ?? file;
+  const own = scope.written.get(fileKey(name.text)) ?? scope.written.get(fileKey(file.text));
+  const written = [name, file].some(({ text }) => scope.written.has(fileKey(text)));
+  if (own) return scriptDeletes(verbOf(words[start]!), own) ? found(words, start) : NO_DELETE;
+  // A script already on disk passes, by name or through a variable. One this command wrote
+  // without showing its text asks, and so does a variable that could name one.
+  const unseen = (name.dynamic || /[*?[]/.test(name.text)) && wroteUnseen(scope);
+  if (written || unseen) return found(words, start);
+  // `bun remove x` and `deno clean` are commands of the program itself.
+  const firstOperand = /^(?:bun|deno)$/.test(verbOf(words[start]!)) ? 0 : 1;
+  return namesDelete(texts(nonOptions(words.slice(start + 1))).slice(firstOperand))
+    ? found(words, start)
+    : NO_DELETE;
+}
+
+/** `python -m pip uninstall x` deletes; other modules do not; null when no `-m`. */
+function moduleVerdict(args: readonly Word[]): boolean | null {
+  const at = args.findIndex((word) => word.text === "-m");
+  return at < 0 ? null : args[at + 1]?.text === "pip" && namesDelete(texts(args.slice(at + 2)));
+}
+
+function findScan(simple: SimpleCommand, start: number, scope: Scope): DeleteScanResult {
   const { words } = simple;
   for (let index = start + 1; index < words.length; index++) {
     const text = words[index]!.text;
@@ -418,9 +856,8 @@ function findScan(
         redirects: [],
         heredocs: [],
         pipelineIndex: 0,
-        definesFunction: false,
       };
-      const result = analyseFrom(inner, 0, written, depth + 1);
+      const result = analyseFrom(inner, 0, scope);
       if (result.deletes) return found(words, start);
       index = end;
     }
@@ -434,48 +871,46 @@ const has = (args: readonly Word[], ...values: string[]) =>
   args.some((word) => values.includes(word.text));
 const nonOptions = (args: readonly Word[]) => args.filter((word) => !word.text.startsWith("-"));
 
+/** What deletes without a word namesDelete finds. */
 const VERB_RULES: Record<string, ArgRule> = {
-  git: gitDeletes,
-  rsync: (args) => args.some((word) => /^--(?:delete|remove-source-files)/.test(word.text)),
-  tar: (args) => has(args, "--remove-files"),
+  rsync: (args) => args.some((word) => /^--(?:del(?:ete.*)?|remove-source-files)$/.test(word.text)),
+  tar: (args) =>
+    args.some((word) => /^--(?:remove-files|to-command|checkpoint-action)/.test(word.text)),
+  zip: (args) => args.some((word) => /^-[A-Za-z]*[md]/.test(word.text)),
+  cp: (args) => nonOptions(args)[0]?.text === "/dev/null",
+  mv: (args) => args.at(-1)?.text === "/dev/null",
   dd: (args) => args.some((word) => word.text.startsWith("of=")),
-  docker: containerDeletes,
-  podman: containerDeletes,
-  nerdctl: containerDeletes,
-  kubectl: (args) => has(nonOptions(args), "delete"),
-  oc: (args) => has(nonOptions(args), "delete"),
-  brew: (args) =>
-    ["uninstall", "remove", "rm", "cleanup", "autoremove"].includes(
-      nonOptions(args)[0]?.text ?? "",
-    ),
-  npm: (args) =>
-    ["uninstall", "un", "unlink", "remove", "rm", "r", "prune"].includes(
-      nonOptions(args)[0]?.text ?? "",
-    ),
-  pnpm: (args) =>
-    ["uninstall", "un", "remove", "rm", "prune"].includes(nonOptions(args)[0]?.text ?? ""),
-  yarn: (args) => ["remove", "autoclean"].includes(nonOptions(args)[0]?.text ?? ""),
-  pip: (args) => nonOptions(args)[0]?.text === "uninstall",
-  pip3: (args) => nonOptions(args)[0]?.text === "uninstall",
-  uv: (args) => has(nonOptions(args), "uninstall", "remove"),
+  docker: downWithVolumes,
+  podman: downWithVolumes,
+  npm: (args) => ["un", "unlink", "r"].includes(nonOptions(args)[0]?.text ?? ""),
+  pnpm: (args) => nonOptions(args)[0]?.text === "un",
   sed: sedExecutes,
   gsed: sedExecutes,
-  terraform: infrastructureDeletes,
-  tofu: infrastructureDeletes,
-  pulumi: infrastructureDeletes,
-  cdk: infrastructureDeletes,
-  cdktf: infrastructureDeletes,
-  helm: infrastructureDeletes,
-  serverless: infrastructureDeletes,
-  sls: infrastructureDeletes,
+  terraform: (args) => has(args, "-destroy", "--destroy"),
+  tofu: (args) => has(args, "-destroy", "--destroy"),
+  // Archiving a worktree or its workspace removes the folder.
+  paseo: (args) => has(args, "archive"),
+  vorteo: (args) => has(args, "archive"),
+  gh: deletesBranch,
+  glab: deletesBranch,
+  log: (args) => has(args, "erase"),
+  // Without `-c` it reads its commands from the input.
+  plistbuddy: (args) =>
+    !has(args, "-c") || args.some(({ text }) => /^\s*(?:delete|clear)\b/i.test(text)),
 };
 
-/** Destroying, deleting or uninstalling infrastructure or releases. */
-function infrastructureDeletes(args: readonly Word[]): boolean {
+/** `gh pr merge -d` deletes the branch; `gh repo sync --force` discards its commits. */
+function deletesBranch(args: readonly Word[]): boolean {
+  if (has(args, "sync") && has(args, "--force")) return true;
   return (
-    has(args, "-destroy", "--destroy") ||
-    has(nonOptions(args), "destroy", "delete", "uninstall", "remove", "rm")
+    has(args, "pr", "mr") &&
+    has(args, "merge", "close") &&
+    args.some(({ text }) => /^-[A-Za-z]*d/.test(text))
   );
+}
+
+function downWithVolumes(args: readonly Word[]): boolean {
+  return has(args, "down") && has(args, "-v", "--volumes", "--rmi");
 }
 
 /**
@@ -499,64 +934,48 @@ function sedExecutes(args: readonly Word[]): boolean {
 
 function sedScriptExecutes(script: string): boolean {
   // The `e` command, at the start of a command.
-  if (/(?:^|[;\n{}])\s*(?:\d+|\$|\/[^/]*\/)?\s*e(?:\s|;|$)/.test(script)) return true;
+  if (/(?:^|[;\n{}])[ \t]*(?:(?:\d+|\$|\/[^/\n]*\/)[ \t]*)?e(?:\s|;|$)/.test(script)) return true;
   // `s` with an `e` among its flags, for any delimiter.
   const substitution = /s(.)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1([a-zA-Z0-9]*)/g;
   for (const match of script.matchAll(substitution)) if (match[2]!.includes("e")) return true;
   return false;
 }
 
-function containerDeletes(args: readonly Word[]): boolean {
-  return has(nonOptions(args), "rm", "rmi", "prune", "kill");
-}
-
-// Git options that take a separate value before the subcommand.
-const GIT_GLOBAL_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
-
-const GIT_SUBCOMMANDS: Record<string, ArgRule> = {
-  clean: () => true,
-  rm: () => true,
-  restore: () => true,
-  "filter-branch": () => true,
-  "filter-repo": () => true,
-  worktree: (rest) => has(rest, "remove", "prune"),
-  branch: (rest) => has(rest, "--delete") || rest.some((word) => /^-[a-zA-Z]*[dD]/.test(word.text)),
-  tag: (rest) => has(rest, "-d", "--delete"),
-  push: (rest) =>
-    has(rest, "-d", "--delete", "--prune", "--mirror") ||
-    rest.some((word) => word.text.startsWith(":")),
-  reset: (rest) => has(rest, "--hard", "--merge", "--keep"),
-  checkout: (rest) => has(rest, "--", "-f", "--force", ".", "-p"),
-  switch: (rest) => has(rest, "--discard-changes", "-f", "--force"),
-  stash: (rest) => has(rest, "drop", "clear"),
-  "update-ref": (rest) => has(rest, "-d"),
-  gc: (rest) => rest.some((word) => word.text.startsWith("--prune")),
-  reflog: (rest) => has(rest, "delete", "expire"),
-};
-
-function gitDeletes(args: readonly Word[]): boolean {
-  // An alias can run any shell command (`!...`) and is defined and run in one command line.
-  if (args.some((word) => /^alias\./i.test(word.text))) return true;
-  let index = 0;
-  while (index < args.length && args[index]!.text.startsWith("-")) {
-    index += GIT_GLOBAL_WITH_VALUE.has(args[index]!.text) ? 2 : 1;
-  }
-  const rule = GIT_SUBCOMMANDS[args[index]?.text ?? ""];
-  return rule ? rule(args.slice(index + 1)) : false;
-}
-
 /** Skips a wrapper's own options; returns where the wrapped command word starts. */
 function skipWrapperOptions(verb: string, words: readonly Word[], start: number): number {
   let index = start;
   const withValue: Record<string, string[]> = {
+    env: ["-u", "-C", "--unset", "--chdir"],
+    time: ["-o", "-f"],
     sudo: ["-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D"],
     doas: ["-u", "-C"],
     nice: ["-n"],
     ionice: ["-c", "-n", "-p"],
     timeout: ["-s", "-k", "--signal", "--kill-after"],
     stdbuf: ["-i", "-o", "-e"],
-    xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs"],
+    xargs: [
+      "-I",
+      "-J",
+      "-R",
+      "-n",
+      "-P",
+      "-L",
+      "-d",
+      "-E",
+      "-s",
+      "-a",
+      "--max-args",
+      "--max-procs",
+    ],
     exec: ["-a"],
+    gtimeout: ["-s", "-k", "--signal", "--kill-after"],
+    gnice: ["-n"],
+    caffeinate: ["-t", "-w"],
+    npx: ["-p", "--package", "-w", "--workspace"],
+    uvx: ["--from", "--with", "-p", "--python"],
+    uv: ["--with", "-p", "--python", "--project", "--directory", "--extra", "--group"],
+    pnpm: ["--package"],
+    npm: ["-p", "--package", "-w", "--workspace"],
   };
   while (index < words.length) {
     const text = words[index]!.text;
@@ -571,387 +990,6 @@ function skipWrapperOptions(verb: string, words: readonly Word[], start: number)
     index += withValue[verb]?.includes(text) ? 2 : 1;
   }
   // timeout's first operand is the duration.
-  if (verb === "timeout" && index < words.length) index++;
+  if (/^g?timeout$/.test(verb) && index < words.length) index++;
   return index;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Tokenizer
-
-const OPERATOR_START = new Set([";", "&", "|", "(", ")", "{", "}", "\n"]);
-
-/**
- * Splits shell text into simple commands. Nested shell text (substitutions, process
- * substitutions) is appended to `nested` for its own scan. Throws Untokenizable on unbalanced
- * quotes, substitutions or heredocs.
- */
-function tokenize(text: string, nested: string[]): SimpleCommand[] {
-  return new ShellTokenizer(text, nested).run();
-}
-
-const REDIRECT = /^(?:\d*<<<|\d*<<-?|&>>?|\d*>&|\d*<&|\d*>>|\d*>\||\d*<>|\d*>|\d*<)/;
-
-class ShellTokenizer {
-  private readonly commands: SimpleCommand[] = [];
-  private current = newCommand(0);
-  private pipelineIndex = 0;
-  private readonly pendingHeredocs: Array<{
-    delimiter: string;
-    strip: boolean;
-    command: SimpleCommand;
-  }> = [];
-  private i = 0;
-
-  constructor(
-    private readonly text: string,
-    private readonly nested: string[],
-  ) {}
-
-  run(): SimpleCommand[] {
-    while (this.i < this.text.length) this.step();
-    if (this.pendingHeredocs.length > 0) throw new Untokenizable();
-    this.finish(0);
-    return this.commands;
-  }
-
-  private step(): void {
-    const char = this.text[this.i]!;
-    if (char === " " || char === "\t") {
-      this.i++;
-    } else if (char === "\\" && this.text[this.i + 1] === "\n") {
-      this.i += 2;
-    } else if (char === "\n") {
-      this.newline();
-    } else if (char === "#") {
-      while (this.i < this.text.length && this.text[this.i] !== "\n") this.i++;
-    } else if (!this.redirect() && !this.operator(char)) {
-      const [word, next] = readWord(this.text, this.i, this.nested);
-      if (!word) throw new Untokenizable();
-      this.current.words.push(word);
-      this.i = next;
-    }
-  }
-
-  private newline(): void {
-    this.i++;
-    if (this.pendingHeredocs.length > 0) {
-      this.i = readHeredocBodies(this.text, this.i, this.pendingHeredocs);
-    }
-    this.finish(0);
-  }
-
-  /** Redirections, including here-strings and heredocs. */
-  private redirect(): boolean {
-    const rest = this.text.slice(this.i);
-    const match = REDIRECT.exec(rest);
-    if (!match || rest.startsWith("<(") || rest.startsWith(">(")) return false;
-    const op = match[0].replace(/^\d+/, "");
-    this.i += match[0].length;
-    while (this.text[this.i] === " " || this.text[this.i] === "\t") this.i++;
-    const [target, next] = readWord(this.text, this.i, this.nested);
-    this.i = next;
-    if (op === "<<" || op === "<<-") {
-      if (!target) throw new Untokenizable();
-      this.pendingHeredocs.push({
-        delimiter: target.text,
-        strip: op === "<<-",
-        command: this.current,
-      });
-    } else if (op === "<<<") {
-      if (target) this.nested.push(target.text);
-    } else {
-      this.current.redirects.push({ op, target });
-    }
-    return true;
-  }
-
-  private operator(char: string): boolean {
-    if (!OPERATOR_START.has(char)) return false;
-    const next = this.text[this.i + 1];
-    if (char === "(" && next === ")") {
-      // `name() {`: a function definition.
-      this.current.definesFunction = true;
-      this.i += 2;
-      return true;
-    }
-    if (char === "|") {
-      this.i += next === "|" || next === "&" ? 2 : 1;
-      this.finish(next === "|" ? 0 : this.pipelineIndex + 1);
-      return true;
-    }
-    const doubled = (char === "&" && next === "&") || (char === ";" && next === ";");
-    this.i += doubled ? 2 : 1;
-    this.finish(0);
-    return true;
-  }
-
-  private finish(nextPipelineIndex: number): void {
-    const { current } = this;
-    if (current.words.length > 0 || current.redirects.length > 0 || current.heredocs.length > 0) {
-      this.commands.push(current);
-    }
-    this.pipelineIndex = nextPipelineIndex;
-    this.current = newCommand(nextPipelineIndex);
-  }
-}
-
-function newCommand(pipelineIndex: number): SimpleCommand {
-  return { words: [], redirects: [], heredocs: [], pipelineIndex, definesFunction: false };
-}
-
-function readHeredocBodies(
-  text: string,
-  start: number,
-  pending: Array<{ delimiter: string; strip: boolean; command: SimpleCommand }>,
-): number {
-  let i = start;
-  while (pending.length > 0) {
-    const { delimiter, strip, command } = pending.shift()!;
-    const lines: string[] = [];
-    let closed = false;
-    while (i <= text.length) {
-      const end = text.indexOf("\n", i);
-      const line = text.slice(i, end === -1 ? text.length : end);
-      i = end === -1 ? text.length + 1 : end + 1;
-      if ((strip ? line.replace(/^\t+/, "") : line) === delimiter) {
-        closed = true;
-        break;
-      }
-      lines.push(line);
-      if (end === -1) break;
-    }
-    if (!closed) throw new Untokenizable();
-    command.heredocs.push(lines.join("\n"));
-  }
-  return Math.min(i, text.length);
-}
-
-interface WordState {
-  value: string;
-  dynamic: boolean;
-  processSubstitution: boolean;
-  unreadable?: string;
-}
-
-/** Decodes the escapes of a `$'...'` body the way bash does, as far as the scan needs. */
-function decodeAnsiC(body: string): string {
-  const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b" };
-  return body.replace(
-    /\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)/g,
-    (_match, code: string) => {
-      const kind = code[0]!;
-      if (kind === "x" || kind === "u" || kind === "U") {
-        return String.fromCodePoint(Number.parseInt(code.slice(1), 16));
-      }
-      if (/[0-7]/.test(kind)) return String.fromCharCode(Number.parseInt(code, 8));
-      if (kind === "c") return String.fromCharCode(code.charCodeAt(1) & 0x1f);
-      return simple[kind] ?? kind;
-    },
-  );
-}
-
-/** Reads one shell word starting at `start`; returns it and the index after it. */
-function readWord(text: string, start: number, nested: string[]): [Word | null, number] {
-  const state: WordState = { value: "", dynamic: false, processSubstitution: false };
-  let i = start;
-  while (i < text.length) {
-    const next = readWordPart(text, i, nested, state);
-    if (next === null) break;
-    i = next;
-  }
-  if (i === start) return [null, i];
-  return [
-    {
-      text: state.value,
-      dynamic: state.dynamic,
-      processSubstitution: state.processSubstitution,
-      ...(state.unreadable ? { unreadable: state.unreadable } : {}),
-    },
-    i,
-  ];
-}
-
-/** Reads one part of a word into `state`; returns the next index, or null at the word's end. */
-function readWordPart(text: string, i: number, nested: string[], state: WordState): number | null {
-  const char = text[i]!;
-  if (" \t\n;&|".includes(char)) return null;
-  if ((char === "<" || char === ">") && text[i + 1] === "(") {
-    const end = matchParen(text, i + 1);
-    nested.push(text.slice(i + 2, end));
-    state.value += text.slice(i, end + 1);
-    state.processSubstitution = true;
-    return end + 1;
-  }
-  if (char === "<" || char === ">" || char === "(" || char === ")") return null;
-  if (char === "\\") {
-    // A backslash-newline is a line continuation: bash removes both, joining the word.
-    if (text[i + 1] !== "\n") state.value += text[i + 1] ?? "";
-    return i + 2;
-  }
-  if (char === "'") {
-    const end = text.indexOf("'", i + 1);
-    if (end === -1) throw new Untokenizable();
-    state.value += text.slice(i + 1, end);
-    return end + 1;
-  }
-  if (char === "$" && text[i + 1] === "'") {
-    const end = findAnsiQuoteEnd(text, i + 2);
-    const body = text.slice(i + 2, end);
-    // Decoded so the mention check sees what runs; any escape means it is not read literally.
-    state.value += decodeAnsiC(body);
-    if (body.includes("\\")) state.unreadable = `uses ANSI-C escapes: $'${body.slice(0, 60)}'`;
-    return end + 1;
-  }
-  if (char === '"') {
-    return readDoubleQuoted(text, i + 1, nested, (part, isDynamic) => {
-      state.value += part;
-      if (isDynamic) state.dynamic = true;
-    });
-  }
-  return readUnquotedPart(text, i, nested, state);
-}
-
-function readUnquotedPart(text: string, i: number, nested: string[], state: WordState): number {
-  const char = text[i]!;
-  if (char === "`") {
-    const end = findBacktickEnd(text, i + 1);
-    nested.push(text.slice(i + 1, end));
-    state.value += text.slice(i, end + 1);
-    state.dynamic = true;
-    return end + 1;
-  }
-  if (char === "$") {
-    const [part, next, inner] = readDollar(text, i);
-    if (inner !== null) nested.push(inner);
-    state.value += part;
-    state.dynamic = true;
-    return next;
-  }
-  state.value += char;
-  return i + 1;
-}
-
-function readDoubleQuoted(
-  text: string,
-  start: number,
-  nested: string[],
-  emit: (part: string, dynamic: boolean) => void,
-): number {
-  let i = start;
-  while (i < text.length) {
-    const char = text[i]!;
-    if (char === '"') return i + 1;
-    if (char === "\\") {
-      // Inside double quotes too, bash drops a backslash-newline.
-      if (text[i + 1] !== "\n") emit(text[i + 1] ?? "", false);
-      i += 2;
-      continue;
-    }
-    if (char === "`") {
-      const end = findBacktickEnd(text, i + 1);
-      nested.push(text.slice(i + 1, end));
-      emit(text.slice(i, end + 1), true);
-      i = end + 1;
-      continue;
-    }
-    if (char === "$") {
-      const [part, next, isNested] = readDollar(text, i);
-      if (isNested !== null) nested.push(isNested);
-      emit(part, true);
-      i = next;
-      continue;
-    }
-    emit(char, false);
-    i++;
-  }
-  throw new Untokenizable();
-}
-
-/** `$(...)`, `$((...))`, `${...}` or `$name`; returns the text, the next index and nested shell. */
-function readDollar(text: string, start: number): [string, number, string | null] {
-  const next = text[start + 1];
-  if (next === "(") {
-    const end = matchParen(text, start + 1);
-    const inner = text.slice(start + 2, end);
-    // `$((...))` is arithmetic, not a command.
-    const shell = inner.startsWith("(") && inner.endsWith(")") ? null : inner;
-    return [text.slice(start, end + 1), end + 1, shell];
-  }
-  if (next === "{") {
-    const end = text.indexOf("}", start + 2);
-    if (end === -1) throw new Untokenizable();
-    return [text.slice(start, end + 1), end + 1, null];
-  }
-  const name = /^[A-Za-z_][A-Za-z0-9_]*|^[0-9@*#?$!-]/.exec(text.slice(start + 1));
-  if (!name) return ["$", start + 1, null];
-  return [text.slice(start, start + 1 + name[0].length), start + 1 + name[0].length, null];
-}
-
-/** The index of the `)` matching the `(` at `open`, skipping quotes and nested parentheses. */
-function matchParen(text: string, open: number): number {
-  let depth = 0;
-  let i = open;
-  while (i < text.length) {
-    const char = text[i]!;
-    if (char === "\\") {
-      i += 2;
-      continue;
-    }
-    if (char === "'") {
-      const end = text.indexOf("'", i + 1);
-      if (end === -1) throw new Untokenizable();
-      i = end + 1;
-      continue;
-    }
-    if (char === '"') {
-      i = skipDoubleQuoted(text, i + 1);
-      continue;
-    }
-    if (char === "(") depth++;
-    if (char === ")") {
-      depth--;
-      if (depth === 0) return i;
-    }
-    i++;
-  }
-  throw new Untokenizable();
-}
-
-function skipDoubleQuoted(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    if (text[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (text[i] === '"') return i + 1;
-    i++;
-  }
-  throw new Untokenizable();
-}
-
-function findBacktickEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    if (text[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (text[i] === "`") return i;
-    i++;
-  }
-  throw new Untokenizable();
-}
-
-function findAnsiQuoteEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    if (text[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (text[i] === "'") return i;
-    i++;
-  }
-  throw new Untokenizable();
 }

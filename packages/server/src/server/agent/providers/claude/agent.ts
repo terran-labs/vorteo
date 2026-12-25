@@ -2431,6 +2431,7 @@ export class ClaudeAgentClient implements AgentClient {
     return new ClaudeResetCreditSession({
       configDir: full && configDir ? configDir : null,
       readAccessToken: () => readClaudeAccessToken(configDir ?? ""),
+      logger: this.logger,
     });
   }
 
@@ -6986,6 +6987,8 @@ class ClaudeAgentSession implements AgentSession {
   ): Promise<PermissionResult | { stopped: string } | null> {
     if (!(await readAutoAnswerSetting(this.autoAnswerSetting))) return null;
     if (options.signal?.aborted || this.currentMode !== "bypassPermissions") return null;
+    // A newer owner message replaces this work: the request below is then denied, not approved.
+    if (this.permissionClearingSteerUuids.size > 0) return null;
     const stopped = this.autoAnswerBoundReached();
     if (stopped) {
       this.logger.info({ toolUseId: options.toolUseID, stopped }, "Automatic answers bounded");

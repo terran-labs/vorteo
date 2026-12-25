@@ -9,6 +9,7 @@ import type {
   NodePairingOffer,
   NodeSummary,
 } from "@getpaseo/protocol/nodes";
+import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { SettingsCard, SettingsGroup } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
@@ -150,6 +151,53 @@ function resolveRegistrationInput(input: {
     nodeCertPem,
     profile: parsed?.profile ?? input.profile,
   };
+}
+
+/**
+ * Renames what this Host calls a node. The name is the Host's own label, so this works while the
+ * node is offline and leaves its id and pinned fingerprint alone.
+ */
+function NodeRenameButton({
+  node,
+  onRename,
+}: {
+  node: NodeSummary;
+  onRename: (nodeId: string, label: string) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const open = useCallback(() => setEditing(true), []);
+  const close = useCallback(() => setEditing(false), []);
+  const submit = useCallback(
+    async (value: string) => {
+      const next = value.trim();
+      if (next === node.label.trim()) return;
+      await onRename(node.nodeId, next);
+    },
+    [node.label, node.nodeId, onRename],
+  );
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={open}
+        testID={`settings-node-rename-btn-${node.nodeId}`}
+      >
+        Rename
+      </Button>
+      <AdaptiveRenameModal
+        visible={editing}
+        title="Rename node"
+        initialValue={node.label}
+        placeholder="Node name (e.g. Studio or Build Box)"
+        submitLabel="Rename"
+        maxLength={128}
+        onClose={close}
+        onSubmit={submit}
+        testID={`settings-node-rename-modal-${node.nodeId}`}
+      />
+    </>
+  );
 }
 
 function ProfileChoiceButton({
@@ -404,6 +452,7 @@ function NodeListItem({
   onRequestRemove,
   onConfirmRemove,
   onCancelRemove,
+  onRename,
 }: {
   node: NodeSummary;
   hostId: string;
@@ -420,6 +469,8 @@ function NodeListItem({
   onRequestRemove: (nodeId: string) => void;
   onConfirmRemove: (nodeId: string) => void;
   onCancelRemove: () => void;
+  /** Absent when the Host cannot rename nodes; the control is then hidden. */
+  onRename: ((nodeId: string, label: string) => Promise<void>) | null;
 }) {
   const handleAudit = useCallback(() => onToggleAudit(node.nodeId), [onToggleAudit, node.nodeId]);
   const handleDrain = useCallback(() => onToggleDrain(node), [onToggleDrain, node]);
@@ -465,6 +516,7 @@ function NodeListItem({
             {isUpdating ? "Updating node software..." : "Update node software"}
           </Button>
         ) : null}
+        {onRename ? <NodeRenameButton node={node} onRename={onRename} /> : null}
         <Button size="sm" variant="ghost" onPress={handleAudit}>
           {auditOpen ? "Hide audit" : "Audit"}
         </Button>
@@ -755,6 +807,19 @@ export function ExecutionNodesSection({
     [client, loadNodes],
   );
 
+  const handleRename = useCallback(
+    async (nodeId: string, nextLabel: string) => {
+      if (!client) return;
+      const epoch = serverEpochRef.current;
+      // A failure is thrown to the rename dialog, which shows it and stays open.
+      const renamed = await client.renameNode(nodeId, nextLabel);
+      if (serverEpochRef.current !== epoch) return;
+      setNodes((prev) => prev.map((entry) => (entry.nodeId === nodeId ? renamed : entry)));
+    },
+    [client],
+  );
+  const canRename = Boolean(client?.supportsExecutionNodeRename());
+
   const handleRequestRemove = useCallback((nodeId: string) => {
     setConfirmRemoveNodeId(nodeId);
   }, []);
@@ -906,6 +971,7 @@ export function ExecutionNodesSection({
             onRequestRemove={handleRequestRemove}
             onConfirmRemove={handleConfirmRemove}
             onCancelRemove={handleCancelRemove}
+            onRename={canRename ? handleRename : null}
           />
         ))
       )}

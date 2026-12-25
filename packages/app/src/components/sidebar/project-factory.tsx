@@ -169,7 +169,14 @@ function FactoryDialog({ request }: { request: Request }) {
     [close, pending, policyBlocked, t, onSubmit, request.action, repository, confirmLabel],
   );
   return (
-    <AdaptiveModalSheet visible onClose={close} header={header} footer={footer}>
+    <AdaptiveModalSheet
+      // Setting up a project is a form with a policy to read; the other actions are short confirms.
+      compactFullScreen={request.action === "enable"}
+      visible
+      onClose={close}
+      header={header}
+      footer={footer}
+    >
       {adopting ? (
         <Text style={textStyles.text}>{t("projectFactory.makeForemanMessage")}</Text>
       ) : null}

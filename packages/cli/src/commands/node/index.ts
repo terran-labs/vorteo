@@ -264,6 +264,31 @@ export function createNodeCommand(): Command {
 
   addJsonAndDaemonHostOptions(
     node
+      .command("rename")
+      .argument("<nodeId>", "Node ID")
+      .argument("<name>", "New display name")
+      .description("Change the name this Host shows for a Node (its ID and fingerprint stay)"),
+  ).action(
+    withOutput(
+      async (
+        nodeId: string,
+        name: string,
+        options: NodeCliOptions,
+        _command: Command,
+      ): Promise<CommandResult<NodeSummary>> => {
+        const client = await connectToDaemon({ target: options.daemonTarget });
+        try {
+          const updated = await client.renameNode(nodeId, name);
+          return { type: "single", data: updated, schema: nodeSchema };
+        } finally {
+          await client.close();
+        }
+      },
+    ),
+  );
+
+  addJsonAndDaemonHostOptions(
+    node
       .command("update")
       .argument("<nodeId>", "Node ID")
       .option("--tag <tag>", "Specific published node-* release tag")

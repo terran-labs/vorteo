@@ -64,6 +64,7 @@ interface Settlement {
   outcome: QueueSettlementOutcome;
 }
 type QueueRecord = z.infer<typeof RecordSchema>;
+type RestartContinuation = z.infer<typeof RestartContinuationSchema>;
 
 export class QueueStoreError extends Error {
   constructor(
@@ -155,6 +156,13 @@ function editHeldSince(item: QueueItem, holderId: string, now: number): number {
 
 export class MessageQueueStore {
   private readonly tails = new Map<string, Promise<void>>();
+  /**
+   * The restart record in each queue file, so a restart never rereads every closed thread's
+   * queue. The first full read fills it, which finds records an earlier Host process left, and
+   * every commit keeps it current. The files stay authoritative and keep their form.
+   */
+  private readonly restartRecords = new Map<string, RestartContinuation | undefined>();
+  private restartRecordsComplete = false;
   /** Called after an acceptance commits, whether by delivery, steering or history repair. */
   onAccepted?: (agentId: string, item: QueueItem) => void;
   constructor(
@@ -219,6 +227,7 @@ export class MessageQueueStore {
         await file.close();
       }
       await rename(temporary, destination);
+      this.restartRecords.set(record.snapshot.agentId, record.restartContinuation);
       // Windows does not support opening directories for fsync. File content is
       // flushed above; POSIX also flushes the renamed directory entry.
       if (process.platform !== "win32") {
@@ -358,8 +367,8 @@ export class MessageQueueStore {
     try {
       files = await readdir(this.root);
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-      throw error;
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      files = [];
     }
     const ids: string[] = [];
     for (const file of files) {
@@ -368,8 +377,22 @@ export class MessageQueueStore {
       if (this.path(record.snapshot.agentId) !== join(this.root, file))
         throw new Error("Queue filename does not match its task identity");
       ids.push(record.snapshot.agentId);
+      // A commit during this read is newer than the text just parsed.
+      if (!this.restartRecords.has(record.snapshot.agentId))
+        this.restartRecords.set(record.snapshot.agentId, record.restartContinuation);
     }
+    this.restartRecordsComplete = true;
     return ids;
+  }
+
+  /** The tasks whose latest restart record belongs to this request, whichever process saved it. */
+  async restartContinuations(
+    requestId: string,
+  ): Promise<{ agentId: string; phase: RestartContinuation["phase"] }[]> {
+    if (!this.restartRecordsComplete) await this.listAgentIds();
+    return [...this.restartRecords].flatMap(([agentId, retained]) =>
+      retained?.requestId === requestId ? [{ agentId, phase: retained.phase }] : [],
+    );
   }
 
   setDeliveryError(agentId: string, error: string | undefined): Promise<QueueSnapshot | null> {

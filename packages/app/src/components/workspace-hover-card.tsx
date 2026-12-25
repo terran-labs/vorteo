@@ -66,7 +66,6 @@ export type { WorkspaceHoverThreadInfo };
 interface WorkspaceHoverCardProps {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
-  showProjectIcon?: boolean;
   prHint: PrHint | null;
   isDragging: boolean;
   disabled?: boolean;
@@ -81,7 +80,6 @@ interface WorkspaceHoverCardProps {
 export function WorkspaceHoverCard({
   workspace,
   loading,
-  showProjectIcon,
   prHint,
   isDragging,
   disabled = false,
@@ -117,7 +115,6 @@ export function WorkspaceHoverCard({
         <WorkspaceHoverCardContent
           workspace={workspace}
           loading={loading}
-          showProjectIcon={showProjectIcon}
           prHint={prHint}
           showPinMarker={showPinMarker}
           showThreadFold={showThreadFold}
@@ -146,7 +143,6 @@ function useHasFactoryReview(workspace: SidebarWorkspaceEntry): boolean {
 export function WorkspaceHoverCardContent({
   workspace,
   loading,
-  showProjectIcon,
   prHint,
   showPinMarker = false,
   showThreadFold = false,
@@ -154,7 +150,6 @@ export function WorkspaceHoverCardContent({
 }: {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
-  showProjectIcon?: boolean;
   prHint: PrHint | null;
   showPinMarker?: boolean;
   showThreadFold?: boolean;
@@ -173,7 +168,6 @@ export function WorkspaceHoverCardContent({
       <WorkspaceHoverIconRows
         workspace={workspace}
         loading={loading}
-        showProjectIcon={showProjectIcon}
         showPinMarker={showPinMarker || Boolean(thread?.isPinned)}
         showThreadFold={showThreadFold}
         hasFactoryReview={hasFactoryReview}

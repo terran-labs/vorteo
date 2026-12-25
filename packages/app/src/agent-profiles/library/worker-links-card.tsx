@@ -11,7 +11,7 @@ import {
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Switch } from "@/components/ui/switch";
 import { useSessionStore } from "@/stores/session-store";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import { settingsStyles } from "@/styles/settings";
 
 const TITLE = "Worker links";
@@ -296,7 +296,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
-    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
+    // A filled control keeps its fill and lifts over it; swapping in the bare tint dims it.
+    ...filledHoverStyle(theme, theme.colors.surface3),
   },
   addText: {
     color: theme.colors.foreground,

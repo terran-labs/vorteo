@@ -3,9 +3,10 @@ import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
-import { SettingsDisclosure } from "@/components/settings/disclosure";
+import { SettingsInfoTip } from "@/components/settings/headings/settings-info-tip";
 import { PaidUsageSettings } from "./paid-usage-settings";
-import { SettingsGroup, SettingsRow, SettingsSwitch, SettingsSelect } from "@/components/settings";
+import { SettingsGroup, SettingsRow, SettingsSelect } from "@/components/settings";
+import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { environmentLabel } from "./provider-connection-status";
 import { Text, View } from "react-native";
@@ -24,15 +25,13 @@ import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
 import { settingsStyles } from "@/styles/settings";
 import type { ProviderAccount, ProviderFamily } from "./shared-providers-model";
 
-/** A disclosure heading, not a setting of its own, so the settings search does not index it. */
-const ADVANCED_LABEL = "Advanced";
-
 /** Only the Claude order currently supplies per-account reasons. */
 const MOVING_FAMILY = "claude";
 
 /**
- * "When an account's plan runs out": one card with three plain rows. Pay to keep going, then
- * switch account, then switch model, with gateway spending under Advanced. An older coordinator
+ * "When an account's plan runs out": one card with one compact row per choice. Pay to keep going,
+ * then switch account, then switch model, then gateway spending. Each row's explanation waits
+ * behind its info tip. An older coordinator
  * may support only some of them, so each row shows only where its setting exists.
  */
 export function AccountOrderMovesCard({
@@ -77,6 +76,16 @@ export function AccountOrderMovesCard({
     },
     [busy, moves, save, snapshot.revision],
   );
+  const movesTip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.rollover.moves")}
+        info={t("settings.rollover.orderHint")}
+        testID="settings-account-order-moves-info"
+      />
+    ),
+    [t],
+  );
   const paid = (
     <PaidUsageSettings
       embedded
@@ -98,10 +107,7 @@ export function AccountOrderMovesCard({
         {paid}
         {moves ? (
           <View>
-            <SettingsRow
-              label={t("settings.rollover.moves")}
-              hint={t("settings.rollover.orderHint")}
-            >
+            <SettingsRow label={t("settings.rollover.moves")} labelAccessory={movesTip}>
               <SegmentedControl
                 size="sm"
                 options={choices}
@@ -145,17 +151,31 @@ function StrictMovesSwitch({
   error: string | undefined;
 }) {
   const { t } = useTranslation();
+  const tip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.rollover.strict")}
+        info={t("settings.rollover.strictHint")}
+        testID="usage-rollover-strict-info"
+      />
+    ),
+    [t],
+  );
   if (value === undefined) return null;
   return (
-    <SettingsSwitch
+    <SettingsRow
       label={t("settings.rollover.strict")}
-      hint={t("settings.rollover.strictHint")}
-      value={value}
-      disabled={disabled}
-      onValueChange={onValueChange}
+      labelAccessory={tip}
       testID="usage-rollover-strict"
       error={error}
-    />
+    >
+      <Switch
+        value={value}
+        onValueChange={onValueChange}
+        disabled={disabled}
+        accessibilityLabel={t("settings.rollover.strict")}
+      />
+    </SettingsRow>
   );
 }
 
@@ -176,10 +196,6 @@ function DaemonChoices({
   const [lastUpdatedField, setLastUpdatedField] = useState<"nextModel" | "gateways" | "strict">(
     "gateways",
   );
-  // Gateway spending is rarely changed, so it waits under Advanced unless it is already in use.
-  const [advanced, setAdvanced] = useState<boolean | null>(null);
-  const inUse = current?.gateways === "profile" || current?.extraUsageMustBeOff === true;
-  const toggleAdvanced = useCallback(() => setAdvanced((open) => !(open ?? inUse)), [inUse]);
   // Each control sends only its own field; the daemon merges it into its current choice, so
   // another screen's change to the other control is never overwritten.
   const { mutate, isPending, error } = useMutation({
@@ -225,6 +241,26 @@ function DaemonChoices({
     ],
     [t],
   );
+  const nextTip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.rollover.next")}
+        info={t("settings.rollover.nextHint")}
+        testID="usage-rollover-next-info"
+      />
+    ),
+    [t],
+  );
+  const gatewaysTip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.rollover.gateways")}
+        info="Whether Switch model may move a thread onto a gateway that is paid per use."
+        testID="usage-rollover-gateways-info"
+      />
+    ),
+    [t],
+  );
   // COMPAT(usageRollover): older daemons omit the key. Each supporting daemon owns its choice.
   if (!current) return null;
   return (
@@ -234,42 +270,41 @@ function DaemonChoices({
           <Text style={settingsStyles.rowTitle}>{environmentLabel(environment)}</Text>
         </View>
       ) : null}
-      <SettingsSwitch
+      <SettingsRow
         label={t("settings.rollover.next")}
-        hint={enabled ? t("settings.rollover.nextHint") : t("settings.rollover.disabled")}
-        value={current.nextModel}
-        disabled={disabled}
-        onValueChange={changeModel}
+        labelAccessory={nextTip}
+        hint={enabled ? undefined : t("settings.rollover.disabled")}
         testID="usage-rollover-next"
         error={lastUpdatedField === "nextModel" ? error?.message : undefined}
-      />
-      <SettingsDisclosure
-        label={ADVANCED_LABEL}
-        expanded={advanced ?? inUse}
-        onToggle={toggleAdvanced}
-        testID="usage-rollover-advanced"
       >
-        <StrictMovesSwitch
-          value={current.extraUsageMustBeOff}
+        <Switch
+          value={current.nextModel}
+          onValueChange={changeModel}
           disabled={disabled}
-          onValueChange={changeStrict}
-          error={lastUpdatedField === "strict" ? error?.message : undefined}
+          accessibilityLabel={t("settings.rollover.next")}
         />
-        <SettingsSelect
-          label={t("settings.rollover.gateways")}
-          hint={
-            isRoutedContainer
-              ? "Changing gateway moves requires a direct Host connection."
-              : undefined
-          }
-          options={options}
-          value={current.gateways}
-          disabled={disabled || !current.nextModel || isRoutedContainer}
-          onValueChange={changeGateway}
-          testID="usage-rollover-gateways"
-          error={lastUpdatedField === "gateways" ? error?.message : undefined}
-        />
-      </SettingsDisclosure>
+      </SettingsRow>
+      <StrictMovesSwitch
+        value={current.extraUsageMustBeOff}
+        disabled={disabled}
+        onValueChange={changeStrict}
+        error={lastUpdatedField === "strict" ? error?.message : undefined}
+      />
+      <SettingsSelect
+        labelAccessory={gatewaysTip}
+        label={t("settings.rollover.gateways")}
+        hint={
+          isRoutedContainer
+            ? "Changing gateway moves requires a direct Host connection."
+            : undefined
+        }
+        options={options}
+        value={current.gateways}
+        disabled={disabled || !current.nextModel || isRoutedContainer}
+        onValueChange={changeGateway}
+        testID="usage-rollover-gateways"
+        error={lastUpdatedField === "gateways" ? error?.message : undefined}
+      />
     </View>
   );
 }

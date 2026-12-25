@@ -1,9 +1,4 @@
-import {
-  questionFingerprint,
-  type AgentQuestion,
-  type QuestionAnswerUpload,
-} from "@getpaseo/protocol/agent-questions";
-import { useMutation } from "@tanstack/react-query";
+import { questionFingerprint, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { ChevronDown, ChevronRight, Clock, ListTodo, Maximize2 } from "lucide-react-native";
 import {
   useCallback,
@@ -18,8 +13,6 @@ import { useConversationHighlight, useConversationTargetStore } from "./conversa
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import { encodeAttachmentsForSend } from "@/attachments/service";
-import type { AttachmentMetadata } from "@/attachments/types";
 import { CardColumnContext } from "@/agent-stream/columns/card-column";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
 import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
@@ -39,17 +32,29 @@ import { LinkedText } from "@/components/ui/linked-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeClient,
+  useHostRuntimeIsConnected,
+} from "@/runtime/host-runtime";
 import type { SupportingCardUpdate } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
+import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import { formatTimeAgo } from "@/utils/time";
 import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
 import { AnsweredMediaStrip } from "./answer-media-strip";
-import { clearQuestionDraftAttachments, questionDraftKey } from "./drafts";
+import {
+  AnswersOnTheirWay,
+  UnsavedAnswerNotice,
+  useAnswerProgress,
+  useAnswersOnTheirWay,
+  type AnswerScope,
+} from "./answer-status";
+import { questionDraftKey } from "./drafts";
 import { QuestionReviewTrail } from "./escalation-ui";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
 import { QuestionForgeLinks } from "./forge-links";
@@ -59,6 +64,7 @@ import {
   resolveQuestionForgeContext,
   type QuestionForgeContext,
 } from "./forge-references";
+import type { AnswerInput } from "./held-answers";
 import {
   inlineVisibilityThreadKey,
   useTriageDockOverrideIds,
@@ -80,7 +86,15 @@ import {
 } from "./model";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
+import { deleteQuestion, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
 import { collapseThreadOpenQuestions } from "./single-slot";
+import type { SubThreadQuestions } from "./global-model";
+import {
+  SubThreadOpenQuestions,
+  subThreadAnswered,
+  subThreadModalEntries,
+  useSubThreadQuestions,
+} from "./sub-thread-questions";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
@@ -91,14 +105,6 @@ const ThemedClockIcon = withUnistyles(Clock);
 const mutedTriageIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const TRIAGE_CLOCK_LEADING = <ThemedClockIcon size={13} uniProps={mutedTriageIcon} />;
 const TOUCH_TARGET_BUTTON_STYLE = { minHeight: 44, minWidth: 44 } as const;
-
-export interface AnswerInput extends ComposedAnswer {
-  questionId: string;
-  /** The version the owner answered, so a question changed meanwhile refuses the answer. */
-  shownFingerprint?: string;
-  /** The answer box's draft, cleared once the answer is saved. */
-  draftKey?: string;
-}
 
 export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; agentId: string }) {
   const column = useContext(CardColumnContext);
@@ -169,7 +175,13 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   }, [agentId, readOnly, serverId, triageQuestions]);
   const disclosureTrackerRef = useRef<QuestionDisclosureTracker | null>(null);
   const [autoCollapseNonce, setAutoCollapseNonce] = useState(0);
-  const activeOpenCount = groups.open.length + triageQuestions.length;
+  // Threads beneath this one lend their questions, so one waiting there opens this card too.
+  const subThreads = useSubThreadQuestions(serverId, agentId);
+  const subOpenCount = useMemo(
+    () => subThreads.reduce((count, thread) => count + thread.open.length, 0),
+    [subThreads],
+  );
+  const activeOpenCount = groups.open.length + triageQuestions.length + subOpenCount;
   // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
@@ -188,7 +200,8 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       setExpanded(true);
     }
   }, [activeOpenCount, agent, agentId, serverId, setExpanded, supported]);
-  if (!supported || open.length + visibleTriage.length + groups.answered.length === 0) {
+  const ownCount = open.length + visibleTriage.length + groups.answered.length;
+  if (!supported || ownCount + subThreads.length === 0) {
     return null;
   }
   return (
@@ -203,6 +216,8 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       allOpen={groups.open}
       triageQuestions={visibleTriage}
       answered={groups.answered}
+      subThreads={subThreads}
+      subOpenCount={subOpenCount}
       tasks={tasks}
       readOnly={readOnly}
       forgeContext={forgeContext}
@@ -221,6 +236,8 @@ function OpenQuestionsContent({
   allOpen,
   triageQuestions,
   answered,
+  subThreads,
+  subOpenCount,
   tasks,
   readOnly,
   forgeContext,
@@ -235,6 +252,9 @@ function OpenQuestionsContent({
   allOpen: AgentQuestion[];
   triageQuestions: AgentQuestion[];
   answered: AgentQuestion[];
+  /** Threads beneath this one with questions; theirs follow this thread's own. */
+  subThreads: readonly SubThreadQuestions[];
+  subOpenCount: number;
   tasks: TodoEntry[];
   readOnly: boolean;
   forgeContext?: QuestionForgeContext | null;
@@ -267,14 +287,18 @@ function OpenQuestionsContent({
     setModalOpen(false);
     setShowAnswered(false);
   }, [autoCollapseNonce]);
-  const { canAnswer, pendingId, answer } = useQuestionAnswer(serverId, agentId, readOnly);
+  const { canAnswer, answer } = useQuestionAnswer(serverId, agentId, readOnly);
   const {
     supported: dismissSupported,
     canDismiss,
-    pendingId: dismissingId,
     dismiss,
   } = useQuestionDismiss(serverId, agentId, readOnly);
-  const modalEntries = useMemo<ExpandedQuestionEntry[]>(
+  const scope = useMemo<AnswerScope>(
+    () => ({ serverId, agentIds: [agentId, ...subThreads.map((thread) => thread.agentId)] }),
+    [agentId, serverId, subThreads],
+  );
+  const sendingCount = useAnswersOnTheirWay(scope).length;
+  const ownModalEntries = useMemo<ExpandedQuestionEntry[]>(
     () =>
       allOpen.map((question) => ({
         key: question.id,
@@ -286,13 +310,11 @@ function OpenQuestionsContent({
         forgeContext,
         answerState: {
           canAnswer,
-          pending: pendingId === question.id,
           onAnswer: answer,
         },
         dismissState: {
           supported: dismissSupported,
           canDismiss,
-          pending: dismissingId === question.id,
           onDismiss: dismiss,
         },
       })),
@@ -304,36 +326,51 @@ function OpenQuestionsContent({
       canDismiss,
       dismiss,
       dismissSupported,
-      dismissingId,
       forgeContext,
-      pendingId,
       readOnly,
       serverId,
       tasks,
     ],
   );
+  // The full view lists sub-thread questions after this thread's own, and every answered one.
+  const modalEntries = useMemo(
+    () => [...ownModalEntries, ...subThreadModalEntries(serverId, subThreads, closeModal)],
+    [closeModal, ownModalEntries, serverId, subThreads],
+  );
+  const lent = useMemo(() => subThreadAnswered(subThreads), [subThreads]);
+  const allAnswered = useMemo(
+    () =>
+      lent.answered.length > 0
+        ? [...answered, ...lent.answered].sort((left, right) =>
+            (right.answeredAt ?? "").localeCompare(left.answeredAt ?? ""),
+          )
+        : answered,
+    [answered, lent.answered],
+  );
+  const ownerCount = open.length + subOpenCount;
+  const unansweredCount = ownerCount + triageQuestions.length;
   const summary = useMemo<CardHeaderSummary>(() => {
-    const unansweredCount = open.length + triageQuestions.length;
-    if (unansweredCount > 0) {
+    // Amber means it waits for the owner; a question another thread reviews does not, yet.
+    if (ownerCount > 0) {
       return {
         pills: [
           {
             tone: "needs_input",
             mark: "needs_input",
-            label: String(unansweredCount),
-            accessibilityLabel: `${unansweredCount} open questions`,
+            label: String(ownerCount),
+            accessibilityLabel: `${ownerCount} open questions`,
             testID: "open-questions-count",
           },
         ],
-        accessibilityLabel: `${unansweredCount} open questions`,
+        accessibilityLabel: `${ownerCount} open questions`,
       };
     }
     return { pills: [], accessibilityLabel: "0 open questions" };
-  }, [open.length, triageQuestions.length]);
+  }, [ownerCount]);
   const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
   // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
   // questions stay reachable through a quiet heading button that opens the full view on them.
-  const hasUnanswered = open.length + triageQuestions.length > 0;
+  const hasUnanswered = unansweredCount > 0;
   const bodyVisible = expanded && hasUnanswered;
   let headingAction: ReactNode = null;
   if (hasUnanswered) {
@@ -347,16 +384,16 @@ function OpenQuestionsContent({
         testID="open-questions-expand"
       />
     );
-  } else if (answered.length > 0) {
+  } else if (allAnswered.length > 0) {
     headingAction = (
       <TaskCardAction
         onPress={openModal}
-        accessibilityLabel={`Show ${answered.length} answered ${
-          answered.length === 1 ? "question" : "questions"
+        accessibilityLabel={`Show ${allAnswered.length} answered ${
+          allAnswered.length === 1 ? "question" : "questions"
         }`}
         testID="open-questions-answered-open"
       >
-        {`Answered (${answered.length})`}
+        {sendingCount > 0 ? "Sending…" : `Answered (${allAnswered.length})`}
       </TaskCardAction>
     );
   }
@@ -366,7 +403,7 @@ function OpenQuestionsContent({
         <TaskCard flushBody testID="open-questions-card" bodyVisible={bodyVisible}>
           <TaskCardHeader>
             <CardDisclosure
-              icon={summary.pills.length === 0 ? ANSWERED_ICON : HEADING_ICON}
+              icon={hasUnanswered ? HEADING_ICON : ANSWERED_ICON}
               title="Questions"
               expanded={bodyVisible}
               onPress={toggle}
@@ -386,10 +423,8 @@ function OpenQuestionsContent({
                   tasks={tasks}
                   first={index === 0}
                   canAnswer={canAnswer}
-                  pending={pendingId === question.id}
                   onAnswer={answer}
                   canDismiss={canDismiss}
-                  dismissing={dismissingId === question.id}
                   onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
                   forgeContext={forgeContext}
                   highlighted={question.id === focusedId}
@@ -405,15 +440,22 @@ function OpenQuestionsContent({
                   tasks={tasks}
                   first={open.length === 0 && index === 0}
                   canAnswer={canAnswer}
-                  pending={pendingId === question.id}
                   onAnswer={answer}
                   canDismiss={canDismiss}
-                  dismissing={dismissingId === question.id}
                   onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
                   forgeContext={forgeContext}
                   readOnly={readOnly}
                 />
               ))}
+              {subThreads.map((thread, index) => (
+                <SubThreadOpenQuestions
+                  key={thread.agentId}
+                  serverId={serverId}
+                  thread={thread}
+                  first={index === 0 && open.length + triageQuestions.length === 0}
+                />
+              ))}
+              <AnswersOnTheirWay scope={scope} />
               {answered.length > 0 ? (
                 <AnsweredQuestions
                   serverId={serverId}
@@ -431,127 +473,70 @@ function OpenQuestionsContent({
         onClose={closeModal}
         serverId={serverId}
         entries={modalEntries}
-        answered={answered}
+        answered={allAnswered}
+        answeredOrigins={lent.origins}
         answeredOpen={!hasUnanswered}
+        sendingScope={scope}
         initialFocusedKey={focusedId}
       />
     </>
   );
 }
 
-const ANSWER_EXT_BY_MIME: Readonly<Record<string, string>> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/gif": ".gif",
-  "image/webp": ".webp",
-  "image/avif": ".avif",
-};
-
-function normalizedAnswerUploadFileName(attachment: AttachmentMetadata, mimeType: string): string {
-  const mime = mimeType.trim().toLowerCase();
-  const ext = ANSWER_EXT_BY_MIME[mime] ?? ".png";
-  const raw = attachment.fileName?.trim() || `image-${attachment.id}`;
-  const withoutExt = raw.replace(/\.[a-z0-9]+$/i, "");
-  return `${withoutExt || "image"}${ext}`;
-}
-
-async function uploadAnswerAttachments(
-  client: NonNullable<ReturnType<typeof useHostRuntimeClient>>,
+/** Where this thread's answers go; null while the Host cannot be reached or the thread is closed. */
+function useAnswerTarget(
   serverId: string,
-  attachments: readonly AttachmentMetadata[],
-  cache: Map<string, QuestionAnswerUpload>,
-): Promise<QuestionAnswerUpload[]> {
-  const uploads: QuestionAnswerUpload[] = [];
-  for (const attachment of attachments) {
-    const cacheKey = `${serverId}:${attachment.id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) {
-      uploads.push(cached);
-      continue;
-    }
-    const encoded = await encodeAttachmentsForSend([attachment]);
-    const payload = encoded?.[0];
-    if (!payload) {
-      throw new Error("An attached photo could not be read for upload.");
-    }
-    const binary = atob(payload.data);
-    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-    const result = await client.uploadFile({
-      fileName: normalizedAnswerUploadFileName(attachment, payload.mimeType),
-      mimeType: payload.mimeType,
-      bytes,
-    });
-    if (!result.file) {
-      throw new Error(result.error ?? "An attached photo could not be uploaded.");
-    }
-    const uploaded: QuestionAnswerUpload = {
-      id: result.file.id,
-      fileName: result.file.fileName,
-      mimeType: result.file.mimeType,
-      size: result.file.size,
-    };
-    cache.set(cacheKey, uploaded);
-    uploads.push(uploaded);
-  }
-  return uploads;
-}
-
-/**
- * Answers go to the thread that asked; one answer per thread is in flight at a time. A failed
- * answer is reported as a toast and the typed draft stays in place for a retry.
- */
-export function useQuestionAnswer(serverId: string, agentId: string, readOnly: boolean) {
+  agentId: string,
+  readOnly: boolean,
+): { target: AnswerTarget | null; reportError: (error: unknown) => void } {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const reportError = useReportActionError();
-  const uploadedCacheRef = useRef<Map<string, QuestionAnswerUpload>>(new Map());
-  const mutation = useMutation({
-    mutationFn: async ({
-      questionId,
-      answer,
-      attachments,
-      draftKey: _draftKey,
-      ...details
-    }: AnswerInput) => {
-      if (!client || !connected || readOnly)
-        throw new Error("Reconnect to an active thread before answering.");
-      const uploaded = attachments?.length
-        ? await uploadAnswerAttachments(client, serverId, attachments, uploadedCacheRef.current)
-        : undefined;
-      try {
-        return await client.answerAgentQuestion(agentId, questionId, answer, {
-          ...details,
-          ...(uploaded?.length ? { attachments: uploaded } : {}),
+  const target = useMemo<AnswerTarget | null>(() => {
+    if (!client || !connected || readOnly) return null;
+    return {
+      serverId,
+      agentId,
+      client,
+      onFailed: reportError,
+      refresh: async () => {
+        const result = await client.fetchAgent({ agentId });
+        // A thread that is gone has no questions left.
+        if (!result) return {};
+        return storeFetchedAgentDetail({
+          serverId,
+          result,
+          acceptAgent: (agent) => getHostRuntimeStore().acceptAgentSnapshot(serverId, agent),
         });
-      } catch (error) {
-        // Evict cached upload IDs if the server rejected or failed after uploads finished
-        // so a retry uploads fresh bytes rather than reusing a missing/rejected upload ID.
-        for (const attachment of attachments ?? []) {
-          uploadedCacheRef.current.delete(`${serverId}:${attachment.id}`);
-        }
-        throw error;
+      },
+    };
+  }, [agentId, client, connected, readOnly, reportError, serverId]);
+  return { target, reportError };
+}
+
+function clearAnsweredMarks(serverId: string, agentId: string, questionId: string): void {
+  useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId, questionId);
+  useTriageOverrideStore.getState().close(inlineVisibilityThreadKey(serverId, agentId), questionId);
+}
+
+/**
+ * Answers go to the thread that asked, and show as answered at once. If the Host does not save
+ * one, the question opens again with everything typed still in place and says so.
+ */
+export function useQuestionAnswer(serverId: string, agentId: string, readOnly: boolean) {
+  const { target, reportError } = useAnswerTarget(serverId, agentId, readOnly);
+  const answer = useCallback(
+    (input: AnswerInput) => {
+      if (!target) {
+        reportError(new Error("Reconnect to an active thread before answering."));
+        return;
       }
+      clearAnsweredMarks(serverId, agentId, input.questionId);
+      void sendQuestionAnswer(target, input);
     },
-    onSuccess: (_questions, variables) => {
-      for (const attachment of variables.attachments ?? []) {
-        uploadedCacheRef.current.delete(`${serverId}:${attachment.id}`);
-      }
-      if (variables.draftKey) clearQuestionDraftAttachments(variables.draftKey);
-      useConversationTargetStore
-        .getState()
-        .clearQuestionHighlight(serverId, agentId, variables.questionId);
-      useTriageOverrideStore
-        .getState()
-        .close(inlineVisibilityThreadKey(serverId, agentId), variables.questionId);
-    },
-    onError: reportError,
-    retry: false,
-  });
-  return {
-    canAnswer: connected && !readOnly && !mutation.isPending,
-    pendingId: mutation.isPending ? mutation.variables?.questionId : undefined,
-    answer: mutation.mutate,
-  };
+    [agentId, reportError, serverId, target],
+  );
+  return { canAnswer: target !== null, answer };
 }
 
 /**
@@ -563,37 +548,25 @@ export function useQuestionDismiss(serverId: string, agentId: string, readOnly: 
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentQuestionDismiss === true,
   );
-  const client = useHostRuntimeClient(serverId);
-  const connected = useHostRuntimeIsConnected(serverId);
-  const reportError = useReportActionError();
-  const mutation = useMutation({
-    mutationFn: async (questionId: string) => {
-      if (!client || !connected || readOnly)
-        throw new Error("Reconnect to an active thread before deleting.");
-      return client.dismissAgentQuestion(agentId, questionId);
+  const { target, reportError } = useAnswerTarget(serverId, agentId, readOnly);
+  const dismiss = useCallback(
+    (questionId: string) => {
+      if (!target) {
+        reportError(new Error("Reconnect to an active thread before deleting."));
+        return;
+      }
+      clearAnsweredMarks(serverId, agentId, questionId);
+      void deleteQuestion(target, questionId);
     },
-    onSuccess: (_questions, questionId) => {
-      useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId, questionId);
-      useTriageOverrideStore
-        .getState()
-        .close(inlineVisibilityThreadKey(serverId, agentId), questionId);
-    },
-    onError: reportError,
-    retry: false,
-  });
-  return {
-    supported,
-    canDismiss: supported && connected && !readOnly && !mutation.isPending,
-    pendingId: mutation.isPending ? mutation.variables : undefined,
-    dismiss: mutation.mutateAsync,
-  };
+    [agentId, reportError, serverId, target],
+  );
+  return { supported, canDismiss: supported && target !== null, dismiss };
 }
 
 function DeleteQuestionModal({
   visible,
   question,
   disabled,
-  loading,
   onCancel,
   onConfirm,
   testIDPrefix,
@@ -601,7 +574,6 @@ function DeleteQuestionModal({
   visible: boolean;
   question: AgentQuestion;
   disabled: boolean;
-  loading: boolean;
   onCancel: () => void;
   onConfirm: () => void;
   testIDPrefix: string;
@@ -624,7 +596,6 @@ function DeleteQuestionModal({
           variant="destructive"
           size="md"
           disabled={disabled}
-          loading={loading}
           onPress={onConfirm}
           testID={`${testIDPrefix}-delete-confirm-${question.id}`}
         >
@@ -632,7 +603,7 @@ function DeleteQuestionModal({
         </Button>
       </ActionFooter>
     ),
-    [disabled, loading, onCancel, onConfirm, question.id, testIDPrefix],
+    [disabled, onCancel, onConfirm, question.id, testIDPrefix],
   );
   return (
     <AdaptiveModalSheet
@@ -661,10 +632,8 @@ export function OpenQuestion({
   tasks,
   first,
   canAnswer,
-  pending,
   onAnswer,
   canDismiss = false,
-  dismissing = false,
   onDismiss,
   onShowTasks,
   context,
@@ -678,11 +647,9 @@ export function OpenQuestion({
   tasks: readonly TodoEntry[];
   first: boolean;
   canAnswer: boolean;
-  pending: boolean;
   onAnswer: (input: AnswerInput) => void;
   canDismiss?: boolean;
-  dismissing?: boolean;
-  onDismiss?: (questionId: string) => Promise<unknown>;
+  onDismiss?: (questionId: string) => void;
   /** Where a blocked task leads; by default, this thread's Tasks card. */
   onShowTasks?: () => void;
   /** Shown above the question when it is listed outside its own thread. */
@@ -705,16 +672,10 @@ export function OpenQuestion({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const openDeleteConfirm = useCallback(() => setConfirmDeleteOpen(true), []);
   const closeDeleteConfirm = useCallback(() => setConfirmDeleteOpen(false), []);
-  const confirmDelete = useCallback(async () => {
-    if (!onDismiss) return;
-    try {
-      await onDismiss(question.id);
-      clearQuestionDraftAttachments(questionDraftKey(serverId, question));
-      setConfirmDeleteOpen(false);
-    } catch {
-      // useQuestionDismiss reports the error toast; leave the modal open for retry or cancel.
-    }
-  }, [onDismiss, question, serverId]);
+  const confirmDelete = useCallback(() => {
+    setConfirmDeleteOpen(false);
+    onDismiss?.(question.id);
+  }, [onDismiss, question.id]);
   const answer = useCallback(
     (composed: ComposedAnswer) =>
       onAnswer({
@@ -754,14 +715,20 @@ export function OpenQuestion({
           <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
         ) : null}
       </View>
+      <UnsavedAnswerNotice
+        serverId={serverId}
+        question={question}
+        disabled={!canAnswer}
+        onRetryAnswer={onAnswer}
+        onRetryDelete={onDismiss}
+        testIDPrefix={testIDPrefix}
+      />
       <QuestionAnswerControls
         serverId={serverId}
         question={question}
         canAnswer={canAnswer}
-        pending={pending}
         onAnswer={answer}
         canDismiss={canDismiss}
-        dismissing={dismissing}
         onRequestDismiss={onDismiss ? openDeleteConfirm : undefined}
         shorthand={shorthand}
         testIDPrefix={testIDPrefix}
@@ -770,8 +737,7 @@ export function OpenQuestion({
         <DeleteQuestionModal
           visible={confirmDeleteOpen}
           question={question}
-          disabled={!canDismiss || pending || dismissing}
-          loading={dismissing}
+          disabled={!canDismiss}
           onCancel={closeDeleteConfirm}
           onConfirm={confirmDelete}
           testIDPrefix={testIDPrefix}
@@ -802,6 +768,9 @@ function BlockedTasks({
           variant="outline"
           size="md"
           leftIcon={ListTodo}
+          // A long task name wraps inside the card instead of running off its edge.
+          style={styles.blockedTask}
+          textStyle={styles.blockedTaskText}
           onPress={showTasks}
           accessibilityHint={onShowTasks ? "Opens the thread" : "Opens the Tasks card"}
           testID={`${testIDPrefix}-task-${task.id}`}
@@ -825,10 +794,8 @@ export function TriageQuestionItem({
   tasks,
   first,
   canAnswer,
-  pending,
   onAnswer,
   canDismiss = false,
-  dismissing = false,
   onDismiss,
   forgeContext,
   readOnly = false,
@@ -841,11 +808,9 @@ export function TriageQuestionItem({
   tasks: readonly TodoEntry[];
   first: boolean;
   canAnswer: boolean;
-  pending: boolean;
   onAnswer: (input: AnswerInput) => void;
   canDismiss?: boolean;
-  dismissing?: boolean;
-  onDismiss?: (questionId: string) => Promise<unknown>;
+  onDismiss?: (questionId: string) => void;
   forgeContext?: QuestionForgeContext | null;
   readOnly?: boolean;
   testIDPrefix?: string;
@@ -909,10 +874,8 @@ export function TriageQuestionItem({
         tasks={tasks}
         first={first}
         canAnswer={canAnswer}
-        pending={pending}
         onAnswer={onAnswer}
         canDismiss={canDismiss}
-        dismissing={dismissing}
         onDismiss={onDismiss}
         context={overrideContext}
         forgeContext={forgeContext}
@@ -951,6 +914,14 @@ export function TriageQuestionItem({
         {question.question}
       </LinkedText>
       <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
+      <UnsavedAnswerNotice
+        serverId={serverId}
+        question={question}
+        disabled={!canAnswer}
+        onRetryAnswer={onAnswer}
+        onRetryDelete={onDismiss}
+        testIDPrefix={testIDPrefix}
+      />
     </View>
   );
 }
@@ -958,11 +929,14 @@ export function TriageQuestionItem({
 export function AnsweredQuestions({
   serverId,
   answered,
+  origins,
   visible,
   onToggle,
 }: {
   serverId?: string;
   answered: readonly AgentQuestion[];
+  /** The asking thread's title, by question id, for answers lent by a thread beneath. */
+  origins?: ReadonlyMap<string, string>;
   visible: boolean;
   onToggle: () => void;
 }) {
@@ -980,40 +954,63 @@ export function AnsweredQuestions({
         {`Answered (${answered.length})`}
       </Button>
       {visible
-        ? answered.map((question) => {
-            const supervisor = supervisorAnswerLabel(question);
-            return (
-              <View
-                key={question.id}
-                style={[styles.question, taskCardStyles.proseInset]}
-                testID={`answered-question-${question.id}`}
-              >
-                <LinkedText selectable={isNative || undefined} style={styles.answeredTitle}>
-                  {question.question}
-                </LinkedText>
-                <Text selectable={isNative || undefined} style={styles.muted}>
-                  <Text style={styles.label}>
-                    {supervisor ? `Answered by ${supervisor}: ` : "Answer: "}
-                  </Text>
-                  <LinkedText>{question.answer}</LinkedText>
-                </Text>
-                <AnsweredMediaStrip
-                  media={question.answerMedia}
-                  serverId={serverId}
-                  testIDPrefix={`answered-question-media-${question.id}`}
-                />
-                {question.answeredAt ? (
-                  <Text selectable={isNative || undefined} style={styles.meta}>
-                    {answeredMetaText(
-                      question,
-                      formatTimeAgo(new Date(question.answeredAt ?? question.askedAt)),
-                    )}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })
+        ? answered.map((question) => (
+            <AnsweredQuestionRow
+              key={question.id}
+              serverId={serverId}
+              question={question}
+              origin={origins?.get(question.id)}
+            />
+          ))
         : null}
+    </View>
+  );
+}
+
+function AnsweredQuestionRow({
+  serverId,
+  question,
+  origin,
+}: {
+  serverId?: string;
+  question: AgentQuestion;
+  /** The asking thread's title, for an answer lent by a thread beneath. */
+  origin?: string;
+}) {
+  const progress = useAnswerProgress(question);
+  const supervisor = supervisorAnswerLabel(question);
+  const answeredText = question.answeredAt
+    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
+    : null;
+  const meta = progress ?? answeredText;
+  return (
+    <View
+      style={[styles.question, taskCardStyles.proseInset]}
+      testID={`answered-question-${question.id}`}
+    >
+      {origin ? (
+        <Text selectable={isNative || undefined} style={styles.meta} numberOfLines={1}>
+          {`From ${origin}`}
+        </Text>
+      ) : null}
+      <LinkedText selectable={isNative || undefined} style={styles.answeredTitle}>
+        {question.question}
+      </LinkedText>
+      <Text selectable={isNative || undefined} style={styles.muted}>
+        <Text style={styles.label}>{supervisor ? `Answered by ${supervisor}: ` : "Answer: "}</Text>
+        <LinkedText>{question.answer}</LinkedText>
+      </Text>
+      <AnsweredMediaStrip
+        media={question.answerMedia}
+        serverId={serverId}
+        testIDPrefix={`answered-question-media-${question.id}`}
+      />
+      {meta ? (
+        <Text selectable={isNative || undefined} style={styles.meta}>
+          {meta}
+        </Text>
+      ) : null}
+      <UnsavedAnswerNotice serverId={serverId} question={question} />
     </View>
   );
 }
@@ -1054,6 +1051,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
   },
+  // The Strata themes keep their own chip.
+  blockedTask: theme.appearance ? { flexShrink: 1, maxWidth: "100%" } : {},
+  blockedTaskText: theme.appearance ? { flexShrink: 1 } : {},
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
   triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },

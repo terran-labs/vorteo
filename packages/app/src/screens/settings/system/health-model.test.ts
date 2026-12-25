@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { collectSystemRows, systemRowsSummary } from "@/open-questions/system-rows";
 import { systemAttentionSummary, type SystemHealthItem } from "./health-model";
 
 function item(
@@ -41,5 +42,57 @@ describe("systemAttentionSummary", () => {
 
   it("needs attention for rows the Health list published that it does not name", () => {
     expect(systemAttentionSummary([], 1)).toMatchObject({ count: 1, fault: true });
+  });
+});
+
+// The System button is gone from the wide sidebar: every item it counted must be a row of the
+// Questions list, and nothing broken may be listed as a calm question.
+describe("collectSystemRows", () => {
+  const restart = item({ id: "restarts", jobCounts: waitingJobs, needsUnlock: true });
+  const update = item({ id: "upgrades", needsUnlock: true });
+  const blocked = item({ id: "blocked-host", needsUnlock: true });
+  const live = item({ id: "live-dev" });
+  const rows = (
+    items: SystemHealthItem[],
+    extra: Partial<Parameters<typeof collectSystemRows>[0]> = {},
+  ) => collectSystemRows({ items, extras: 0, locked: false, updateListed: false, ...extra });
+  const shape = (list: ReturnType<typeof collectSystemRows>) =>
+    list.map((row) => `${row.kind}:${row.item?.id ?? "-"}${row.needsUnlock ? ":unlock" : ""}`);
+
+  it.each([
+    [
+      "a decision and a fault",
+      rows([restart, blocked]),
+      ["decision:restarts", "fault:blocked-host"],
+    ],
+    [
+      "an update the list already shows as its own row",
+      rows([update, restart], { updateListed: true }),
+      ["decision:restarts"],
+    ],
+    ["checks only Settings can name", rows([], { extras: 2 }), ["more:-"]],
+    [
+      "a skill review, named beside the checks that are not",
+      rows([], { extras: 1, skillReviews: [{ serverId: "host", label: "Host" }] }),
+      ["decision:-", "more:-"],
+    ],
+    [
+      "a few locked items, each named",
+      rows([restart, blocked, live], { locked: true }),
+      ["decision:restarts:unlock", "fault:blocked-host:unlock", "fault:live-dev"],
+    ],
+    [
+      "more locked items than can be named",
+      rows([restart, update, blocked, live], { locked: true, extras: 1 }),
+      ["unlock:-:unlock", "more:-"],
+    ],
+  ])("lists %s", (_name, list, expected) => {
+    expect(shape(list)).toEqual(expected);
+  });
+
+  it("counts each row once and takes the warning tone only for something broken", () => {
+    expect(systemRowsSummary(rows([restart, update]))).toEqual({ count: 2, fault: false });
+    expect(systemRowsSummary(rows([restart, blocked]))).toEqual({ count: 2, fault: true });
+    expect(systemRowsSummary(rows([], { extras: 3 }))).toEqual({ count: 1, fault: true });
   });
 });

@@ -200,6 +200,39 @@ test("a slow live page reuses the last one instead of falling back to static", a
   expect(again.cookie).toBeNull();
 });
 
+test("a live page whose bundle cannot start falls back to static, and a healthy one never does", async () => {
+  let bundleStatus = 200;
+  const metro = await listen((req, res) => {
+    if ((req.headers.accept ?? "").includes("text/html")) {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        '<html><body>live page<script src="/index.ts.bundle?platform=web"></script></body></html>',
+      );
+      return;
+    }
+    res.writeHead(bundleStatus, { "content-type": "application/javascript" });
+    res.end("bundle");
+  });
+  const owner = await app(metro, true);
+  // Healthy: the page is live however often it is asked for.
+  await get(owner, "/index.ts.bundle?platform=web");
+  expect((await get(owner, "/", page)).body).toContain("live page");
+  // A failed lazy chunk raises the question, but the entry bundle still builds: stay live.
+  bundleStatus = 500;
+  await get(owner, "/lazy.bundle?platform=web");
+  bundleStatus = 200;
+  expect((await get(owner, "/", page)).body).toContain("live page");
+  // The entry bundle fails: the owner gets the static interface, which can reach Settings.
+  bundleStatus = 500;
+  await get(owner, "/index.ts.bundle?platform=web");
+  const broken = await get(owner, "/", page);
+  expect(broken.body).toContain("static interface");
+  expect(broken.cookie).toContain("vorteo-interface=fallback");
+  // It builds again: the next page is live without anyone restarting anything.
+  bundleStatus = 200;
+  expect((await get(owner, "/", page)).body).toContain("live page");
+});
+
 test("the safe interface choice serves static until the owner picks live again", async () => {
   const owner = await app(await fakeMetro([]), true);
   const choose = await get(owner, "/?interface=safe");

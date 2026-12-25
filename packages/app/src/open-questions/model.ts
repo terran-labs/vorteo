@@ -7,6 +7,7 @@ import {
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { Agent } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
+import { onOneLine } from "@/utils/one-line";
 import { formatTimeAgo } from "@/utils/time";
 
 export interface QuestionGroups {
@@ -130,7 +131,7 @@ export function questionReviewTrail(
   const segments: Array<{ action: "escalated" | "stall_escalated"; names: string[] }> = [];
   for (const hop of hops) {
     const action = hop.action === "stall_escalated" ? "stall_escalated" : "escalated";
-    const name = hop.agentTitle?.trim() || "Supervisor";
+    const name = onOneLine(hop.agentTitle ?? "") || "Supervisor";
     const last = segments.at(-1);
     if (last && last.action === action) {
       last.names.push(name);
@@ -163,7 +164,7 @@ export function questionReviewNotes(
     seen.add(key);
     notes.push({
       key,
-      reviewer: hop.agentTitle?.trim() || "Supervisor",
+      reviewer: onOneLine(hop.agentTitle ?? "") || "Supervisor",
       note,
       autoPromoted: hop.action === "stall_escalated",
     });
@@ -173,8 +174,8 @@ export function questionReviewNotes(
 
 /** Calm pill text for an in-chat question currently under quiet supervisor review. */
 export function triageReviewerLabel(reviewerTitle: string | null | undefined): string {
-  const trimmed = reviewerTitle?.trim();
-  return trimmed ? `Under review by ${trimmed}` : "Under review";
+  const reviewer = onOneLine(reviewerTitle ?? "");
+  return reviewer ? `Under review by ${reviewer}` : "Under review";
 }
 
 /** Display name of the supervisor who resolved a question, or null when the owner answered. */
@@ -182,7 +183,7 @@ export function supervisorAnswerLabel(
   question: Pick<AgentQuestion, "answeredByRole" | "answeredByTitle">,
 ): string | null {
   if (question.answeredByRole !== "supervisor") return null;
-  return question.answeredByTitle?.trim() || "Supervisor";
+  return onOneLine(question.answeredByTitle ?? "") || "Supervisor";
 }
 
 /** Footer metadata for an answered question, distinguishing supervisor answers from owner answers. */

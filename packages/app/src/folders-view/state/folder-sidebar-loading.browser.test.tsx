@@ -195,15 +195,17 @@ test("hides unhydrated orphaned subagents and shows no loading bars beside the r
 
   const renderList = () => (
     <QueryClientProvider client={new QueryClient()}>
-      <ToastProvider>
-        <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
-          <FolderSidebarList
-            workspaceEntries={workspaceEntries}
-            projects={[]}
-            projectNames={new Map()}
-          />
-        </FolderSidebarProvider>
-      </ToastProvider>
+      <PortalProvider>
+        <ToastProvider>
+          <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+            <FolderSidebarList
+              workspaceEntries={workspaceEntries}
+              projects={[]}
+              projectNames={new Map()}
+            />
+          </FolderSidebarProvider>
+        </ToastProvider>
+      </PortalProvider>
     </QueryClientProvider>
   );
 
@@ -272,9 +274,16 @@ test("a thread holds the threads it started, folded until opened, and can be foc
   ]);
   const lead = makeAgent(HOST_SERVER, leadSpace.id, "lead", "Plan the release");
   // A thread started from another workspace keeps a row of its own, drawn under its starter.
-  const child = makeAgent(HOST_SERVER, childSpace.id, "child", "Design the relay", "lead");
+  // Both are at work: a done one goes behind its starter's Done line.
+  const child: Agent = {
+    ...makeAgent(HOST_SERVER, childSpace.id, "child", "Design the relay", "lead"),
+    turn: { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null },
+  };
   const other = makeAgent(HOST_SERVER, leadSpace.id, "other", "Unrelated work");
-  const sameSpace = makeAgent(HOST_SERVER, leadSpace.id, "same-space", "Check the build", "lead");
+  const sameSpace: Agent = {
+    ...makeAgent(HOST_SERVER, leadSpace.id, "same-space", "Check the build", "lead"),
+    turn: { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null },
+  };
 
   const store = useSessionStore.getState();
   store.initializeSession(HOST_SERVER, null);

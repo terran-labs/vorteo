@@ -79,6 +79,7 @@ import { usageLimitStopRowText } from "./quota-error.js";
 import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
+import { applyResetMark } from "../../services/quota-fetcher/reset-mark.js";
 
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 
@@ -4436,10 +4437,84 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
 
     // A reset credit ends the wait; Don't resume and Resume now are the owner's controls.
     const creditAt = new Date().toISOString();
-    await manager.recoverQuotaAfterReset("claude", creditAt);
+    expect(await manager.recoverQuotaAfterReset("claude", creditAt)).toEqual({
+      waiting: 1,
+      continuing: 1,
+    });
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(creditAt);
+
+    // So does a later usage reading that shows the owner reset the account with the provider.
+    const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const announced = inMinutes(240);
+    await manager.updateUsageLimitHold(
+      agent.id,
+      (hold) => hold && { ...hold, resetsAt: announced },
+    );
+    const readingAt = (fetchedAt: string, usedPct: number) => ({
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available" as const,
+      fetchedAt,
+      windows: [{ id: "five_hour", label: "Session", usedPct, resetsAt: announced }],
+    });
+    await manager.recoverFromEarlyResets([readingAt(inMinutes(30), 99)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
+    const seenAt = inMinutes(31);
+    await manager.recoverFromEarlyResets([readingAt(seenAt, 0)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(seenAt);
+
+    // A credit that names its limits ends only the stops on those. Another limit still shows its
+    // value from before the reset, so its stop waits for a check even when that value has room.
+    await manager.updateUsageLimitHold(
+      agent.id,
+      (hold) => hold && { ...hold, resetsAt: announced },
+    );
+    const partialAt = inMinutes(32);
+    const shown = applyResetMark(readingAt(partialAt, 60), {
+      appliedAtMs: Date.parse(partialAt),
+      clears: { scope: "windows", windowIds: ["weekly"] },
+    });
+    const sessionCleared = applyResetMark(readingAt(partialAt, 60), {
+      appliedAtMs: Date.parse(partialAt),
+      clears: { scope: "windows", windowIds: ["five_hour"] },
+    });
+    let current = shown;
+    let knownResetAt: number | null = null;
+    manager.setAccountQuotaGate(
+      new AccountQuotaGate({
+        readCachedUsage: async () => ({ fetchedAt: partialAt, providers: [current] }),
+        knownResetAt: () => knownResetAt,
+        readHeldThreads: async () => [],
+        resolveProviderType: () => "claude",
+      }),
+      () => true,
+    );
+    const recoverPartly = (windowIds: string[]) =>
+      manager.recoverQuotaAfterReset("claude", partialAt, { scope: "windows", windowIds });
+    expect(await recoverPartly(["weekly"])).toEqual({ waiting: 1, continuing: 0 });
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
+    current = sessionCleared;
+    expect(await recoverPartly(["five_hour"])).toEqual({ waiting: 1, continuing: 1 });
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(partialAt);
+
+    // A hold whose early try failed waits for its announced reset, unless a reset is known since.
+    await manager.updateUsageLimitHold(
+      agent.id,
+      (hold) => hold && { ...hold, resetsAt: announced, attempts: 1 },
+    );
+    const laterAt = inMinutes(33);
+    await manager.recoverFromEarlyResets([readingAt(laterAt, 0)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
+    knownResetAt = Date.parse(partialAt);
+    await manager.recoverFromEarlyResets([readingAt(laterAt, 0)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(laterAt);
+    await manager.updateUsageLimitHold(agent.id, (hold) => hold && { ...hold, attempts: 0 });
     await manager.setUsageLimitResume(agent.id, "dont_resume");
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.optOut).toBe(true);
+    expect(await manager.recoverQuotaAfterReset("claude", creditAt)).toEqual({
+      waiting: 1,
+      continuing: 0,
+    });
     const released = await manager.setUsageLimitResume(agent.id, "resume_now");
     expect(released).toMatchObject({ attempts: 0, releasedAt: expect.any(String) });
     expect(queued).toEqual([
@@ -11609,6 +11684,18 @@ test("detachAgent removes relationship lifecycle labels from a stored-only agent
   expect(result.live).toBe(false);
   expect(result.record.labels).toEqual({ role: "reviewer" });
   expect((await storage.get(child.id))?.labels).toEqual({ role: "reviewer" });
+
+  // Put back, the stored record names exactly that parent, and no other can take it after.
+  const attached = await manager.attachAgent(child.id, { agentId: parent.id });
+  expect(attached.attached).toBe(true);
+  expect((await storage.get(child.id))?.labels).toEqual({
+    role: "reviewer",
+    [PARENT_AGENT_ID_LABEL]: parent.id,
+  });
+  await expect(manager.attachAgent(child.id, { agentId: "another-thread" })).rejects.toMatchObject({
+    code: "changed",
+  });
+  expect((await storage.get(child.id))?.labels?.[PARENT_AGENT_ID_LABEL]).toBe(parent.id);
 });
 
 test("archiveAgent does not cascade to a detached former child", async () => {
@@ -19562,9 +19649,14 @@ test("confirmed reset unlocks the same provider durably without restarting work"
     );
     const stale = await storage.get(agent.id);
     if (!stale) throw new Error("Missing task");
-    await manager.recoverQuotaAfterReset("other-account", resetAt);
+    expect(await manager.recoverQuotaAfterReset("other-account", resetAt)).toMatchObject({
+      waiting: 0,
+    });
     expect(() => manager.assertQuotaNotPaused(agent.id)).toThrow("paused");
-    await manager.recoverQuotaAfterReset("codex", resetAt);
+    expect(await manager.recoverQuotaAfterReset("codex", resetAt)).toEqual({
+      waiting: 1,
+      continuing: 0,
+    });
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(() => manager.assertQuotaNotPaused(newer.id)).toThrow("paused");
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
@@ -23120,6 +23212,60 @@ test("clears a failed capture barrier and retries it without replaying interrupt
   }
 });
 
+test("cancelling an unfinished capture frees messages without waiting for it", async () => {
+  const path = mkdtempSync(join(tmpdir(), "restart-abandoned-capture-"));
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-abandoned-capture",
+    agentId: randomUUID(),
+    turnId: "working",
+    interrupt: async () => {},
+  });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(path),
+    new QueueAttachmentStore(path),
+  );
+  fixture.manager.setMessageQueueControl(queue);
+  const saving = deferred<void>();
+  const saved = deferred<void>();
+  const hold = queue.captureRestartContinuation.bind(queue);
+  vi.spyOn(queue, "captureRestartContinuation").mockImplementationOnce(async (...args) => {
+    await hold(...args);
+    saving.resolve();
+    await saved.promise;
+  });
+  try {
+    await fixture.startForegroundRun();
+    const request = randomUUID();
+    const capture = fixture.manager.captureRestartContinuation(request);
+    const refused = expect(capture).rejects.toThrow("cancelled");
+    await saving.promise;
+    const release = fixture.manager.releaseRestartContinuation(request, "cancelled");
+    // A coordinator retry may not start the capture again behind its cancellation.
+    saved.resolve();
+    await refused;
+    await expect(fixture.manager.captureRestartContinuation(request)).rejects.toThrow("cancelled");
+    expect(await release).toBe(true);
+    expect(fixture.manager.isRestartDraining()).toBe(false);
+    // The thread that was already saved is free again, and was told nothing.
+    expect(await queue.restartContinuationHeld(fixture.agentId)).toBe(false);
+    expect((await queue.read(fixture.agentId)).items).toEqual([]);
+
+    // A capture still waiting to look anything up ends at once.
+    vi.spyOn(queue, "restartContinuationReleased").mockReturnValueOnce(new Promise(() => {}));
+    const next = randomUUID();
+    const stuck = expect(fixture.manager.captureRestartContinuation(next)).rejects.toThrow(
+      "cancelled",
+    );
+    expect(await fixture.manager.releaseRestartContinuation(next, "cancelled")).toBe(true);
+    await stuck;
+    expect(fixture.manager.isRestartDraining()).toBe(false);
+  } finally {
+    queue.close();
+    await fixture.cleanup();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
 test("lets a replacement cancel an unknown cause without claiming its intent", async () => {
   const path = mkdtempSync(join(tmpdir(), "restart-unknown-cause-"));
   const manager = new AgentManager({ clients: {}, logger });
@@ -23297,6 +23443,8 @@ test("an answer saved before a failed delivery is delivered once when its thread
     clients: { codex: client },
     registry: new AgentStorage(storagePath, logger),
     logger,
+    // One retry, so the test sees both a retry that fails and the retries ending.
+    answerDeliveryRetryDelaysMs: [20],
   });
   const queue = new MessageQueueService(
     new MessageQueueStore(queuePath),
@@ -23319,21 +23467,30 @@ test("an answer saved before a failed delivery is delivered once when its thread
       why: "Release notes wait for this decision.",
       recommendedDefault: "Ship tomorrow",
     });
+    let queueAttempts = 0;
     queue.queueQuestionAnswer = async () => {
+      queueAttempts += 1;
       throw new Error("daemon stopped before enqueue");
     };
+    // The thread is not loaded: the answer is saved and acknowledged without loading it.
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    const acknowledged: unknown[] = [];
     await expect(
-      manager.answerQuestion(agent.id, {
-        questionId,
-        answer: "Ship tomorrow",
-        answeredBy: "mobile:owner-app",
-      }),
+      manager.answerQuestion(
+        agent.id,
+        { questionId, answer: "Ship tomorrow", answeredBy: "mobile:owner-app" },
+        { onSaved: (questions) => acknowledged.push(questions[0]) },
+      ),
     ).rejects.toThrow("daemon stopped before enqueue");
+    expect(acknowledged).toMatchObject([{ id: questionId, status: "answered" }]);
+    expect(manager.getAgent(agent.id)).toBeNull();
     const saved = (await manager.readQuestions(agent.id))[0];
     expect(saved).toMatchObject({ status: "answered", answeredBy: "mobile:owner-app" });
     expect(saved?.answerDeliveredAt).toBeUndefined();
     expect((await queue.read(agent.id)).items).toEqual([]);
-    await manager.closeAgent(agent.id);
+    // Queueing is tried again while the daemon stays up, a bounded number of times.
+    await expect.poll(() => queueAttempts).toBe(2);
     await manager.flush();
     queue.close();
 
@@ -23342,6 +23499,12 @@ test("an answer saved before a failed delivery is delivered once when its thread
     const attachments = new QueueAttachmentStore(queuePath);
     nextQueue = new MessageQueueService(new MessageQueueStore(queuePath), attachments);
     reopened.setMessageQueueControl(nextQueue);
+    // A daemon start queues the saved answer while its thread is still not loaded.
+    await reopened.deliverSavedAnswers();
+    expect((await nextQueue.read(agent.id)).items.map((item) => item.id)).toEqual([
+      `question-answer-${questionId}`,
+    ]);
+    // Loading the thread repeats the recovery; the stable ID keeps one queued message.
     await reopened.resumeAgentFromPersistence(
       { provider: "codex", sessionId: "question-delivery" },
       { cwd: workdir },
@@ -23386,6 +23549,49 @@ test("an answer saved before a failed delivery is delivered once when its thread
     if (agentId) await reopened?.closeAgent(agentId);
     await manager.flush();
     await reopened?.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a daemon start does not wake a thread for a lead launch request that expired", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-expiry-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const queuePath = join(workdir, "queue");
+  const queue = new MessageQueueService(
+    new MessageQueueStore(queuePath),
+    new QueueAttachmentStore(queuePath),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Start the lead on the stronger model?",
+      why: "The launch waits for this choice.",
+      recommendedDefault: "Start it",
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    // The daemon closed the request itself; its notice waits for the thread's next load.
+    await storage.answerQuestion(agent.id, {
+      questionId,
+      answer: "Expired",
+      answeredBy: "daemon:lead-launch-expiry",
+    });
+    await manager.deliverSavedAnswers();
+    expect((await queue.read(agent.id)).items).toEqual([]);
+  } finally {
+    queue.close();
+    await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

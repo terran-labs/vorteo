@@ -7,7 +7,7 @@ const CSS = `
 }
 /* Standalone Android windows change size when folding and when the gesture bar moves.
    Anchor to the window edges, including at non-default interface zoom. */
-@media (display-mode: standalone) {
+@media (display-mode: standalone), (display-mode: fullscreen) {
   html[data-vorton-android="true"]:not([data-vorton-keyboard="true"]) #root {
     position: fixed;
     inset: 0;

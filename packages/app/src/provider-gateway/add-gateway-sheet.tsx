@@ -146,6 +146,7 @@ function OpenGatewaySheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={HEADERS[snapshot.mode]}
       onClose={close}

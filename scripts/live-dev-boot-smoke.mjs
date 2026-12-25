@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // A cold, anonymous page, independent of the owner's tabs and Metro's console log.
+import { utimesSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
@@ -41,9 +42,50 @@ function consoleFailure(message) {
   return "browser console error";
 }
 
+// A busy Mac has taken ten seconds to deliver the events; each touch costs a rebuild.
+const NUDGE_MS = 5000;
+
+// Metro learns of the merge from file events that arrive seconds after the
+// command wrote the files, and sometimes not at all. Until then it answers at
+// once with the bundle from before the merge. A page that loads that one can
+// never show the marker, because this check closes its Fast Refresh socket. So
+// wait until the bundle itself carries the marker, announcing the marker file
+// again. Between the first event and the last, a module can import a new file
+// Metro has not heard of; an error that outlasts that is the merge's own.
+async function awaitCurrentBundle(load, { nonce, marker, noticeTimeoutMs, errorGraceMs, signal }) {
+  let firstOld;
+  let firstError;
+  let nudged = Date.now();
+  for (;;) {
+    let failure;
+    try {
+      if ((await (await load()).text()).includes(nonce)) return;
+    } catch (error) {
+      if (!error.metroStatus) throw error;
+      failure = error;
+    }
+    const now = Date.now();
+    if (failure) {
+      firstError ??= now;
+      if (now - firstError >= errorGraceMs) throw failure;
+    } else {
+      firstError = undefined;
+      firstOld ??= now;
+      if (now - firstOld >= noticeTimeoutMs)
+        throw new Error(`Metro still serves the previous code after ${noticeTimeoutMs} ms.`);
+    }
+    if (marker && now - nudged >= NUDGE_MS) {
+      const time = new Date(now);
+      utimesSync(marker, time, time);
+      nudged = now;
+    }
+    await delay(250, undefined, { signal });
+  }
+}
+
 // Expo serves the HTML before it transforms the first web bundle. Warm that
 // graph separately so a cold compile never consumes the browser mount budget.
-async function prepareBundle(origin, timeoutMs) {
+async function prepareBundle(origin, timeoutMs, { nonce, ...settling }) {
   const signal = AbortSignal.timeout(timeoutMs);
   const get = async (url) => {
     for (;;) {
@@ -51,7 +93,9 @@ async function prepareBundle(origin, timeoutMs) {
       if (response.ok) return response;
       await response.body?.cancel();
       if (response.status !== 503)
-        throw new Error(`Metro ${url.pathname} returned HTTP ${response.status}`);
+        throw Object.assign(new Error(`Metro ${url.pathname} returned HTTP ${response.status}`), {
+          metroStatus: response.status,
+        });
       await delay(250, undefined, { signal });
     }
   };
@@ -66,6 +110,10 @@ async function prepareBundle(origin, timeoutMs) {
         !url.pathname.endsWith(".bundle")
       )
         continue;
+      if (nonce) {
+        await awaitCurrentBundle(() => get(url), { nonce, ...settling, signal });
+        continue;
+      }
       const response = await get(url);
       // Metro has completed the transform when it sends the response headers.
       await response.body?.cancel();
@@ -138,11 +186,25 @@ async function visit(page, origin, nonce) {
     throw new Error("Lost the mounted app during startup");
 }
 
-export async function checkWebBoot({ port, nonce, timeoutMs = 12000, bundleTimeoutMs = 180000 }) {
+/** `marker` is the file that carries `nonce` into the bundle; it is touched if Metro missed it. */
+export async function checkWebBoot({
+  port,
+  nonce,
+  marker,
+  timeoutMs = 12000,
+  bundleTimeoutMs = 180000,
+  noticeTimeoutMs = 60000,
+  errorGraceMs = 15000,
+}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Metro port");
   const origin = `http://127.0.0.1:${port}`;
   const bundleDeadline = Date.now() + bundleTimeoutMs;
-  await prepareBundle(origin, bundleTimeoutMs);
+  await prepareBundle(origin, bundleTimeoutMs, {
+    nonce,
+    marker,
+    noticeTimeoutMs,
+    errorGraceMs,
+  });
   const browser = await chromium.launch({
     headless: true,
     timeout: 5000,
@@ -214,6 +276,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       nonce: process.argv[3],
       bundleTimeoutMs: process.argv[4] === undefined ? undefined : Number(process.argv[4]),
       timeoutMs: process.argv[5] === undefined ? undefined : Number(process.argv[5]),
+      marker: process.argv[6],
     });
     console.log(process.argv[3] ?? "Chromium verified web startup.");
   } catch (error) {

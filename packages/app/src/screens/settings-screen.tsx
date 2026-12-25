@@ -1,5 +1,5 @@
 import { useWindowDimensions } from "@/appearance/interface-geometry";
-import { OwnerLockBadge, OwnerLockNotice } from "@/components/settings/owner-lock";
+import { OwnerLockBadge, OwnerLockButton, OwnerLockNotice } from "@/components/settings/owner-lock";
 import { PrimaryConnectionSection } from "@/screens/settings/automatic-primary";
 import { SettingsCloseGesture } from "./settings/close-gesture";
 import {
@@ -54,6 +54,7 @@ import { Gesture } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -614,7 +615,7 @@ function ConnectedHostsSection({ context }: { context: PaneContext }) {
   );
 }
 
-/** This device's diagnostics, on About & Help beside the Help row that opens them. */
+/** This device's diagnostics, on Help & About beside the Help row that opens them. */
 function DiagnosticsSection({
   context,
   scriptAccess,
@@ -959,6 +960,8 @@ function SettingsSidebarHeader({
         <View {...searchLandmarkProps} style={sidebarStyles.search}>
           <SettingsSearchBox search={search} compact />
         </View>
+        {/* The owner lock: one small button, so the list below starts with its first group. */}
+        <OwnerLockButton />
       </View>
     </View>
   );
@@ -1090,10 +1093,12 @@ function SettingsSidebar({
 
   const sidebarBody = (
     <View style={sidebarStyles.list}>
-      {/* The owner lock sits first, above the groups, centered across the sidebar. */}
-      <View style={sidebarStyles.ownerSlot} testID="settings-owner-slot">
-        <OwnerLockBadge reserveErrorSpace={false} />
-      </View>
+      {/* A computer's sidebar has the lock as a button beside search; a phone's list keeps it here. */}
+      {isDesktop ? null : (
+        <View style={sidebarStyles.ownerSlot} testID="settings-owner-slot">
+          <OwnerLockBadge reserveErrorSpace={false} />
+        </View>
+      )}
       <View {...navigationProps(t("settings.title"))}>
         {SETTINGS_GROUPS.map((group, groupIndex) => {
           const groupSections = sections.filter(
@@ -1499,6 +1504,7 @@ function SettingsDetailOverlay({
   if (!shortcutsOpen && view.kind !== "plugin") return null;
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       desktopMaxWidth={720}
@@ -1947,7 +1953,14 @@ export default function SettingsScreen({
   if (settingsLoading) {
     return (
       <View style={styles.loadingContainer}>
-        <Text style={styles.loadingText}>{t("settings.loading")}</Text>
+        <SkeletonRows
+          label={t("settings.loading")}
+          count={8}
+          style={styles.loadingRows}
+          lineHeights={SETTINGS_SKELETON_LINES}
+          trailingWidth={48}
+          testID="settings-loading-skeleton"
+        />
       </View>
     );
   }
@@ -2082,16 +2095,20 @@ export default function SettingsScreen({
 // Styles
 // ---------------------------------------------------------------------------
 
+// A settings row: a label line over a description line.
+const SETTINGS_SKELETON_LINES: readonly number[] = [20, 16];
+
 const styles = StyleSheet.create((theme) => ({
   loadingContainer: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
     alignItems: "center",
-    justifyContent: "center",
   },
-  loadingText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+  loadingRows: {
+    width: "100%",
+    maxWidth: 720,
+    padding: theme.spacing[6],
+    gap: theme.spacing[4],
   },
   container: {
     flex: 1,

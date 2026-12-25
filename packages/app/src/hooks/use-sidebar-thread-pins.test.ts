@@ -3,6 +3,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import {
   THREAD_PINNED_AT_LABEL,
   collectPinnedSidebarThreads,
+  keepUnchangedThreads,
   readThreadPinnedAtLabel,
   toThreadPinKey,
   toggleSidebarThreadPin,
@@ -160,6 +161,25 @@ describe("use-sidebar-thread-pins helpers", () => {
       pendingArchiveState: { "srv-1:root-newer": true },
     });
     expect(hiddenDuringUndo.map((t) => t.agentId)).toEqual(["root-older", "root-corrupt"]);
+  });
+
+  it("keeps the list while another thread of the workspace runs, and follows a renamed workspace", () => {
+    const pinnedRoot = makeAgent({
+      id: "root-pinned",
+      labels: { [THREAD_PINNED_AT_LABEL]: "2026-12-15T17:00:00.000Z" },
+    });
+    const collect = (entry: SidebarWorkspaceEntry) =>
+      collectPinnedSidebarThreads({
+        agentsByServerId: new Map([["srv-1", new Map([[pinnedRoot.id, pinnedRoot]])]]),
+        workspaceEntriesByKey: new Map([[entry.workspaceKey, entry]]),
+      });
+    const first = collect(makeWorkspaceEntry());
+
+    expect(
+      keepUnchangedThreads(first, collect(makeWorkspaceEntry({ statusBucket: "running" }))),
+    ).toBe(first);
+    const renamed = keepUnchangedThreads(first, collect(makeWorkspaceEntry({ title: "Kitchen" })));
+    expect(renamed[0]?.workspaceEntry.title).toBe("Kitchen");
   });
 });
 

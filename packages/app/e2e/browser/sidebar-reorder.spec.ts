@@ -15,6 +15,7 @@ import {
 import {
   closeSidebarDisplayPreferences,
   openSidebarDisplayPreferences,
+  selectSidebarProjectGrouping,
   selectSidebarStatusGrouping,
   workspaceRowInGroup,
 } from "../support/helpers/sidebar";
@@ -511,7 +512,7 @@ async function selectWorkspaceSort(page: Page, name: "Manual" | "Created" | "Las
   await page.getByRole("menuitem", { name: /^Sort/ }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
   // Manual and Created keep the main menu open since 469492c4e; Last prompt still closes it.
-  if (await page.locator('[data-testid="sidebar-display-grouping"]:visible').count()) {
+  if (await page.locator('[data-testid="sidebar-display-title-source"]:visible').count()) {
     await closeSidebarDisplayPreferences(page);
   }
 }
@@ -624,12 +625,6 @@ async function revealWorkspaces(list: Locator, action: "Show more" | "Show less"
   await list.getByLabel(action, { exact: true }).click();
 }
 
-async function selectProjectGrouping(page: Page) {
-  await openSidebarDisplayPreferences(page);
-  await page.getByRole("menuitem", { name: /^Group/ }).click();
-  await page.getByTestId("sidebar-grouping-project").click();
-}
-
 type CompactProject = Awaited<ReturnType<typeof seedCompactProject>>;
 
 function compactProjectRows(page: Page, seed: CompactProject["seed"]) {
@@ -731,7 +726,7 @@ async function expectStatusBucketsRetainActiveOverflow(
   await expect(attention.getByLabel("Show more", { exact: true })).toHaveCount(0);
   for (const workspaceId of ids.slice(0, 8)) await seed.client.clearWorkspaceAttention(workspaceId);
   await expect(doneRows).toHaveCount(7);
-  await selectProjectGrouping(page);
+  await selectSidebarProjectGrouping(page);
   await expectWorkspaceOrder(rows, ids.slice(0, 7));
 }
 

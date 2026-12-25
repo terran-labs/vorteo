@@ -52,8 +52,17 @@ export function managedWorkerHold(worker: ManagedWorkerFacts): WorkerHold | null
   });
 }
 
+/**
+ * One of its tasks waits, on an open question or a review, and no permission is pending. Every list
+ * shows that as Waiting, so its questions do not make it Needs input.
+ */
+function waitsForTaskAnswer(worker: ManagedWorkerFacts): boolean {
+  return worker.taskState === "waiting" && (worker.pendingPermissionCount ?? 0) === 0;
+}
+
 export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStatusKeyState {
-  const hold = managedWorkerHold(worker);
+  const answersTask = waitsForTaskAnswer(worker);
+  const hold = managedWorkerHold(answersTask ? { ...worker, openQuestionCount: 0 } : worker);
   if (hold === "needs_you") return "needs_input";
   // A worker keeps the error of a failed turn after its idle session is released (`closed`).
   if (hold === "failed") return "failed";
@@ -68,7 +77,11 @@ export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStatusKe
   ) {
     return "unfinished";
   }
-  if (hold === "waiting" || (hold === null && worker.unfinishedBelow)) return "waiting";
+  if (hold === "waiting" || (hold === null && (worker.unfinishedBelow || answersTask))) {
+    return "waiting";
+  }
+  // Nothing holds it and nothing will wake it, but its checklist still has open tasks.
+  if (hold === null && worker.taskState === "unfinished") return "unfinished";
   return deriveSidebarStateBucket({
     status: worker.status === "running" ? "idle" : worker.status,
     requiresAttention: false,
@@ -135,8 +148,12 @@ export function subagentRowBucket(row: SubagentRow): SidebarStatusKeyState {
 }
 
 export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
-  if (row.kind === "paseo") return managedWorkerGroupOnHost(row);
   const bucket = subagentRowBucket(row);
+  if (row.kind === "paseo") {
+    const group = managedWorkerGroupOnHost(row);
+    // A row that reads Unfinished is not counted, folded or cleared as finished.
+    return group === "finished" && bucket === "unfinished" ? "working" : group;
+  }
   // Main counts a failed provider row as finished too, but its bucket puts it under needs you.
   const finished = row.mainFinishRule
     ? row.status === "completed" || row.status === "failed" || row.status === "canceled"

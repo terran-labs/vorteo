@@ -539,16 +539,17 @@ Every exec submission/completion/cancel, filesystem op, transfer init/commit, pe
 
 Gated by `features.executionNodes` capability advertisement and `operation-permissions.ts`:
 
-| Request Type                | Response Type                | Purpose                                                                                                          |
-| --------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `nodes.list.request`        | `nodes.list.response`        | List all registered Nodes (`nodes: NodeSummary[]`)                                                               |
-| `nodes.pair.create.request` | `nodes.pair.create.response` | Mint a single-use `vnode1.` pairing offer (`ttlMinutes`: 1-120)                                                  |
-| `nodes.register.request`    | `nodes.register.response`    | Pin a Node's `nodeCertPem`, `endpoint`, `profile`, and `label`                                                   |
-| `nodes.remove.request`      | `nodes.remove.response`      | Remove a linked Node from the Host registry                                                                      |
-| `nodes.refresh.request`     | `nodes.refresh.response`     | Poll live `GET /v1/status` telemetry from one or all Nodes                                                       |
-| `nodes.audit.list.request`  | `nodes.audit.list.response`  | Sync, cryptographically verify, and return witnessed audit entries (`limit <= 500`)                              |
-| `nodes.drain.request`       | `nodes.drain.response`       | Toggle remote Node `draining` state (`POST /v1/drain`)                                                           |
-| `nodes.update.request`      | `nodes.update.response`      | Trigger Ed25519-signed self-update on a linked Node (`POST /v1/update`, gated on `features.executionNodeUpdate`) |
+| Request Type                | Response Type                | Purpose                                                                                                                                                |
+| --------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nodes.list.request`        | `nodes.list.response`        | List all registered Nodes (`nodes: NodeSummary[]`)                                                                                                     |
+| `nodes.pair.create.request` | `nodes.pair.create.response` | Mint a single-use `vnode1.` pairing offer (`ttlMinutes`: 1-120)                                                                                        |
+| `nodes.register.request`    | `nodes.register.response`    | Pin a Node's `nodeCertPem`, `endpoint`, `profile`, and `label`                                                                                         |
+| `nodes.remove.request`      | `nodes.remove.response`      | Remove a linked Node from the Host registry                                                                                                            |
+| `nodes.refresh.request`     | `nodes.refresh.response`     | Poll live `GET /v1/status` telemetry from one or all Nodes                                                                                             |
+| `nodes.audit.list.request`  | `nodes.audit.list.response`  | Sync, cryptographically verify, and return witnessed audit entries (`limit <= 500`)                                                                    |
+| `nodes.drain.request`       | `nodes.drain.response`       | Toggle remote Node `draining` state (`POST /v1/drain`)                                                                                                 |
+| `nodes.update.request`      | `nodes.update.response`      | Trigger Ed25519-signed self-update on a linked Node (`POST /v1/update`, gated on `features.executionNodeUpdate`)                                       |
+| `nodes.rename.request`      | `nodes.rename.response`      | Change the Host's display `label` for a Node; id and fingerprint are unchanged and the Node is not contacted (gated on `features.executionNodeRename`) |
 
 Optional session config fields (`packages/protocol/src/messages.ts`): `attachedNodeIds?: string[]` and `primaryNodeId?: string`.
 
@@ -576,6 +577,7 @@ vorteo node audit <nodeId> [--limit 50] [--json]
 vorteo node drain <nodeId>
 vorteo node resume <nodeId>
 vorteo node update <nodeId> [--tag <tag>] [--channel beta|stable] [--dry-run]
+vorteo node rename <nodeId> <name>
 vorteo node rm <nodeId>
 ```
 

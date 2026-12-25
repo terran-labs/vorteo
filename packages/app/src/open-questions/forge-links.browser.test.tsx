@@ -16,8 +16,12 @@ vi.mock("expo-router", () => ({
   router: { push: vi.fn(), replace: vi.fn(), navigate: vi.fn() },
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), navigate: vi.fn() }),
 }));
+// The card reaches the other hooks through ArtifactLinkProvider, for sub-thread questions.
 vi.mock("@/previews/use-previews", () => ({
+  usePreviewsActions: () => ({}),
+  usePreviewsGallery: () => ({ data: undefined, refetch: vi.fn() }),
   usePreviewsHttpBase: () => null,
+  usePreviewsSupported: () => false,
 }));
 vi.mock("@/hooks/use-action-error", () => ({
   useReportActionError: () => vi.fn(),
@@ -103,7 +107,6 @@ describe("OpenQuestion GitHub PR links and formatted description", () => {
           tasks={EMPTY_TASKS}
           first
           canAnswer
-          pending={false}
           onAnswer={NOOP_ANSWER}
           forgeContext={TEST_FORGE_CONTEXT}
         />,

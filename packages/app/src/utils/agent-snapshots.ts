@@ -6,6 +6,7 @@ import {
   type ActiveTurnIdentity,
   type TurnLiveness,
 } from "@/timeline/turn-liveness";
+import { hostQuestionLists } from "@/open-questions/held-answers";
 import type { Agent } from "@/stores/session-store";
 
 function normalizeActiveTurn(
@@ -134,11 +135,12 @@ function projectBadgeCountFields(
 }
 
 function projectAgentQuestionFields(
-  agent: Pick<Agent, "questions" | "triageQuestions">,
+  agent: Pick<Agent, "serverId" | "id" | "questions" | "triageQuestions">,
 ): Pick<AgentSnapshotPayload, "questions" | "triageQuestions"> {
+  const { questions, triageQuestions } = hostQuestionLists(agent.serverId, agent.id, agent);
   return {
-    questions: agent.questions,
-    ...(agent.triageQuestions?.length ? { triageQuestions: agent.triageQuestions } : {}),
+    questions,
+    ...(triageQuestions?.length ? { triageQuestions } : {}),
   };
 }
 

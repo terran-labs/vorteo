@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { PaseoToolInputError } from "../tools/types.js";
 
 /**
  * Where a launch stopped. `request` is everything before the create command (tool arguments,
@@ -68,9 +69,31 @@ export function launchRefusalCode(error: unknown): string | null {
   return bounded((error as { code?: unknown }).code);
 }
 
+/** A field name as the schema knows it; an unknown key is the caller's own text, so it must look like one. */
+function fieldName(key: PropertyKey): string {
+  const name = String(key);
+  return /^[\w.-]{1,64}$/.test(name) ? name : "(unnamed field)";
+}
+
+/** The top-level fields the tool's input check refused; null when the failure is anything else. */
+function refusedInputFields(error: unknown): string[] | null {
+  if (!(error instanceof PaseoToolInputError) || !error.issues?.length) return null;
+  const fields = error.issues.flatMap((issue) => {
+    if (issue.path.length > 0) return [fieldName(issue.path[0]!)];
+    return issue.code === "unrecognized_keys" ? issue.keys.map(fieldName) : ["(whole input)"];
+  });
+  return [...new Set(fields)];
+}
+
+function refusalMessage(error: unknown, inputFields: string[] | null): string | null {
+  if (inputFields) return bounded(`Input check refused: ${inputFields.join(", ")}`, MESSAGE_LIMIT);
+  return bounded(error instanceof Error ? error.message : String(error), MESSAGE_LIMIT);
+}
+
 /**
  * One line per failed launch: who asked, for what, where it stopped and the text the caller was
- * given. Never the prompt, title or environment. An error is recorded once, so an outer catch can
+ * given. Never the prompt, title or environment. Input the tool's own check refused is recorded by
+ * field name alone: nothing in it has been shown to be what its field claims. An error is recorded once, so an outer catch can
  * call this for failures that happened before the inner one was reached. Never throws.
  */
 export function logLaunchFailure(logger: Logger, attempt: LaunchAttempt, error: unknown): void {
@@ -79,22 +102,20 @@ export function logLaunchFailure(logger: Logger, attempt: LaunchAttempt, error: 
       if (logged.has(error)) return;
       logged.add(error);
     }
+    const inputFields = refusedInputFields(error);
     logger.warn(
       {
         event: "launch_refused",
         path: attempt.path,
         callerAgentId: bounded(attempt.callerAgentId),
-        requestedProfileId: bounded(attempt.profileId),
-        requestedProvider: bounded(attempt.provider),
+        requestedProfileId: inputFields ? null : bounded(attempt.profileId),
+        requestedProvider: inputFields ? null : bounded(attempt.provider),
         stage:
           (error && typeof error === "object" ? failureStages.get(error) : undefined) ??
           attempt.stage,
         refusalCode: launchRefusalCode(error),
         errorName: error instanceof Error ? bounded(error.name) : null,
-        refusalMessage: bounded(
-          error instanceof Error ? error.message : String(error),
-          MESSAGE_LIMIT,
-        ),
+        refusalMessage: refusalMessage(error, inputFields),
       },
       LAUNCH_REFUSED_LOG_MESSAGE,
     );

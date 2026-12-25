@@ -106,6 +106,7 @@ import type { MessageReceipts } from "./message-receipts/index.js";
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import { GraphRunSession, type SessionGraphRuns } from "./session/graph-runs/graph-run-session.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "path";
@@ -245,6 +246,7 @@ import {
 import {
   AgentManager,
   AgentRunCancellationError,
+  isRunQuestion,
   RewindStoppedError,
   type ProviderSubagentHistoryEvent,
 } from "./agent/agent-manager.js";
@@ -307,11 +309,13 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
+  attachAgentCommand,
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import { moveAgentCommand } from "./agent/move/command.js";
 import { AgentMoveRefusal } from "./agent/move/refusal.js";
+import { AgentAttachRefusal } from "./agent/agent-attach-refusal.js";
 import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
@@ -436,6 +440,7 @@ import {
   matchesAgentUpdatesFilter,
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
+import { NovaBridgeListing } from "./session/agent-updates/nova-bridge-listing.js";
 import { areEquivalentPaths, expandTilde } from "../utils/path.js";
 import {
   searchDirectoryEntries,
@@ -610,6 +615,14 @@ type FetchAgentHistoryRequestMessage = Extract<
   { type: "fetch_agent_history_request" }
 >;
 type AgentDirectoryRequestMessage = FetchAgentsRequestMessage | FetchAgentHistoryRequestMessage;
+
+/** A copy the caller may sort, narrowed when it wants only some of the threads. */
+function selectAgents(
+  agents: AgentSnapshotPayload[],
+  only: ((agent: AgentSnapshotPayload) => boolean) | undefined,
+): AgentSnapshotPayload[] {
+  return only ? agents.filter(only) : [...agents];
+}
 
 /**
  * Only history carries a query. The active-agents directory filters on
@@ -799,6 +812,8 @@ export interface SessionOptions {
   workspaceLabelService?: WorkspaceLabelService;
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
+  /** Runs of saved graphs. Null while the Host's configuration leaves them off. */
+  graphRuns?: SessionGraphRuns | null;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
@@ -1225,6 +1240,7 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
+  private readonly novaBridgeListing: NovaBridgeListing;
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
     WorkspaceUpdatesSubscriptionState
@@ -1261,6 +1277,7 @@ export class Session {
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
   private readonly agentConfigSession: AgentConfigSession;
+  private readonly graphRunSession: GraphRunSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
@@ -1587,6 +1604,12 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: speechModels,
     });
+    this.graphRunSession = new GraphRunSession({
+      runs: options.graphRuns,
+      reply: (message) => this.delivery.reply(message),
+      isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
+      logger: this.sessionLogger,
+    });
     this.agentConfigSession = new AgentConfigSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1688,6 +1711,7 @@ export class Session {
           new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
         ),
     });
+    this.novaBridgeListing = new NovaBridgeListing(this.clientId);
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, includeBackground) =>
         this.agentDirectory.includes(agent, includeBackground),
@@ -3608,6 +3632,7 @@ export class Session {
     return (
       this.dispatchTerminalMessage(msg, source) ??
       this.dispatchScheduleMessage(msg) ??
+      this.dispatchGraphRunMessage(msg) ??
       this.dispatchServicePrincipalMessage(msg) ??
       this.speechModelsSession.dispatch(msg)
     );
@@ -4131,6 +4156,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.attach.request":
+        return this.handleAttachAgentRequest(msg);
       case "agent.native_session.continue_in_copy.request":
         return this.handleContinueInNativeCopyRequest(msg);
       case "agent.move.request":
@@ -4996,6 +5023,17 @@ export class Session {
     }
   }
 
+  private dispatchGraphRunMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "graph.run.list.request":
+      case "graph.run.get.request":
+      case "graph.run.stop.request":
+        return this.graphRunSession.handle(msg);
+      default:
+        return undefined;
+    }
+  }
+
   private dispatchBootstrapMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "installation.claimed_recovery.list_requests.request":
@@ -5603,6 +5641,8 @@ export class Session {
           agentId,
           accepted: true,
           error: null,
+          previousParentAgentId: result.previousParentAgentId,
+          removedParentSubscription: result.removedParentSubscription,
         },
       });
     } catch (error) {
@@ -5615,6 +5655,54 @@ export class Session {
           agentId,
           accepted: false,
           error: message,
+        },
+      });
+    }
+  }
+
+  private async handleAttachAgentRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.attach.request" }>,
+  ): Promise<void> {
+    const { agentId, parentAgentId, requestId } = msg;
+    this.sessionLogger.info({ agentId, parentAgentId, requestId }, "Attaching agent to parent");
+    try {
+      const result = await attachAgentCommand(
+        { agentManager: this.agentManager, agentStorage: this.agentStorage },
+        { agentId, parentAgentId, subscribe: msg.subscribe, serverId: this.serverId },
+      );
+      if (msg.subscribe && !result.subscribed)
+        this.sessionLogger.warn(
+          { agentId, parentAgentId, requestId },
+          "Thread attached but its parent's finish watch was not restored",
+        );
+      // The same views a detach refreshes: the thread's workspace and its parent's root.
+      const affectedWorkspaceIds = new Set<string>();
+      if (!result.live) {
+        const payload = await this.agentUpdates.emitStoredRecord(result.record);
+        if (payload.workspaceId) affectedWorkspaceIds.add(payload.workspaceId);
+      } else if (result.record.workspaceId) {
+        affectedWorkspaceIds.add(result.record.workspaceId);
+      }
+      const rootWorkspaceId = await this.resolveDelegationRootWorkspaceId(parentAgentId);
+      if (rootWorkspaceId) affectedWorkspaceIds.add(rootWorkspaceId);
+      await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+
+      this.emit({
+        type: "agent.attach.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      const refused = error instanceof AgentAttachRefusal;
+      if (!refused)
+        this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to attach agent");
+      this.emit({
+        type: "agent.attach.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to put this thread back"),
+          ...(refused ? { refusal: error.code } : {}),
         },
       });
     }
@@ -9163,19 +9251,19 @@ export class Session {
         type: "agent.questions.answer.response",
         payload: { agentId: msg.agentId, requestId: msg.requestId, questions, error },
       });
+    let replied = false;
     try {
       const answer = msg.answer.trim();
       if (!answer) throw new Error("Write an answer before sending it.");
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Answer open questions from the Vorteo app.");
-      await ensureUnarchivedAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
-      reply(
-        await this.agentManager.answerQuestion(msg.agentId, {
+      await this.assertMaySettleRunQuestion(msg);
+      // The reply goes out as soon as the answer is saved. Loading the thread and queueing the
+      // answer for it follow; the owner does not wait for either.
+      const questions = await this.agentManager.answerQuestion(
+        msg.agentId,
+        {
           questionId: msg.questionId,
           answer,
           answeredBy: `${this.currentClientType()}:${this.clientId}`,
@@ -9186,12 +9274,48 @@ export class Session {
             ? { attachments: msg.attachments, uploadsHome: this.paseoHome }
             : {}),
           ...(msg.shownFingerprint ? { shownFingerprint: msg.shownFingerprint } : {}),
-        }),
-        null,
+        },
+        {
+          ensureLoaded: () =>
+            ensureUnarchivedAgentLoaded(msg.agentId, {
+              agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
+              logger: this.sessionLogger,
+            }),
+          onSaved: (saved) => {
+            replied = true;
+            reply(saved, null);
+          },
+        },
       );
+      if (!replied) reply(questions, null);
     } catch (error) {
+      if (replied) {
+        // Saved and already acknowledged. The thread's next load or a daemon start queues it.
+        this.sessionLogger.warn(
+          { err: error, agentId: msg.agentId, questionId: msg.questionId },
+          "Open question answer saved; delivery is pending",
+        );
+        return;
+      }
       reply(null, error instanceof Error ? error.message : "The answer could not be saved.");
     }
+  }
+
+  /**
+   * What is answered to a graph run's question decides what the run does next, and may stop it. The
+   * record says the owner decided, so it takes the same connection as Stop does.
+   */
+  private async assertMaySettleRunQuestion(msg: {
+    agentId: string;
+    questionId: string;
+  }): Promise<void> {
+    if (this.canUseGraphRuns(this.delivery.currentSource)) return;
+    const questions = await this.agentManager.readQuestions(msg.agentId);
+    if (!isRunQuestion(questions.find(({ id }) => id === msg.questionId))) return;
+    throw new Error(
+      "Only your own app, signed in with this Host's password, can answer a run's question.",
+    );
   }
 
   private async handleQuestionWithdrawRequest(
@@ -9206,6 +9330,7 @@ export class Session {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Delete open questions from the Vorteo app.");
+      await this.assertMaySettleRunQuestion(msg);
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
@@ -9852,6 +9977,16 @@ export class Session {
   }
 
   /**
+   * Who may see runs of graphs, stop one and settle its questions: the owner's own app, signed in
+   * with the daemon password, on any network and through the relay. A command-line tool, a local
+   * credential, a service, a plugin, a connection passed on by another daemon, and any connection
+   * to a daemon without a password may not.
+   */
+  canUseGraphRuns(source: object | undefined): boolean {
+    return this.isOwnerApp(source);
+  }
+
+  /**
    * The owner lifts the trust hold on a thread brought in from a folder. Only his own app may: the
    * check runs before anything else, and the reply goes only to the connection that asked.
    */
@@ -10336,7 +10471,10 @@ export class Session {
     return { query: search, index: this.transcriptTextIndex };
   }
 
-  private async listFetchAgentsEntries(request: AgentDirectoryRequestMessage): Promise<{
+  private async listFetchAgentsEntries(
+    request: AgentDirectoryRequestMessage,
+    only?: (agent: AgentSnapshotPayload) => boolean,
+  ): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
@@ -10390,7 +10528,7 @@ export class Session {
 
     const search = agentDirectorySearchQuery(request);
     const messageSearch = this.resolveMessageSearch(request, search);
-    let candidates = [...agents];
+    let candidates = selectAgents(agents, only);
     candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
     const cursorToken = request.page?.cursor;
     if (cursorToken) {
@@ -11141,7 +11279,16 @@ export class Session {
       const rawPayload =
         request.sync || isDirectorySyncPageCursor(request.page?.cursor)
           ? await this.readAgentDirectorySync(request)
-          : await this.listFetchAgentsEntries(request);
+          : // COMPAT(novaBridgeListing): added 2026-12-24, remove after 2027-06-24 once supported
+            // Nova bridges ask for changes themselves, in a request field or by capability.
+            // Installed bridges advertise nothing and send the same request as other callers, so
+            // their client name is the only signal. Every other caller gets the full list.
+            await this.novaBridgeListing.answer({
+              request,
+              clientType: this.currentClientType(),
+              source: this.delivery.currentSource,
+              list: (only) => this.listFetchAgentsEntries(request, only),
+            });
       const payload =
         request.projection === "summary"
           ? {
@@ -13232,6 +13379,7 @@ export class Session {
     agentId: string,
     saved: StoredAgentRecord,
     retryHistory: boolean,
+    polling = false,
   ): {
     loadLegacyRows: () => Promise<
       import("./agent/agent-timeline-store-types.js").AgentTimelineRow[]
@@ -13262,6 +13410,7 @@ export class Session {
             return rows;
           },
           retryHistory,
+          { polling, version: saved.updatedAt },
         ),
       // A thread closed in this process (idle release, upgrade drain) still holds its complete
       // timeline. Serving it keeps the epoch clients follow and the one the thread resumes
@@ -13278,10 +13427,14 @@ export class Session {
     readSaved: (
       saved: StoredAgentRecord,
       registeredProviders: readonly AgentSnapshotPayload["provider"][],
+      polling: boolean,
     ) => Promise<T>;
     readLive: (agent: ManagedAgent) => Promise<T>;
   }): Promise<T> {
     const { agentId, retryHistory, readSaved, readLive } = params;
+    // Read before the first await, while the request's source is current. A bridge or tool that
+    // keeps asking for a history that cannot be read is refused for longer each time.
+    const polling = !isOwnerAppClient(this.currentClientType());
     const { live, record } = await this.readControlTimelineSource(agentId);
     const registeredProviders = this.providerSnapshotManager.listRegisteredProviderIds({
       enabledOnly: true,
@@ -13299,7 +13452,7 @@ export class Session {
       !this.agentManager.hasCompleteRetainedTimeline(agentId);
     if (!live && record && !loadsForHistory) {
       try {
-        return await readSaved(record, registeredProviders);
+        return await readSaved(record, registeredProviders, polling);
       } catch (error) {
         // A thread created and never prompted, or whose transcript is gone, replays nothing.
         // The saved reader refuses that so an account switch never treats a lost transcript
@@ -13317,13 +13470,18 @@ export class Session {
         logger: this.sessionLogger,
       });
     const needsHistory = live ? this.agentManager.needsTimelineHydration(agentId) : Boolean(record);
+    // The stored record names the thread's state whether or not it is loaded, so a load or an
+    // idle release does not restart the growing wait.
     const agent = needsHistory
-      ? await loadTimelineHistory(this.agentManager, agentId, "native", load, retryHistory)
+      ? await loadTimelineHistory(this.agentManager, agentId, "native", load, retryHistory, {
+          polling,
+          version: (record ?? (await this.agentStorage.get(agentId)))?.updatedAt,
+        })
       : await load();
     if (!agent) {
       const latest = await this.agentStorage.get(agentId);
       if (!latest) throw new AgentNotFoundError(agentId);
-      return readSaved(latest, registeredProviders);
+      return readSaved(latest, registeredProviders, polling);
     }
     return readLive(agent);
   }
@@ -13341,11 +13499,11 @@ export class Session {
     return this.resolveControlTimeline({
       agentId,
       retryHistory,
-      readSaved: async (saved, registeredProviders) => {
+      readSaved: async (saved, registeredProviders, polling) => {
         const agentPayload = includeAgent
           ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
           : null;
-        const savedSource = this.buildSavedTimelineSource(agentId, saved, retryHistory);
+        const savedSource = this.buildSavedTimelineSource(agentId, saved, retryHistory, polling);
         const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
           agentId,
           options,
@@ -14264,6 +14422,11 @@ export class Session {
     if (shouldNotify) notified.add(subscription.owner.source);
   }
 
+  /** One session can hold several connections, and not each of them may see graph runs. */
+  private mayHearEvent(event: SessionEventSubscription, source: object): boolean {
+    return event !== "graph.run.changed" || this.canUseGraphRuns(source);
+  }
+
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
     const event = sessionEventCategory(message);
     if (!event) return false;
@@ -14278,13 +14441,26 @@ export class Session {
             CLIENT_CAPS.workspaceSetupObservation,
             subscription.owner.source,
           )) ||
-        (onlySource && subscription.owner.source !== onlySource)
+        (onlySource && subscription.owner.source !== onlySource) ||
+        !this.mayHearEvent(event, subscription.owner.source)
       )
         continue;
       this.emitEventToOwner(subscription, message, notified);
       delivered.add(subscription.owner.source);
     }
-    // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+    this.emitToOlderClients(message, event, delivered, onlySource);
+    return true;
+  }
+
+  // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+  private emitToOlderClients(
+    message: SessionOutboundMessage,
+    event: SessionEventSubscription,
+    delivered: ReadonlySet<object>,
+    onlySource?: object,
+  ): void {
+    // Nothing here asks who may hear a run, and no older client knows of runs.
+    if (event === "graph.run.changed") return;
     if (this.onMessageToSource && this.clientSources.size > 0) {
       for (const source of this.clientSources.keys()) {
         if (
@@ -14296,7 +14472,6 @@ export class Session {
           this.onMessageToSource(source, this.workspaceSetupMessageForClient(message, source));
       }
     } else if (delivered.size === 0 && this.wantsEvent(event)) this.onMessage(message);
-    return true;
   }
 
   private emit(msg: SessionOutboundMessage): void {
@@ -14505,6 +14680,8 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "sidebar.state.changed",
   "schedule.changed",
   "previews.changed",
+  "provider.usage.changed",
+  "graph.run.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
@@ -14540,6 +14717,8 @@ function legacyWantsEvent(
       return capabilities.has(CLIENT_CAPS.providerSubagents);
     case "sidebar.state.changed":
     case "schedule.changed":
+    case "provider.usage.changed":
+    case "graph.run.changed":
       return false;
     default:
       return true;

@@ -42,10 +42,17 @@ export interface NewFolderInput {
   name: string;
 }
 
+/** The saved spots right before and right after one edit was saved, with nothing else in between. */
+export interface SpotsSaved {
+  before: TreeState["treeSpots"];
+  after: TreeState["treeSpots"];
+}
+
 export interface MoveFolderInput {
   folderId: string;
   targetFolderId: string | null;
   position?: EntryPosition;
+  onSaved?: (spots: SpotsSaved) => void;
 }
 
 export interface MoveThreadInput {
@@ -66,6 +73,8 @@ export interface MoveThreadInput {
    * stays put when folders change later. A drag inside one folder only reorders.
    */
   chosen?: boolean;
+  /** Not called for a move that saves no place. */
+  onSaved?: (spots: SpotsSaved) => void;
 }
 
 export interface FolderPinInput {
@@ -606,6 +615,13 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
     if (patch) ports.commit(patch);
     return patch !== null;
   }
+  /** A move waits for the Host before or after it is saved; what others save then is not part of it. */
+  function saveMove<R>(onSaved: MoveThreadInput["onSaved"], save: () => R): R {
+    const before = ports.tree().treeSpots;
+    const result = save();
+    onSaved?.({ before, after: ports.tree().treeSpots });
+    return result;
+  }
   function pinnedAmong(): ReadonlySet<string> | null {
     return ports.sorts() ? ports.pinned() : null;
   }
@@ -702,23 +718,25 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       const ids = Object.keys(removal.treeFolders ?? {});
       return commitFolderEdit([...ids.map((id) => parents.get(id) ?? null), ...ids], () => removal);
     },
-    moveFolder({ folderId, targetFolderId, position }) {
+    moveFolder({ folderId, targetFolderId, position, onSaved }) {
       const editId = ports.newId();
       const targetEntries = ports.entries(targetFolderId);
       const parentId = drawnFolderParents(ports.tree()).get(folderId) ?? null;
-      return commitFolderEdit([targetFolderId, parentId], () =>
-        moveFolderPatch({
-          tree: ports.tree(),
-          folderId,
-          targetFolderId,
-          targetEntries,
-          position,
-          editId,
-          pinnedAmong: pinnedAmong(),
-        }),
+      return saveMove(onSaved, () =>
+        commitFolderEdit([targetFolderId, parentId], () =>
+          moveFolderPatch({
+            tree: ports.tree(),
+            folderId,
+            targetFolderId,
+            targetEntries,
+            position,
+            editId,
+            pinnedAmong: pinnedAmong(),
+          }),
+        ),
       );
     },
-    moveThread({ thread, targetFolderId, position, spot, sorts, chosen }) {
+    moveThread({ thread, targetFolderId, position, spot, sorts, chosen, onSaved }) {
       const fromFolderId = ports.folderOfThread(thread);
       const label = ports.labelOfThread(thread);
       const dropped = ports.entries(targetFolderId);
@@ -743,7 +761,7 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       const move = plan(dropped);
       if (!move) return null;
       if (!move.refile) {
-        ports.commit(move.patch);
+        saveMove(onSaved, () => ports.commit(move.patch));
         return Promise.resolve();
       }
       const write = ports.fileThread(thread, targetFolderId);
@@ -754,7 +772,7 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
         await write;
         const entry = treeThreadEntry(thread.serverId, thread.threadId);
         const settled = plan(asDropped(dropped, ports.entries(targetFolderId), entry));
-        if (settled) ports.commit(settled.patch);
+        if (settled) saveMove(onSaved, () => ports.commit(settled.patch));
       })();
     },
     sortThread(thread) {

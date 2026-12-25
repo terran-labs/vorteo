@@ -4,6 +4,8 @@ import {
   type AgentAttentionReason,
   type AgentStateBucketInput,
 } from "@getpaseo/protocol/agent-state-bucket";
+import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import { runStateWords } from "@/graph-runs/words";
 
 export type SidebarStateBucket = "needs_input" | "failed" | "running" | "attention" | "done";
 export type SidebarAttentionReason = AgentAttentionReason;
@@ -84,6 +86,21 @@ export const AGENT_STATE_WORD_KEYS = {
  */
 export function agentStateWord(state: SidebarStatusKeyState, t: TFunction): string {
   return t(AGENT_STATE_WORD_KEYS[state]);
+}
+
+/**
+ * The one exception to a word per state. A thread another thread started finished a task for its
+ * starter, so its row says Done, as the line that gathers such threads does; a thread of the
+ * owner's own that is doing nothing finished nothing for anyone and stays Idle. The row of a
+ * graph's run says how the run stands or ended.
+ */
+export function threadRowStateWord(
+  row: { state: SidebarStatusKeyState; finishedForStarter?: boolean; run?: GraphRunSummary },
+  t: TFunction,
+): string {
+  if (row.run) return runStateWords(row.run, t);
+  if (row.state === "done" && row.finishedForStarter) return t("sidebar.threadFamily.done");
+  return agentStateWord(row.state, t);
 }
 
 /**
@@ -217,19 +234,27 @@ export function aggregateSidebarStatusKeyStates(
  * a review item waits, then Usage limit, then Unfinished when a thread stopped with open
  * tasks. One rule for every surface, so a folded project never shows Ready over workspaces that
  * only wait, nor Idle over work that is running, failed or unfinished.
+ *
+ * A Factory issue worker's finished turn is not news for the owner, so it counts as Idle.
  */
 export function resolveWorkspaceStatusState(input: {
   bucket: SidebarStateBucket;
   threadStates: Iterable<SidebarStatusKeyState>;
   reviewTaskCount: number;
+  /** Every agent in the workspace works one Factory issue. */
+  factoryWorker?: boolean;
 }): SidebarStatusKeyState {
-  const { bucket } = input;
+  const { bucket, factoryWorker = false } = input;
   if (bucket !== "attention" && bucket !== "done") return bucket;
-  const threads = aggregateSidebarStatusKeyStates(input.threadStates);
+  const threads = aggregateSidebarStatusKeyStates(
+    factoryWorker
+      ? Array.from(input.threadStates, (state) => (state === "attention" ? "done" : state))
+      : input.threadStates,
+  );
   if (threads === "needs_input" || threads === "failed" || threads === "running") return threads;
   if (threads === "attention") return "attention";
   if (threads === "waiting" || input.reviewTaskCount > 0) return "waiting";
   if (threads === "quota_held") return "quota_held";
   if (threads === "unfinished") return "unfinished";
-  return bucket;
+  return factoryWorker ? "done" : bucket;
 }

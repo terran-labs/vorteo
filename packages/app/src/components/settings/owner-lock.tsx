@@ -17,6 +17,7 @@ import { useOwnerAccess } from "@/execution-installation/owner-access";
 import { isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { hoverStyle } from "@/styles/hover";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { settingsStyles } from "@/styles/settings";
 import { SettingsCard, SettingsRow } from ".";
 
@@ -267,6 +268,89 @@ export function OwnerLockBadge({
       <OwnerErrorSlot message={error} testID="owner-lock-error" reserve={reserveErrorSpace} />
       <OwnerUnlockDialog visible={open} onClose={closeDialog} />
     </View>
+  );
+}
+
+const LOCK_BUTTON_ICON = 15;
+const lockButtonHints = {
+  locked: {
+    label: "Settings are locked",
+    description:
+      "Profiles, accounts, skills and Host updates cannot be changed. Press to unlock with the owner password.",
+  },
+  unlocked: {
+    label: "Settings are unlocked",
+    description: "Owner settings can be changed from this device. Press to lock them again.",
+  },
+} as const;
+
+/**
+ * The lock as one small button, for the settings sidebar's top row beside search: a closed lock
+ * while owner settings are locked, an open one on a filled disc while they are unlocked. Pressing
+ * it unlocks with the password dialog or locks at once. Pages that need the owner still say so
+ * themselves; this is only the way to change the state from anywhere in settings.
+ */
+export function OwnerLockButton({ testIDPrefix = "owner-access" }: { testIDPrefix?: string } = {}) {
+  const access = useOwnerAccess();
+  const [open, setOpen] = useState(false);
+  const openDialog = useCallback(() => setOpen(true), []);
+  const closeDialog = useCallback(() => setOpen(false), []);
+  const [error, setError] = useState<string | null>(null);
+  const unlocked = access.status === "unlocked";
+  const disabled = access.status === "checking" || access.busy;
+  const press = useCallback(() => {
+    if (!unlocked) {
+      openDialog();
+      return;
+    }
+    setError(null);
+    access.lock().catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : "Could not lock settings.");
+    });
+  }, [access, openDialog, unlocked]);
+  const style = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      styles.lockButton,
+      unlocked && styles.lockButtonUnlocked,
+      pressed && styles.segmentPressed,
+      disabled && styles.segmentDisabled,
+    ],
+    [disabled, unlocked],
+  );
+  const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
+  const announcement = useLockAnnouncement(access.status);
+  if (access.status === "none") return null;
+  const hint = lockButtonHints[unlocked ? "unlocked" : "locked"];
+  return (
+    <>
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <Pressable
+            onPress={press}
+            disabled={disabled}
+            accessibilityRole="button"
+            accessibilityLabel={`${hint.label}. ${unlocked ? "Lock settings" : "Unlock settings"}`}
+            accessibilityState={accessibilityState}
+            style={style}
+            testID={unlocked ? `${testIDPrefix}-lock` : `${testIDPrefix}-owner-unlock`}
+          >
+            {unlocked ? (
+              <SelectedUnlockIcon size={LOCK_BUTTON_ICON} />
+            ) : (
+              <LockIcon size={LOCK_BUTTON_ICON} />
+            )}
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          <TooltipText label={hint.label} description={error ?? hint.description} />
+        </TooltipContent>
+      </Tooltip>
+      {/* Silent until the state changes after first settling. */}
+      <Text accessibilityLiveRegion="polite" style={styles.visuallyHidden}>
+        {announcement}
+      </Text>
+      <OwnerUnlockDialog visible={open} onClose={closeDialog} />
+    </>
   );
 }
 
@@ -567,6 +651,18 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface3,
     borderColor: theme.colors.foregroundMuted,
   },
+  // The settings sidebar's top row: as tall as Back and the search field beside it.
+  lockButton: {
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
+    width: 32,
+    height: 32,
+    flexShrink: 0,
+    marginLeft: theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.full,
+  },
+  lockButtonUnlocked: { backgroundColor: theme.colors.surface2 },
   segmentPressed: { backgroundColor: theme.colors.surface3 },
   segmentHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   segmentDisabled: { opacity: 0.5 },

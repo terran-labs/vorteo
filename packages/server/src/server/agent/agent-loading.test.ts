@@ -2,13 +2,18 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { writeFileAtomic } from "../atomic-file.js";
 import { toAgentPersistenceHandle } from "../persistence-hooks.js";
 import { AgentManager } from "./agent-manager.js";
-import { ensureAgentLoaded } from "./agent-loading.js";
+import {
+  ensureAgentLoaded,
+  loadTimelineHistory,
+  TimelineHistoryRetryError,
+  type AgentLoaderManager,
+} from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
 import { AgentStorage } from "./agent-storage.js";
 import type {
@@ -929,5 +934,38 @@ test("reopening a handle-less switched agent after failed hydration and close re
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a polling client is refused for longer after each failed history read until the thread changes", async () => {
+  const manager = {} as AgentLoaderManager;
+  let reads = 0;
+  const load = async (): Promise<never> => {
+    reads += 1;
+    throw new Error("The original transcript could not be read.");
+  };
+  const poll = (version: string) =>
+    loadTimelineHistory(manager, "thread", "saved", load, false, { polling: true, version });
+  const clock = vi.spyOn(performance, "now");
+  try {
+    clock.mockReturnValue(0);
+    await expect(poll("v1")).rejects.toThrow("could not be read");
+    // Past the 30-second pause: the second failure doubles the bridge's wait.
+    clock.mockReturnValue(31_000);
+    await expect(poll("v1")).rejects.toThrow("could not be read");
+    expect(reads).toBe(2);
+    clock.mockReturnValue(31_000 + 45_000);
+    await expect(poll("v1")).rejects.toBeInstanceOf(TimelineHistoryRetryError);
+    expect(reads).toBe(2);
+    // The owner's app is held only by the short pause, and a changed thread is read again.
+    await expect(
+      loadTimelineHistory(manager, "thread", "saved", load, false, { version: "v1" }),
+    ).rejects.toThrow("could not be read");
+    expect(reads).toBe(3);
+    clock.mockReturnValue(31_000 + 45_000 + 31_000);
+    await expect(poll("v2")).rejects.toThrow("could not be read");
+    expect(reads).toBe(4);
+  } finally {
+    clock.mockRestore();
   }
 });

@@ -108,20 +108,11 @@ async function openNewScheduleSheet(page: Page): Promise<void> {
   await expectStableHeight(formSheet);
 }
 
-function bottomSheetBackdrop(page: Page) {
-  return page.getByRole("button", { name: "Bottom sheet backdrop" }).first();
-}
-
-async function dismissScheduleSheetWithBackdrop(page: Page): Promise<void> {
-  const backdrop = bottomSheetBackdrop(page);
-  await expect(backdrop).toBeVisible({ timeout: 10_000 });
-  await expect(async () => {
-    const box = await backdrop.boundingBox();
-    if (box) {
-      await page.mouse.click(box.x + box.width / 2, box.y + 24);
-    }
-    await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
+async function closeScheduleSheet(page: Page): Promise<void> {
+  await page
+    .getByTestId("schedule-form-sheet")
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
 }
 
 async function expectScheduleSheetClosedAndStable(page: Page): Promise<void> {
@@ -162,7 +153,7 @@ test.describe("Schedules project target", () => {
     await expect(page.getByTestId("schedules-empty-new")).toBeVisible({ timeout: 30_000 });
 
     await openNewScheduleSheet(page);
-    await dismissScheduleSheetWithBackdrop(page);
+    await closeScheduleSheet(page);
     await expectScheduleSheetClosedAndStable(page);
     await expect(page.getByTestId("schedules-empty-new")).toBeVisible({ timeout: 30_000 });
 

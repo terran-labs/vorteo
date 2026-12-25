@@ -1,122 +1,66 @@
 import { describe, expect, test } from "vitest";
-import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { FolderViewThread } from "@/folders-view/model/rows";
+import { withFoldersHeldOpen } from "@/folders-view/model/reveal";
+import { EMPTY_TREE_STATE } from "@/folders-view/model/tree-wire";
 import {
-  drawnFolderParents,
-  EMPTY_TREE_STATE,
-  type TreeFolder,
-  type TreeState,
-} from "@/folders-view/model/tree-wire";
-import { revealOnOpen } from "./reveal-on-open";
+  foldByHand,
+  NOTHING_SHOWN,
+  openThread,
+  showAgain,
+  type RevealState,
+} from "./reveal-on-open";
 
-function thread(id: string, folderId: string | null): FolderViewThread {
-  return {
-    serverId: "host",
-    id,
-    title: id,
-    labels: folderId === null ? {} : { [THREAD_FOLDER_ID_LABEL]: folderId },
-    spaceId: null,
-    projectKey: null,
-    directoryKey: null,
-    worktree: false,
-    starterId: null,
-    archived: false,
-  };
-}
+const QUOTE = { key: "thread:host:quote", folders: ["kitchen", "cabinets"], top: null };
+const PERMIT = { key: "thread:host:permit", folders: ["roof"], top: null };
+const LOOSE = { key: "thread:host:loose", folders: [], top: null };
 
-function folder(id: string, parentId: string | null = null): TreeFolder {
-  return { id, name: id, parentId, createdAt: "2026-12-01T00:00:00.000Z" };
-}
-
-function treeOf(collapsed: string[]): TreeState {
-  return {
+/** The folders drawn folded when all of them are stored folded. */
+function folded(state: RevealState): string[] {
+  const tree = {
     ...EMPTY_TREE_STATE,
-    treeFolders: {
-      kitchen: folder("kitchen"),
-      cabinets: folder("cabinets", "kitchen"),
-      roof: folder("roof"),
-    },
-    treeCollapsed: Object.fromEntries(collapsed.map((id) => [id, true])),
+    treeCollapsed: { kitchen: true, cabinets: true, roof: true },
   };
+  return Object.keys(withFoldersHeldOpen(tree, state.heldOpen).treeCollapsed);
 }
 
-const THREADS = [thread("quote", "cabinets"), thread("permit", null)];
-
-const QUOTE = { serverId: "host", threadId: "quote" };
-const QUOTE_KEY = "thread:host:quote";
+function open(state: RevealState, thread: typeof QUOTE, requestId: number | null = null) {
+  return openThread(state, { ...thread, requestId });
+}
 
 describe("what opening a thread does to the folder sidebar", () => {
-  const cases: {
-    name: string;
-    open: { serverId: string; threadId: string } | null;
-    collapsed: string[];
-    revealed?: string[];
-    supported?: boolean;
-    setupInFlight?: boolean;
-    expected: ReturnType<typeof revealOnOpen>;
-  }[] = [
-    {
-      name: "R1 a thread in a closed nested folder opens its folder and the closed folders above",
-      open: QUOTE,
-      collapsed: ["kitchen", "cabinets", "roof"],
-      expected: {
-        remember: QUOTE_KEY,
-        patch: { treeCollapsed: { cabinets: null, kitchen: null } },
-      },
-    },
-    {
-      name: "R2 when every folder above is already open, nothing is written",
-      open: QUOTE,
-      collapsed: ["roof"],
-      expected: { remember: QUOTE_KEY, patch: null },
-    },
-    {
-      name: "R3 a thread the list does not hold, such as one on a daemon not loaded, writes nothing",
-      open: { serverId: "other-host", threadId: "quote" },
-      collapsed: ["kitchen", "cabinets"],
-      expected: { remember: null, patch: null },
-    },
-    {
-      name: "R4 with no thread open, nothing is written",
-      open: null,
-      collapsed: ["kitchen", "cabinets"],
-      expected: { remember: null, patch: null },
-    },
-    {
-      name: "R5 a thread already revealed is not revealed again, so a folder folded since stays folded",
-      open: QUOTE,
-      collapsed: ["kitchen"],
-      revealed: [QUOTE_KEY],
-      expected: { remember: null, patch: null },
-    },
-    {
-      name: "R6 nothing is written while the sidebar's Host does not file threads in folders",
-      open: QUOTE,
-      collapsed: ["kitchen"],
-      supported: false,
-      expected: { remember: null, patch: null },
-    },
-    {
-      name: "R7 nothing is written while the folder set-up runs; the reveal waits for it",
-      open: QUOTE,
-      collapsed: ["kitchen"],
-      setupInFlight: true,
-      expected: { remember: null, patch: null },
-    },
-  ];
+  test("R1 the folders above it open while it is on screen and fold again when the owner leaves", () => {
+    const reading = open(NOTHING_SHOWN, QUOTE);
+    expect(folded(reading)).toEqual(["roof"]);
+    expect(reading.toShow?.key).toBe(QUOTE.key);
+    expect(folded(open(reading, PERMIT))).toEqual(["kitchen", "cabinets"]);
+    expect(folded(open(reading, LOOSE))).toEqual(["kitchen", "cabinets", "roof"]);
+  });
 
-  test.each(cases)("$name", ({ open, collapsed, revealed, supported, setupInFlight, expected }) => {
-    const tree = treeOf(collapsed);
-    expect(
-      revealOnOpen({
-        open,
-        threads: THREADS,
-        tree,
-        parents: drawnFolderParents(tree),
-        revealed: new Set(revealed),
-        supported: supported ?? true,
-        setupInFlight: setupInFlight ?? false,
-      }),
-    ).toEqual(expected);
+  test("R2 a folder folded by hand stays folded, on a redraw and on a return to the thread", () => {
+    const foldedNow = foldByHand(open(NOTHING_SHOWN, QUOTE), {
+      folderId: "kitchen",
+      collapsed: true,
+    });
+    expect(folded(foldedNow)).toContain("kitchen");
+    expect(open(foldedNow, QUOTE)).toBe(foldedNow);
+    expect(showAgain(foldedNow)).toBe(foldedNow);
+    const returned = open(open(foldedNow, PERMIT), QUOTE);
+    expect(folded(returned)).toContain("kitchen");
+    expect(returned.toShow).toBeNull();
+  });
+
+  test("R3 Open on a question shows its thread again, once for each press", () => {
+    const pressed = open(NOTHING_SHOWN, QUOTE, 1);
+    const foldedNow = foldByHand(pressed, { folderId: "kitchen", collapsed: true });
+    expect(open(foldedNow, QUOTE, 1)).toBe(foldedNow);
+    // The question's highlight ends by itself, which asks for nothing.
+    expect(open(foldedNow, QUOTE)).toBe(foldedNow);
+    const again = open(foldedNow, QUOTE, 2);
+    expect(folded(again)).toEqual(["roof"]);
+    expect(again.toShow?.key).toBe(QUOTE.key);
+  });
+
+  test("R4 folding a folder the thread is not in leaves the thread shown", () => {
+    const reading = open(NOTHING_SHOWN, QUOTE);
+    expect(foldByHand(reading, { folderId: "roof", collapsed: true })).toBe(reading);
   });
 });

@@ -14,8 +14,12 @@ vi.mock("expo-router", () => ({
   router: { push: vi.fn(), replace: vi.fn(), navigate: vi.fn() },
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), navigate: vi.fn() }),
 }));
+// The card reaches the other hooks through ArtifactLinkProvider, for sub-thread questions.
 vi.mock("@/previews/use-previews", () => ({
+  usePreviewsActions: () => ({}),
+  usePreviewsGallery: () => ({ data: undefined, refetch: vi.fn() }),
   usePreviewsHttpBase: () => null,
+  usePreviewsSupported: () => false,
 }));
 vi.mock("@/hooks/use-action-error", () => ({
   useReportActionError: () => vi.fn(),
@@ -157,7 +161,6 @@ describe("OpenQuestion text selection inside primary content region", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
               canDismiss
               onDismiss={NOOP_DISMISS}
@@ -168,7 +171,6 @@ describe("OpenQuestion text selection inside primary content region", () => {
               tasks={TASKS}
               first={false}
               canAnswer
-              pending={false}
               onAnswer={NOOP}
             />
           </div>,
@@ -266,7 +268,6 @@ describe("OpenQuestion answers carry their own words", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
             />
           </QueryClientProvider>,
@@ -296,7 +297,6 @@ describe("OpenQuestion answers carry their own words", () => {
             tasks={TASKS}
             first
             canAnswer
-            pending={false}
             onAnswer={onAnswer}
           />,
         );
@@ -372,7 +372,6 @@ describe("OpenQuestion answers carry their own words", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
             />
             <OpenQuestion
@@ -381,7 +380,6 @@ describe("OpenQuestion answers carry their own words", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
               testIDPrefix="global-open-question"
             />
@@ -404,15 +402,17 @@ describe("OpenQuestion answers carry their own words", () => {
     try {
       act(() => {
         root.render(
-          <OpenQuestion
-            serverId="srv-1"
-            question={MEDIA_QUESTION}
-            tasks={TASKS}
-            first
-            canAnswer
-            pending={false}
-            onAnswer={onAnswer}
-          />,
+          // The opened picture fills a phone's screen, and that view reads the app's settings.
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestion
+              serverId="srv-1"
+              question={MEDIA_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              onAnswer={onAnswer}
+            />
+          </QueryClientProvider>,
         );
       });
       const topBar = page.getByRole("checkbox", { name: "Top bar" });

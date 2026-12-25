@@ -24,6 +24,10 @@ const CSS = `
 
 let shellTheme: Theme | null = null;
 let compactTopChrome = false;
+let topChromeCovers: { surface: ShellCoverSurface }[] = [];
+
+/** The surface a view that covers the whole phone screen shows at its top edge. */
+export type ShellCoverSurface = "surface0" | "surface2";
 
 /**
  * Compact layouts put the toolbar surface at the top edge, so the status bar region above it
@@ -34,11 +38,27 @@ export function applyShellTopChrome(compact: boolean): void {
   if (shellTheme) applyTopChrome(shellTheme);
 }
 
+/**
+ * A view that covers the whole phone screen puts its own surface at the top edge instead of the
+ * toolbar's. Returns the function that uncovers the toolbar again.
+ */
+export function coverShellTopChrome(surface: ShellCoverSurface): () => void {
+  const cover = { surface };
+  topChromeCovers = [...topChromeCovers, cover];
+  if (shellTheme) applyTopChrome(shellTheme);
+  return () => {
+    topChromeCovers = topChromeCovers.filter((other) => other !== cover);
+    if (shellTheme) applyTopChrome(shellTheme);
+  };
+}
+
 function applyTopChrome(theme: Theme): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  const cover = topChromeCovers.at(-1);
+  const compactSurface = theme.colors[cover?.surface ?? "surfaceWorkspace"];
   if (compactTopChrome) {
-    root.style.setProperty("--vorteo-top-inset-background", theme.colors.surfaceWorkspace);
+    root.style.setProperty("--vorteo-top-inset-background", compactSurface);
   } else {
     root.style.removeProperty("--vorteo-top-inset-background");
   }
@@ -50,7 +70,7 @@ function applyTopChrome(theme: Theme): void {
   }
   // Chrome reads a concrete color from metadata. Resolve CSS variables supplied by
   // themes against the root before applying the hint to the installed PWA.
-  const surface = compactTopChrome ? theme.colors.surfaceWorkspace : theme.colors.surface0;
+  const surface = compactTopChrome ? compactSurface : theme.colors.surface0;
   const probe = document.createElement("span");
   probe.style.color = surface;
   root.appendChild(probe);

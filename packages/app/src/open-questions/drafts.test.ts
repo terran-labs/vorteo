@@ -4,12 +4,15 @@ import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { projectAgentSnapshot } from "@/utils/agent-snapshots";
 import {
   addQuestionDraftAttachments,
   clearQuestionDraftAttachments,
   questionDraftKey,
   useQuestionDraftStore,
 } from "./drafts";
+import { useHeldAnswerStore, type QuestionLists } from "./held-answers";
+import { acceptQueuedAnswers, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
 
 const DRAFT_TEST_HOST = "draft-test-host";
 
@@ -31,6 +34,7 @@ afterEach(() => {
     clearQuestionDraftAttachments(draftKey);
   }
   useQuestionDraftStore.setState({ drafts: {} });
+  useHeldAnswerStore.setState({ held: new Map(), unsaved: new Map() });
   useSessionStore.getState().clearSession(DRAFT_TEST_HOST);
   __setAttachmentStoreForTests(null);
 });
@@ -143,3 +147,149 @@ test("a rewritten or withdrawn question drops its draft and releases its photos"
   expect(deleted).toEqual(["photo-1", "photo-2"]);
   expect(useQuestionDraftStore.getState().drafts).toEqual({});
 });
+
+/** A Host that keeps each answer waiting until the test replies. */
+function slowHost() {
+  const reply = Promise.withResolvers<AgentQuestion[]>();
+  const failures: unknown[] = [];
+  const reading = Promise.withResolvers<QuestionLists>();
+  let sends = 0;
+  const target: AnswerTarget = {
+    serverId: DRAFT_TEST_HOST,
+    agentId: "thread-a",
+    client: {
+      answerAgentQuestion: () => {
+        sends += 1;
+        return reply.promise;
+      },
+      dismissAgentQuestion: () => reply.promise,
+      uploadFile: () => Promise.reject(new Error("Unexpected upload")),
+    },
+    refresh: () => reading.promise,
+    onFailed: (error) => failures.push(error),
+  };
+  return { reply, reading, failures, target, sends: () => sends };
+}
+
+function shownQuestion(): AgentQuestion | undefined {
+  return useSessionStore.getState().sessions[DRAFT_TEST_HOST]?.agents.get("thread-a")
+    ?.questions?.[0];
+}
+
+// 24 December: on a busy Host an answer took 10 to 30 seconds to show, and Send could be pressed
+// again while the answer already sat in the thread's queue.
+test("an answer shows at once, and no older snapshot reopens the question", async () => {
+  const store = useSessionStore.getState();
+  store.initializeSession(DRAFT_TEST_HOST, null);
+  const open = question({});
+  const saved: AgentQuestion = {
+    ...open,
+    status: "answered",
+    answer: "Right",
+    answeredAt: new Date().toISOString(),
+  };
+  store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([open]));
+  const host = slowHost();
+  const input = { questionId: open.id, answer: "Right", source: "edited" as const };
+  const sending = sendQuestionAnswer(host.target, input);
+  expect(shownQuestion()).toMatchObject({ status: "answered", answer: "Right" });
+
+  // A late snapshot still lists it as open, and a second press sends nothing.
+  store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([{ ...open }]));
+  await sendQuestionAnswer(host.target, input);
+  expect(shownQuestion()?.status).toBe("answered");
+  expect(host.sends()).toBe(1);
+
+  // Saved: what the app keeps for its next start says so only from here on.
+  const kept = () =>
+    projectAgentSnapshot(
+      useSessionStore.getState().sessions[DRAFT_TEST_HOST]!.agents.get("thread-a")!,
+    ).questions?.[0]?.status;
+  expect(kept()).toBe("open");
+  host.reply.resolve([saved]);
+  await sending;
+  // However a device's clock is set, an open copy was read before the answer was saved.
+  const later = threadWithQuestions([{ ...open }]);
+  later.get("thread-a")!.updatedAt = new Date(Date.now() + 60 * 60_000);
+  store.setAgents(DRAFT_TEST_HOST, later);
+  expect(shownQuestion()).toEqual(saved);
+  expect(kept()).toBe("answered");
+  expect(host.failures).toEqual([]);
+});
+
+test("a refused answer reopens the question with the typed words, until its queued copy proves it saved", async () => {
+  const store = useSessionStore.getState();
+  store.initializeSession(DRAFT_TEST_HOST, null);
+  const open = question({});
+  const draftKey = questionDraftKey(DRAFT_TEST_HOST, open);
+  store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([open]));
+  useQuestionDraftStore.getState().update(draftKey, (draft) => ({
+    ...draft,
+    composerText: { value: "Keep the key", writer: "card", version: 1 },
+  }));
+  const host = slowHost();
+  const answer = "Right. Note: Keep the key";
+  const sending = sendQuestionAnswer(host.target, {
+    questionId: open.id,
+    answer,
+    source: "option",
+    draftKey,
+  });
+  host.reply.reject(new Error("The daemon is busy."));
+  host.reading.resolve({ questions: [open] });
+  await sending;
+  expect(shownQuestion()).toEqual(open);
+  expect(useQuestionDraftStore.getState().drafts[draftKey]?.composerText?.value).toBe(
+    "Keep the key",
+  );
+  expect(host.failures).toHaveLength(1);
+
+  acceptQueuedAnswers(DRAFT_TEST_HOST, {
+    agentId: "thread-a",
+    items: [
+      {
+        id: `question-answer-${open.id}`,
+        revision: 1,
+        createdAt: open.askedAt,
+        delivery: { status: "queued" },
+        text: `The owner answered your open question.\n\nQuestion: Which layout?\nAnswer: ${answer}`,
+        attachments: [],
+      },
+    ],
+  });
+  store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([{ ...open }]));
+  expect(shownQuestion()).toMatchObject({ status: "answered", answer });
+});
+
+// The M2 took 56 seconds over one answer; the app gives up at 60, often after it was saved.
+test.each([
+  ["saved it", "answered", "Right", undefined],
+  ["has another device's answer", "answered", "Left", { certain: true }],
+  ["still has it open", "open", undefined, { certain: false }],
+] as const)(
+  "when no reply comes, the question waits for the Host, which %s",
+  async (_case, status, answer, unsaved) => {
+    const store = useSessionStore.getState();
+    store.initializeSession(DRAFT_TEST_HOST, null);
+    const open = question({});
+    store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([open]));
+    const host = slowHost();
+    const sending = sendQuestionAnswer(host.target, {
+      questionId: open.id,
+      answer: "Right",
+      source: "edited",
+    });
+    host.reply.reject(new Error("Timeout waiting for message (60000ms)"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shownQuestion()?.status).toBe("answered");
+    expect(host.failures).toEqual([]);
+
+    host.reading.resolve({ questions: [{ ...open, status, answer }] });
+    await sending;
+    expect(shownQuestion()).toMatchObject({ status, ...(answer ? { answer } : {}) });
+    const [kept] = useHeldAnswerStore.getState().unsaved.values();
+    if (unsaved) expect(kept).toMatchObject(unsaved);
+    else expect(kept).toBeUndefined();
+    expect(host.failures).toHaveLength(unsaved ? 1 : 0);
+  },
+);

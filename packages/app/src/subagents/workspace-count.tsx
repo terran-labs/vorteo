@@ -96,6 +96,17 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
   return managedCount + (badgeCountsSupported ? snapshotProviderCount : legacyProviderCount);
 }
 
+export function SubagentCountBadge({ count, testID }: { count: number; testID?: string }) {
+  if (!count) return null;
+  return (
+    <CountBadge
+      label={`A${count}`}
+      accessibilityLabel={`${count} active subagent${count === 1 ? "" : "s"}`}
+      testID={testID}
+    />
+  );
+}
+
 export function WorkspaceSubagentCount({
   serverId,
   workspaceId,
@@ -104,11 +115,10 @@ export function WorkspaceSubagentCount({
   workspaceId: string;
 }) {
   const count = useWorkspaceSubagentCount(serverId, workspaceId);
-  return count ? (
-    <CountBadge
-      label={`A${count}`}
-      accessibilityLabel={`${count} active subagent${count === 1 ? "" : "s"}`}
+  return (
+    <SubagentCountBadge
+      count={count}
       testID={`workspace-subagent-count-${serverId}-${workspaceId}`}
     />
-  ) : null;
+  );
 }

@@ -122,6 +122,16 @@ export class ExecutionNodeSession {
           });
           return;
         }
+
+        case "nodes.rename.request": {
+          const req = message as NodeRequest<"nodes.rename.request">;
+          const node = await this.registry.renameNode(req.nodeId, req.label);
+          this.emit({
+            type: "nodes.rename.response",
+            payload: { requestId: req.requestId, node },
+          });
+          return;
+        }
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

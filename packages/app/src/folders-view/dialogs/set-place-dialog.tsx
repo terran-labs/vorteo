@@ -147,6 +147,7 @@ export function SetPlaceDialog({
   if (browsing && browseClient) {
     return (
       <AdaptiveModalSheet
+        compactFullScreen
         visible
         header={BROWSE_HEADER}
         onClose={closeBrowser}

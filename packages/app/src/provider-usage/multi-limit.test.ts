@@ -151,6 +151,41 @@ describe("deriveAccountMultiLimit", () => {
     expect(result.burstNotch?.tone).toBe("danger");
   });
 
+  it("shows neither out nor available for a model limit a reset may have cleared", () => {
+    const window = { resetsAt: IN_4D, runsOutAt: null, pace: 0, separate: false, history: [] };
+    const account = makeAccount({
+      remaining: 100,
+      updating: true,
+      windows: [
+        {
+          ...window,
+          id: "weekly",
+          label: "Weekly",
+          remaining: 100,
+          limiting: false,
+          tone: null,
+          updating: true,
+        },
+        {
+          ...window,
+          id: "weekly_model_fable",
+          label: "Weekly · Fable",
+          remaining: null,
+          modelFamily: "fable",
+          limiting: false,
+          tone: null,
+          updating: true,
+        },
+      ],
+    });
+    const result = deriveAccountMultiLimit(account, accountRunway(account, NOW), NOW, {
+      timeZone: "UTC",
+      activeModelId: "claude-fable-5-2",
+    });
+    expect(result.kind).toBe("quiet");
+    expect(result.modelCap).toMatchObject({ family: "fable", tone: "muted" });
+  });
+
   it("surfaces a model-specific cap like Fable beside the account limit", () => {
     const account = makeAccount({
       windows: [

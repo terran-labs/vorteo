@@ -200,6 +200,7 @@ function harness(
     pausedQueues?: string[];
     onProviderRecovered?: (provider: string, model?: string) => void;
     recheckWaitingQueues?: () => Promise<void>;
+    knownResetAt?: (provider: string) => number | null;
     /** Threads the owner's account order can move; omitted, the manager cannot move threads. */
     movable?: string[];
   } = {},
@@ -261,6 +262,7 @@ function harness(
     autoResumeEnabled: () => options.autoResume ?? true,
     onProviderRecovered: options.onProviderRecovered,
     recheckWaitingQueues: options.recheckWaitingQueues,
+    knownResetAt: options.knownResetAt,
     logger,
     now: () => now,
   });
@@ -302,6 +304,24 @@ describe("UsageLimitResumeService", () => {
     await h.service.tick();
     expect(h.released.map((entry) => entry.id)).toEqual(["first", "codex-thread", "second"]);
     expect(h.byId.get("first")?.config?.usageLimitHold).toMatchObject({ attempts: 1 });
+  });
+
+  it("skips the grace period after a known reset but still releases one thread at a time", async () => {
+    const resetAt = T0 + 30 * MINUTE;
+    const resetsAt = new Date(resetAt).toISOString();
+    const h = harness(
+      [
+        record("first", hold({ resetsAt })),
+        record("second", hold({ resetsAt, stoppedAt: new Date(T0 + MINUTE).toISOString() })),
+      ],
+      { knownResetAt: () => resetAt },
+    );
+    h.at(resetAt + 1_000);
+    await h.service.tick();
+    expect(h.released.map((entry) => entry.id)).toEqual(["first"]);
+    h.at(resetAt + MINUTE);
+    await h.service.tick();
+    expect(h.released).toHaveLength(1);
   });
 
   it("skips threads that continue elsewhere, opted out, archived or owned by another controller", async () => {

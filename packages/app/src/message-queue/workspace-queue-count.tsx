@@ -77,6 +77,17 @@ export function useWorkspaceQueueCount(serverId: string, workspaceId: string): n
   return queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
 }
 
+export function QueueCountBadge({ count, testID }: { count: number; testID?: string }) {
+  if (!count) return null;
+  return (
+    <SidebarCountBadge
+      label={`Q${count}`}
+      accessibilityLabel={`${count} queued messages`}
+      testID={testID}
+    />
+  );
+}
+
 export function WorkspaceQueueCount({
   serverId,
   workspaceId,
@@ -85,12 +96,7 @@ export function WorkspaceQueueCount({
   workspaceId: string;
 }) {
   const count = useWorkspaceQueueCount(serverId, workspaceId);
-  if (!count) return null;
   return (
-    <SidebarCountBadge
-      label={`Q${count}`}
-      accessibilityLabel={`${count} queued messages`}
-      testID={`workspace-queue-count-${serverId}-${workspaceId}`}
-    />
+    <QueueCountBadge count={count} testID={`workspace-queue-count-${serverId}-${workspaceId}`} />
   );
 }
