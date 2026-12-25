@@ -1,12 +1,21 @@
 import { plan } from "./dispatcher.js";
-import { deriveStages } from "./issue-state.js";
+import { deriveStages, type IssueLedger } from "./issue-state.js";
 import type {
   DispatchAction,
   DispatchContext,
   GitHubFacts,
+  IssueStage,
   LeanStateStore,
   MergeGate,
 } from "./types.js";
+
+/** What one pass had in front of it when it decided what to do. */
+export interface LeanPass {
+  facts: GitHubFacts;
+  ledger: IssueLedger;
+  stages: ReadonlyMap<number, IssueStage>;
+  context: DispatchContext;
+}
 
 export interface LeanReconcilePorts {
   projectId: string;
@@ -21,6 +30,8 @@ export interface LeanReconcilePorts {
   shadow?: { record(actions: readonly DispatchAction[]): Promise<void> };
   /** Exercise real runners but hold irreversible merge and delivery actions for shadow review. */
   shadowReview?: { record(action: DispatchAction): Promise<void> };
+  /** Practice mode looks on. A pass never waits for it, and goes on the same when it fails. */
+  observe?(pass: LeanPass): void;
 }
 
 /** Re-read facts after each action. A concurrent wake gets another pass after the current one. */
@@ -34,6 +45,11 @@ export function createLeanReconciler(ports: LeanReconcilePorts) {
     ]);
     const stages = deriveStages(facts, ledger, context.here);
     const actions = plan(stages, ledger, context);
+    try {
+      ports.observe?.({ facts, ledger, stages, context });
+    } catch {
+      // Whoever looks on tells of its own failures. A pass has nothing to do with them.
+    }
     if (ports.shadow) {
       await ports.shadow.record(actions);
       return;

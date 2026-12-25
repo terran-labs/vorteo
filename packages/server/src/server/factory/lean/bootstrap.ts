@@ -75,6 +75,8 @@ import { createActivityLog } from "./activity.js";
 import { createLeanTriage } from "./triage.js";
 import { createConfinedTriageEvaluator, createTriageGitHubAdapter } from "./triage-ports.js";
 import { createShadowObservationStore } from "./shadow-observations.js";
+import { createFactoryPractice } from "./practice/observer.js";
+import type { GraphStore } from "../../runs/graph/store.js";
 import { localRunnerBinding } from "./runner-provenance.js";
 import { recoverPausedLean, settleLeanStop } from "./pause.js";
 import { createGitClaimStore } from "./machines/claim-git.js";
@@ -209,6 +211,8 @@ export interface LeanBootstrapDependencies {
   paseoHome: string;
   serverId: string;
   logger: Logger;
+  /** Absent while the graph engine is off. There is no practice mode without it. */
+  graphRuns?: { graphs: Pick<GraphStore, "load"> } | null;
   settings(): MutableDaemonConfig;
   readAuthority(): Promise<InstallationAccountsAuthority | null>;
   readRecipeAuthority?(): Promise<{
@@ -300,6 +304,14 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     );
   const now = () => new Date();
   const shadow = createShadowObservationStore({ home: deps.paseoHome, now, logger: deps.logger });
+  const practice = deps.graphRuns
+    ? createFactoryPractice({
+        home: deps.paseoHome,
+        graphs: deps.graphRuns.graphs,
+        now,
+        logger: deps.logger,
+      })
+    : null;
   const usage = cachedUsage(deps, now);
   let closing = false;
   let activate: () => void = () => {};
@@ -1696,6 +1708,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       executionMode,
       canClaim: usesCoordination ? canClaim : undefined,
       privatePlanPeer: projectPrivatePlanPeer(),
+      practice: await practice?.observerFor(projectId, repository),
       observeShadow: shadow.writer(
         projectId,
         repository,

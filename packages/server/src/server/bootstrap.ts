@@ -2771,6 +2771,7 @@ export async function createPaseoDaemon(
     });
   };
   leanFactory = openLeanFactory({
+    graphRuns,
     createGitHub: dependencies.createLeanGitHub,
     async hasFactoryWorkspaces() {
       return (await archiveWorkspaceRegistry.list()).some(

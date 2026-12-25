@@ -114,6 +114,7 @@ import {
   type LaunchLedger,
   type RunnerRecord,
 } from "./runners.js";
+import type { PracticeObserver } from "./practice/observer.js";
 import { createLeanReconciler } from "./service.js";
 import {
   dryRunDiscoveries,
@@ -224,6 +225,8 @@ export interface LeanRuntimeOptions extends GitHubOptions {
   /** A fresh local authority read. This must not wait on a provider or GitHub request. */
   executionMode(): Promise<LeanExecutionMode>;
   observeShadow?: ObserveShadow;
+  /** Practice mode, present only for a project that is bound to a saved graph. */
+  practice?: PracticeObserver;
   runner: RunnerServices;
   workspace: WorkspaceServices;
   builderPublication?: BuilderPublicationOptions;
@@ -937,7 +940,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
 
   async function saveMerge(head: string, mergeSha: string, settled: boolean): Promise<void> {
     if (!(await live())) return;
-    const prior = (await ledger()).runtimeMerges?.[issue];
+    const { runtimeMerges, mergeIntents: intents = {} } = await ledger();
+    const prior = runtimeMerges?.[issue];
     if (prior?.head === head && prior.mergeSha === mergeSha && (prior.settled || !settled)) return;
     await state.mutate(projectId, (data: RuntimeLedger) => {
       const merges = (data.runtimeMerges ??= {});
@@ -948,6 +952,13 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       merges[issue] = { head, mergeSha, settled };
       if (settled && data.leases[issue]) data.leases[issue].released = true;
     });
+    if (settled) {
+      try {
+        options.practice?.sawMerge({ issue, head, intents });
+      } catch {
+        // As in a pass: the merge is recorded, whatever becomes of who looks on.
+      }
+    }
     if (settled) await syncIssueWaits(null);
   }
 
@@ -3490,6 +3501,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     context,
     execute,
     now,
+    observe: (pass) => options.practice?.sawPass({ ...pass, issue }),
     mergeGate: {
       evaluate: gate.evaluate,
       async merge(...args) {

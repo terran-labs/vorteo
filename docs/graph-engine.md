@@ -176,7 +176,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 ## Practice mode for Factory
 
-**Status: being built. Nothing is connected to Factory yet.** Practice mode will follow Lean Factory's real issues through a saved graph, and show whether the graph would have taken the same steps. It starts no thread, claims nothing and opens no pull request. Only once 20 issues in a row match does Factory's issue path move onto the engine.
+**Status: built and off. No real issue has been followed yet.** Practice mode follows Lean Factory's real issues through a saved graph, and shows whether the graph would have taken the same steps. It starts no thread, claims nothing and opens no pull request. Only once 20 issues in a row match does Factory's issue path move onto the engine.
 
 | Part            | File                                  | What it does                                                                     |
 | --------------- | ------------------------------------- | -------------------------------------------------------------------------------- |
@@ -187,6 +187,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 | Position        | `factory/lean/practice/position.ts`   | Says which steps the graph may be at while Factory has the issue at a stage      |
 | Following       | `runs/practice/follow.ts`             | Takes each step into a run's record, or says where the graph wanted another step |
 | Binding         | `factory/lean/practice/binding.ts`    | Reads which graph a project practices with, and refuses anything unclear         |
+| Observer        | `factory/lean/practice/observer.ts`   | What Factory calls: it copies what a pass or a merge shows, and returns          |
 | Rules           | `factory/lean/practice/rules.ts`      | Everything the recorder has to know about Factory, with a version of its own     |
 | Recorder        | `runs/practice/recorder.ts`           | Takes sightings one after another and follows each issue in a run of its own     |
 | Practice log    | `runs/practice/log.ts`                | What was seen and concluded, one line per entry                                  |
@@ -219,6 +220,15 @@ There is no screen for it yet. The daemon reads `$PASEO_HOME/factory/graph-bindi
 
 - **`practice` is the only mode.** Any other mode, an unknown field, another repository, a version nobody saved or a graph that lacks a step or an outcome Factory has leaves practice mode off, with the reason.
 - **The graph may be changed and must keep Factory's step names and outcomes**, since they are how Factory's work is recognized in it.
+
+- **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. A binding written later takes effect at the next start of that Factory. A binding taken away takes effect at once, and issues under way are then not compared.
+
+### Where Factory calls it
+
+- **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. Without a binding there is nothing to call.
+- **It is given nothing it could act with:** no GitHub client, no way to start or prompt a thread and no way to write Factory's record.
+- **A daemon that stops right after a merge was written down never tells of it.** That issue stays "under way" and is not counted.
+- **The report has no reader yet.** No message, tool or screen shows it.
 
 ### What it writes
 
