@@ -9,20 +9,39 @@ export interface ChatFlow {
   graph: SavedGraph;
   /** The newest saved version; null for a flow that is only a draft. */
   version: number | null;
+  /** The version their draft was started from; null for none. */
+  basedOn: number | null;
   hasDraft: boolean;
+  /** Whether the Host keeps the versions. An older Host leaves them in the owner's browser. */
+  onHost: boolean;
+}
+
+function stateOf({ version, basedOn, hasDraft }: ChatFlow): string {
+  if (version === null) return "a draft that was never saved";
+  if (!hasDraft) return `version ${version}, unchanged`;
+  const draft = `an unsaved draft${basedOn === null ? "" : `, started from version ${basedOn}`}`;
+  if (basedOn === version) return draft;
+  return `${draft}. Version ${version} is the newest saved one, and this draft does not contain it`;
 }
 
 /** What the page shows, as the agent should read it. */
-function onScreen({ id, name, graph, version, hasDraft }: ChatFlow): string {
-  let state = `version ${version}, unchanged`;
-  if (version === null) state = "a draft that was never saved";
-  else if (hasDraft) state = `an unsaved draft, started from version ${version}`;
+function onScreen(flow: ChatFlow): string {
   return [
-    `The owner has the flow "${name}" (graph id \`${id}\`) on screen: ${state}.`,
-    "Drafts and some versions live only in the owner's browser, so this JSON is the truth, not what the Host has saved.",
+    `The owner has the flow "${flow.name}" (graph id \`${flow.id}\`) on screen: ${stateOf(flow)}.`,
+    flow.onHost
+      ? "The Host keeps the saved versions. Unsaved changes live only in the owner's browser, so work from this JSON."
+      : "Drafts and some versions live only in the owner's browser, so this JSON is the truth, not what the Host has saved.",
     "",
-    JSON.stringify(graph),
+    JSON.stringify(flow.graph),
   ].join("\n");
+}
+
+/** `save_graph` takes any flow as the next version and names no version it passes over. */
+function afterSaving({ onHost }: ChatFlow): string {
+  if (!onHost) return "";
+  return `
+- Their page shows a version you save by itself. Unsaved changes on the page stay there, and they choose when to open your version. After a save, do not send the flow again.
+- \`save_graph\` does not tell you about versions you have not seen. If your number is not the one right after the newest version you know of, somebody saved in between. Say which version yours does not contain, so that they can look at it in the list of versions.`;
 }
 
 /**
@@ -36,7 +55,7 @@ function instructions(flow: ChatFlow): string {
 - Answer in plain, short words. Name steps by their names. Do not paste JSON, ids or file paths into your words.
 - When they ask for a change, first say in a few lines what you would change and why. Point out a gap or a weaker choice when you see one.
 - With every proposed change, end the reply with the whole changed flow, as JSON on a single line, inside this HTML comment: <!-- flow {"format":1,"id":"${flow.id}", ...} -->. The owner does not see the comment. The page turns it into a button that opens your flow in their editor. Never send only the changed part.
-- Save only after they agree. Call \`save_graph\` with the whole flow, the same id \`${flow.id}\`, and no version: the Host gives it the next number. If it refuses, fix what it lists and save again. Then tell them the version number.
+- Save only after they agree. Call \`save_graph\` with the whole flow, the same id \`${flow.id}\`, and no version: the Host gives it the next number. If it refuses, fix what it lists and save again. Then tell them the version number.${afterSaving(flow)}
 - Never start a run unless they ask for one in so many words. Never touch Factory, its settings or its work.
 - Do not change files or repositories. This is a conversation about the flow.
 

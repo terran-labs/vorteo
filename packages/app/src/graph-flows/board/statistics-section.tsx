@@ -1,12 +1,11 @@
 import { useMemo, useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsSection } from "@/components/settings";
 import type { ProjectFactoryState } from "@/components/sidebar/factory-state";
-import { ColumnChart, Panel, SampleTag, StatTile } from "@/screens/factory/overview-kit";
+import { SampleTag, StatTile } from "@/screens/factory/overview-kit";
 import {
-  dayLabels,
   factoryUsage,
   formatCompact,
   formatHours,
@@ -26,23 +25,26 @@ import { FACTORY_ONE_ISSUE_ID } from "../model/starters";
 import { useBoardProject } from "./board-project";
 import { useFactoryTasks } from "./factory-source";
 import { factoryIssues, type FactoryReads } from "./factory-tasks";
+import { PerDay } from "./per-day";
+import { RunStatistics } from "./run-statistics-section";
 import { sampleTaskList } from "./sample-tasks";
 import {
   countFinishedPerDay,
   flowStatistics,
   issuesInRepair,
+  sum,
   type FlowStatistics,
 } from "./statistics-model";
 import type { FlowSectionProps } from "./work-section";
 
 /** How a flow is doing, in the figures Factory's overview uses. */
 export function FlowStatisticsSection(props: FlowSectionProps) {
-  const { t } = useTranslation();
-  if (props.flow.id === FACTORY_ONE_ISSUE_ID) return <FactoryStatistics {...props} />;
+  if (props.flow.id !== FACTORY_ONE_ISSUE_ID) return <RunStatistics {...props} />;
   return (
-    <SettingsSection title={t("flowBoard.statistics.title")} testID="flow-statistics" flush>
-      <Text style={styles.text}>{t("flowBoard.statistics.notYet")}</Text>
-    </SettingsSection>
+    <>
+      <RunStatistics {...props} beside />
+      <FactoryStatistics {...props} />
+    </>
   );
 }
 
@@ -199,43 +201,20 @@ function Statistics({
             detail={t("projectFactory.reports.apiEquivalent")}
           />
         </View>
-        {perDay ? <PerDay perDay={perDay} now={now} sample={sample} /> : null}
+        {perDay ? (
+          <PerDay
+            perDay={perDay}
+            now={now}
+            label="flowBoard.statistics.perDayLabel"
+            sample={sample}
+          />
+        ) : null}
       </View>
     </SettingsSection>
   );
 }
 
-function PerDay({
-  perDay,
-  now,
-  sample,
-}: {
-  perDay: readonly number[];
-  now: number;
-  sample: boolean;
-}) {
-  const { t } = useTranslation();
-  const labels = useMemo(() => dayLabels(perDay.length, now), [now, perDay.length]);
-  return (
-    <Panel title={t("flowBoard.statistics.perDay")} sample={sample}>
-      <ColumnChart
-        values={perDay}
-        labels={labels}
-        accessibilityLabel={t("flowBoard.statistics.perDayLabel", {
-          days: perDay.length,
-          total: sum(perDay),
-        })}
-      />
-    </Panel>
-  );
-}
-
-function sum(values: readonly number[]): number {
-  return values.reduce((total, value) => total + value, 0);
-}
-
 const styles = StyleSheet.create((theme) => ({
   block: { gap: theme.spacing[3] },
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
-  text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
 }));

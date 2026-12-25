@@ -15,16 +15,21 @@ function Queries({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
+const HOME = { serverId: "host", keeper: "device" } as const;
+function noHost(): never {
+  throw new Error("This device keeps the flows.");
+}
+
 /** The editor on a flow saved once, with a change made just now and not stored yet. */
 async function changedFlow(id: string) {
   const saved: SavedGraph = { ...FACTORY_ONE_ISSUE, id, version: 1, name: "Saved" };
-  const store = flowStoreFor("host");
+  const store = flowStoreFor(HOME, noHost);
   await store.save(saved, null);
   const page = renderHook(() => useFlowEditor("host", { newest: saved, draft: null }, saved), {
     wrapper: Queries,
   });
   act(() => page.result.current.change({ ...saved, name: "Mine" }));
-  return { page, saved, store, stored: () => readFlowDraft("host", id) };
+  return { page, saved, store, stored: () => readFlowDraft(HOME, id) };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -110,5 +115,22 @@ describe("leaving the page just after a change and a Save", () => {
     expect(await save).toMatchObject({ kind: "saved", graph: { version: 2 } });
     expect(await store.versions("saved")).toEqual([1, 2]);
     expect(await stored()).toBeNull();
+  });
+});
+
+describe("a version saved elsewhere while the page is open", () => {
+  it.each([
+    ["is shown when nothing is unsaved here", "Saved", "Theirs", true],
+    ["is taken up when it says what is on screen", "Theirs", "Theirs", true],
+    ["leaves other changes alone", "Mine", "Theirs", false],
+  ])("%s", async (_name, onScreen, theirs, taken) => {
+    const { page, saved } = await changedFlow(`follow-${onScreen}-${taken}`);
+    act(() => page.result.current.change({ ...saved, name: onScreen }));
+    act(() => page.result.current.follow({ ...saved, version: 2, name: theirs }));
+    expect(page.result.current).toMatchObject({
+      graph: { name: taken ? theirs : onScreen },
+      basedOn: taken ? 2 : 1,
+      changed: !taken,
+    });
   });
 });

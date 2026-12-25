@@ -4,11 +4,11 @@ export const graphFlows: GraphFlowsWords = {
   title: "Graphes",
   intro: "Un flux est une liste d'étapes : qui fait chacune, et ce qui se passe ensuite.",
   device:
-    "Enregistré sur cet appareil. L'enregistrement sur l'Host arrive avec la prochaine installation.",
-  rulesLater: "La vérification des règles arrive avec la prochaine installation.",
+    "Enregistré sur cet appareil uniquement. Cet Host ne conserve pas les flux et ne les vérifie pas.",
+  host: "Enregistré sur l'Host. Les modifications non enregistrées restent sur cet appareil.",
   unchecked: "Pas encore vérifié par l'Host",
   loading: "Chargement des flux…",
-  missing: "Ce flux n'est pas sur cet appareil.",
+  missing: "Ce flux n'existe pas.",
   back: "Tous les flux",
   version: "Version {{version}}",
   newest: "Version {{version}}, la plus récente",
@@ -43,11 +43,16 @@ export const graphFlows: GraphFlowsWords = {
     saved: "Version {{version}} enregistrée",
     discarded: "Vos modifications sont retirées. Annuler les rétablit.",
     newer:
-      "La version {{version}} a été enregistrée après votre début. Vos modifications sont conservées ici.",
+      "La version {{version}} est maintenant la plus récente et vos modifications n'en sont pas parties. Elles restent ici.",
+    newerFormat:
+      "Un Vorteo plus récent a enregistré ce flux. Mettez cette application à jour pour l'ouvrir.",
+    notOpened: "La version {{version}} est plus récente, mais n'a pas pu être ouverte : {{reason}}",
+    noSuchVersion: "Ce flux n'a pas de version {{version}}.",
     proposed: "Les modifications du chat sont marquées. Annuler rétablit votre flux.",
     readOnly: "Vous regardez la version {{version}}. Elle ne peut pas être modifiée.",
     storageFull: "Non enregistré : le stockage de ce navigateur est plein.",
-    notKept: "Non enregistré sur cet appareil : {{reason}}",
+    notKept: "Non enregistré : {{reason}}",
+    onlyHere: "Ce flux est uniquement sur cet appareil tant que vous ne l'enregistrez pas.",
     copyFirst:
       "Copiez le flux en JSON avant de partir. La prochaine modification relancera l'enregistrement.",
     chatOff: "Le chat porte sur le flux que vous modifiez. Vous regardez la version {{version}}.",

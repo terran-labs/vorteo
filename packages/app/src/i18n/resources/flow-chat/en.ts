@@ -26,6 +26,8 @@ export const flowChat = {
   proposed: "The agent proposes a changed flow",
   saved: "The agent saved this flow as version {{version}}",
   savedNotListed: "It is on the Host. This page cannot show the Host's versions by itself yet.",
+  draftKept:
+    "Your unsaved changes are still on this page. Opening this version replaces them, and Undo brings them back.",
   sameAsPage: "It is the same as the flow on this page.",
   added: "Adds {{names}}.",
   changed: "Changes {{names}}.",

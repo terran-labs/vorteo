@@ -1,7 +1,4 @@
-/**
- * The daemon's own saved-graph format. The file is pure (zod only), so the editor reads and
- * refuses exactly what the daemon does. Import the format from here, nowhere else.
- */
+/** The saved-graph format as the Host and the app share it. Import it from here, nowhere else. */
 export {
   DONE_END,
   GRAPH_FORMAT_VERSION,
@@ -10,7 +7,8 @@ export {
   graphSchema,
   isTrouble,
   normalOutcomes,
-} from "../../../../server/src/server/runs/graph/schema";
+  whyGraphTooLarge,
+} from "@getpaseo/protocol/saved-graph";
 export type {
   GraphChoose,
   GraphEnd,
@@ -26,4 +24,4 @@ export type {
   StepCommand,
   StepDoer,
   StopOthers,
-} from "../../../../server/src/server/runs/graph/schema";
+} from "@getpaseo/protocol/saved-graph";

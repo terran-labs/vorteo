@@ -3,11 +3,11 @@ import type { GraphFlowsWords } from "./en";
 export const graphFlows: GraphFlowsWords = {
   title: "グラフ",
   intro: "フローはステップの一覧です。だれが各ステップを行い、次に何が起こるかを決めます。",
-  device: "このデバイスに保存されます。Host への保存は次回のインストールで使えるようになります。",
-  rulesLater: "ルールの確認は次回のインストールで使えるようになります。",
+  device: "このデバイスにのみ保存されます。この Host はフローの保存と確認を行いません。",
+  host: "Host に保存されます。未保存の変更はこのデバイスに残ります。",
   unchecked: "Host ではまだ確認されていません",
   loading: "フローを読み込み中…",
-  missing: "このフローはこのデバイスにありません。",
+  missing: "このフローは存在しません。",
   back: "すべてのフロー",
   version: "バージョン {{version}}",
   newest: "バージョン {{version}}（最新）",
@@ -41,11 +41,16 @@ export const graphFlows: GraphFlowsWords = {
     saved: "バージョン {{version}} を保存しました",
     discarded: "変更を取り消しました。「元に戻す」で復元できます。",
     newer:
-      "編集を始めた後にバージョン {{version}} が保存されました。あなたの変更はここに残っています。",
+      "現在の最新はバージョン {{version}} で、あなたの変更はそこから始めたものではありません。変更はここに残っています。",
+    newerFormat:
+      "このフローは新しい Vorteo で保存されました。開くにはこのアプリを更新してください。",
+    notOpened: "新しいバージョン {{version}} を開けませんでした: {{reason}}",
+    noSuchVersion: "このフローにバージョン {{version}} はありません。",
     proposed: "チャットによる変更に印が付いています。「元に戻す」で自分のフローに戻せます。",
     readOnly: "バージョン {{version}} を表示しています。変更はできません。",
     storageFull: "保存されていません。このブラウザーの保存領域がいっぱいです。",
-    notKept: "このデバイスに保存できませんでした: {{reason}}",
+    notKept: "保存できませんでした: {{reason}}",
+    onlyHere: "このフローは、保存するまでこのデバイスにしかありません。",
     copyFirst:
       "離れる前にフローを JSON としてコピーしてください。次の変更でもう一度保存を試みます。",
     chatOff:

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { flowStorage, type KeyedStorage, type Lock } from "@/graph-flows/model/flow-storage";
 import { STARTER_FLOWS } from "@/graph-flows/model/starters";
 import { flowChat } from "./attempt";
-import { latestFlowSource, readProposal } from "./proposal";
+import type { ChatFlow } from "./brief";
+import { isNews, latestFlowSource, readProposal } from "./proposal";
 import { isOwnersThread, type ThreadFacts } from "./thread-check";
 
 const own: ThreadFacts = { id: "remembered", workspaceId: "wks", archivedAt: null, labels: {} };
@@ -57,7 +58,7 @@ describe("one first message starts one thread at most", () => {
       },
       "host:flow",
     );
-    return { chat, made };
+    return { chat, made, storage, uid: async () => (await flows.readChat("flow")).uid };
   }
 
   it("gives two Sends at the same moment one thread id", async () => {
@@ -87,6 +88,15 @@ describe("one first message starts one thread at most", () => {
     expect(over).toMatchObject({ kind: "new" });
     expect(over).not.toMatchObject({ threadId: first.threadId });
   });
+
+  it("goes on with a message the page's first version left unanswered", async () => {
+    const { chat, storage, uid } = chatOnDevice();
+    const threadId = crypto.randomUUID();
+    const left = JSON.stringify({ threadId, text: "Hello", at: Date.now() });
+    await storage.setItem(`flow-chat-attempt:${await uid()}`, left);
+    expect(await chat.state()).toMatchObject({ thread: null, unsent: "Hello" });
+    expect(await chat.start("Hello", null)).toEqual({ kind: "new", threadId });
+  });
 });
 
 describe("a proposal is read from untrusted text", () => {
@@ -108,5 +118,33 @@ describe("a proposal is read from untrusted text", () => {
       { kind: "assistant_message", id: "reply", text, timestamp: new Date(0) },
     ]);
     expect(source && readProposal(source, flow.id)?.kind).toBe(kind);
+  });
+});
+
+describe("a version the agent says it saved", () => {
+  const graph = STARTER_FLOWS[0]!;
+  const agents = { ...graph, name: "The agent's" };
+  const clean: ChatFlow = {
+    id: graph.id,
+    name: graph.name,
+    graph,
+    version: 3,
+    basedOn: 3,
+    hasDraft: false,
+    onHost: true,
+  };
+
+  it.each<[string, ChatFlow, boolean]>([
+    ["one the Host does not report", clean, false],
+    ["one beside the owner's unsaved draft", { ...clean, version: 4, hasDraft: true }, true],
+    ["one the page shows", { ...clean, version: 4, basedOn: 4, graph: agents }, true],
+    [
+      "one the owner has changed since",
+      { ...clean, version: 4, basedOn: 4, hasDraft: true },
+      false,
+    ],
+    ["one with a newer version after it", { ...clean, version: 5, basedOn: 5 }, false],
+  ])("shows or hides %s", (_name, page, shown) => {
+    expect(isNews(agents, 4, page)).toBe(shown);
   });
 });

@@ -24,6 +24,8 @@ export const flowChat: FlowChatWords = {
   saved: "エージェントがこのフローをバージョン {{version}} として保存しました",
   savedNotListed:
     "Host に保存されています。このページはまだ Host のバージョンを自動で表示できません。",
+  draftKept:
+    "保存していない変更はこのページに残っています。このバージョンを開くと置き換わりますが、「元に戻す」で戻せます。",
   sameAsPage: "このページのフローと同じです。",
   added: "追加: {{names}}。",
   changed: "変更: {{names}}。",

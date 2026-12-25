@@ -12,7 +12,8 @@ import { flowBoardRoute } from "../board/routes";
 import type { FlowSummary } from "../model/flow-store";
 import { flowRoute } from "../routes";
 import { UnreadableNotice } from "../unreadable-notice";
-import { useFlows } from "../use-flows";
+import { useFlowKeeper, useFlows, useFlowsOutOfReach } from "../use-flows";
+import { notReadWords } from "../words";
 import { NewFlowSheet } from "./new-flow";
 
 const NO_FLOWS: FlowSummary[] = [];
@@ -21,6 +22,8 @@ const NO_FLOWS: FlowSummary[] = [];
 export function FlowListScreen({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { data, error } = useFlows(serverId);
+  const onHost = useFlowKeeper(serverId) === "host";
+  const outOfReach = useFlowsOutOfReach(serverId);
   const flows = data ?? NO_FLOWS;
   const [adding, setAdding] = useState(false);
   const open = useCallback(() => setAdding(true), []);
@@ -37,19 +40,14 @@ export function FlowListScreen({ serverId }: { serverId: string }) {
     <PageLayout title={t("graphFlows.title")} actions={actions} testID="flow-list">
       <View style={styles.notes}>
         <Text style={styles.text}>{t("graphFlows.intro")}</Text>
-        <Text style={styles.text}>{t("graphFlows.device")}</Text>
+        <Text style={styles.text}>{t(onHost ? "graphFlows.host" : "graphFlows.device")}</Text>
       </View>
       <UnreadableNotice serverId={serverId} />
-      {error ? (
-        <Text style={styles.text} accessibilityRole="alert">
-          {error.message}
-        </Text>
-      ) : null}
-      {!data && !error ? <Text style={styles.text}>{t("graphFlows.loading")}</Text> : null}
+      <ListState error={error} outOfReach={outOfReach} loading={!data} />
       {flows.length ? (
         <SettingsCard testID="flow-list-rows">
           {flows.map((flow) => (
-            <FlowRow key={flow.id} serverId={serverId} flow={flow} />
+            <FlowRow key={flow.id} serverId={serverId} flow={flow} onHost={onHost} />
           ))}
         </SettingsCard>
       ) : null}
@@ -58,7 +56,39 @@ export function FlowListScreen({ serverId }: { serverId: string }) {
   );
 }
 
-function FlowRow({ serverId, flow }: { serverId: string; flow: FlowSummary }) {
+/** Why there is nothing to see yet, or why what is there may be out of date. */
+function ListState({
+  error,
+  outOfReach,
+  loading,
+}: {
+  error: Error | null;
+  outOfReach: boolean;
+  loading: boolean;
+}) {
+  const { t } = useTranslation();
+  const trouble = outOfReach
+    ? t("workspace.terminal.hostDisconnected")
+    : error && notReadWords(error, t);
+  if (trouble) {
+    return (
+      <Text style={styles.trouble} accessibilityRole="alert">
+        {trouble}
+      </Text>
+    );
+  }
+  return loading ? <Text style={styles.text}>{t("graphFlows.loading")}</Text> : null;
+}
+
+function FlowRow({
+  serverId,
+  flow,
+  onHost,
+}: {
+  serverId: string;
+  flow: FlowSummary;
+  onHost: boolean;
+}) {
   const { t } = useTranslation();
   const edit = useCallback(
     () => router.navigate(flowRoute(serverId, flow.id)),
@@ -68,23 +98,34 @@ function FlowRow({ serverId, flow }: { serverId: string; flow: FlowSummary }) {
     () => router.navigate(flowBoardRoute(serverId, flow.id)),
     [flow.id, serverId],
   );
-  const { version } = flow;
+  const { damage, hasDraft, version } = flow;
+  // The Host gives a flow that has no readable version at all the number 0.
+  const numbered = version ? t("graphFlows.version", { version }) : null;
+  const hint = damage
+    ? [numbered, damage].filter(Boolean).join(". ")
+    : (numbered ?? t("graphFlows.neverSaved"));
+  const unchecked = !onHost && version !== null && version > 1;
   return (
     <SettingsRow
       label={flow.name || t("graphFlows.unnamed")}
-      hint={version === null ? t("graphFlows.neverSaved") : t("graphFlows.version", { version })}
+      hint={hint}
       testID={`flow-row-${flow.id}`}
     >
       <View style={styles.actions}>
-        {version !== null && version > 1 ? (
-          <StatusBadge label={t("graphFlows.unchecked")} size="xs" />
+        {hasDraft ? (
+          <StatusBadge label={t("graphFlows.unsaved")} variant="warning" size="xs" />
         ) : null}
-        <Button size="sm" variant="secondary" onPress={edit} testID={`flow-edit-${flow.id}`}>
-          {t("graphFlows.edit")}
-        </Button>
-        <Button size="sm" variant="secondary" onPress={board} testID={`flow-board-${flow.id}`}>
-          {t("graphFlows.board")}
-        </Button>
+        {unchecked ? <StatusBadge label={t("graphFlows.unchecked")} size="xs" /> : null}
+        {damage && !hasDraft ? null : (
+          <>
+            <Button size="sm" variant="secondary" onPress={edit} testID={`flow-edit-${flow.id}`}>
+              {t("graphFlows.edit")}
+            </Button>
+            <Button size="sm" variant="secondary" onPress={board} testID={`flow-board-${flow.id}`}>
+              {t("graphFlows.board")}
+            </Button>
+          </>
+        )}
       </View>
     </SettingsRow>
   );
@@ -93,5 +134,10 @@ function FlowRow({ serverId, flow }: { serverId: string; flow: FlowSummary }) {
 const styles = StyleSheet.create((theme) => ({
   notes: { gap: theme.spacing[1], marginBottom: theme.spacing[4] },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
+  trouble: {
+    marginBottom: theme.spacing[4],
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.base,
+  },
   actions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
 }));

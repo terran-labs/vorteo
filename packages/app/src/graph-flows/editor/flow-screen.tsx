@@ -27,14 +27,15 @@ import { FlowWorkSection } from "../board/work-section";
 import { itemAt } from "../model/draft";
 import type { SavedGraph } from "../model/engine";
 import { flowsRoute } from "../routes";
+import type { OpenFlow } from "../model/flow-store";
 import {
+  useFlowKeeper,
   useFlowProblems,
+  useFlowsOutOfReach,
   useFlowVersion,
-  useFlowVersions,
   useOpenFlow,
-  type OpenFlow,
 } from "../use-flows";
-import { itemTitle, notStoredWords, problemWords } from "../words";
+import { itemTitle, notReadWords, notStoredWords, problemWords } from "../words";
 import { FlowDiagram } from "./diagram";
 import {
   FlowChat,
@@ -48,21 +49,32 @@ import { FlowStatus, NotStoredNotice } from "./flow-status";
 import { FlowSettings, ItemPanel } from "./item-panel";
 import { FlowOutline } from "./outline";
 import { useFlowEditor, type FlowEditor } from "./use-flow-editor";
+import { useSavedVersions } from "./use-newest-version";
 
 const ThemedMore = withUnistyles(MoreHorizontal);
-const NO_VERSIONS: number[] = [];
 
 /** One flow: its outline and its fields, ready to change. */
 export function FlowScreen({ serverId, flowId }: { serverId: string; flowId: string }) {
   const { t } = useTranslation();
   const { data, error } = useOpenFlow(serverId, flowId);
+  const outOfReach = useFlowsOutOfReach(serverId);
+  const keeper = useFlowKeeper(serverId);
   const back = useCallback(() => router.navigate(flowsRoute(serverId)), [serverId]);
   const graph = data?.draft?.graph ?? data?.newest;
   if (data && graph) {
-    return <FlowPage serverId={serverId} open={data} graph={graph} onBack={back} />;
+    return (
+      <FlowPage
+        key={`${keeper}:${flowId}`}
+        serverId={serverId}
+        open={data}
+        graph={graph}
+        onBack={back}
+      />
+    );
   }
   let words = t(data ? "graphFlows.missing" : "graphFlows.loading");
-  if (error) words = error.message;
+  if (outOfReach) words = t("workspace.terminal.hostDisconnected");
+  else if (error) words = notReadWords(error, t);
   return (
     <PageLayout title={t("graphFlows.title")} onBack={back} headerTitle>
       <Text style={styles.text}>{words}</Text>
@@ -90,7 +102,7 @@ function FlowPage({
   const compact = useIsCompactFormFactor();
   const editor = useFlowEditor(serverId, open, opened);
   const { select } = editor;
-  const versions = useFlowVersions(serverId, opened.id).data ?? NO_VERSIONS;
+  const saved = useSavedVersions(serverId, editor);
   const [viewing, setViewing] = useState<number | null>(null);
   const older = useFlowVersion(serverId, opened.id, viewing).data;
   const readOnly = viewing !== null;
@@ -108,12 +120,24 @@ function FlowPage({
     setViewing(null);
     setPane("flow");
   }, [setPane]);
-  const marks = useProposalMarks(editor, showFlow);
+  const marks = useProposalMarks(serverId, editor, showFlow);
   const shared = { serverId, editor, graph, problems, readOnly };
-  const blocked = problems.length > 0;
+  const outOfReach = useFlowsOutOfReach(serverId);
+  // The Host would refuse a flow that did not start from its newest version.
+  const blocked = problems.length > 0 || outOfReach || saved.newer !== null;
+  const next = (saved.newest ?? 0) + 1;
   const actions = useMemo(
-    () => <FlowActions editor={editor} blocked={blocked} readOnly={readOnly} compact={compact} />,
-    [blocked, compact, editor, readOnly],
+    () => (
+      <FlowActions
+        serverId={serverId}
+        editor={editor}
+        next={next}
+        blocked={blocked}
+        readOnly={readOnly}
+        compact={compact}
+      />
+    ),
+    [blocked, compact, editor, next, readOnly, serverId],
   );
   const paneSwitch = useMemo(
     () => <PaneSwitch pane={pane} onChange={setPane} compact={compact} />,
@@ -136,7 +160,7 @@ function FlowPage({
       <FlowChat
         serverId={serverId}
         editor={editor}
-        newest={versions.at(-1) ?? null}
+        newest={saved.newest}
         viewing={viewing}
         onView={view}
         onOpenProposal={marks.open}
@@ -163,7 +187,7 @@ function FlowPage({
       fullWidth
       testID="flow-editor"
     >
-      <FlowStatus {...shared} versions={versions} viewing={viewing} onView={view} />
+      <FlowStatus {...shared} saved={saved} viewing={viewing} onView={view} />
       <FlowSections {...shared} marks={marks} compact={compact} />
     </PageLayout>
   );
@@ -196,10 +220,18 @@ function FlowSections({
   const { editor, graph, problems, readOnly, serverId } = shared;
   const { profiles } = useAgentProfiles(serverId);
   const active = useIsFocused();
-  const marked = useMemo(
-    () => new Set(problems.flatMap((problem) => shapeOf(problem.place) ?? [])),
-    [problems],
-  );
+  const marked = useMemo(() => {
+    const words = new Map<string, string>();
+    for (const problem of problems) {
+      const shape = shapeOf(problem.place);
+      if (shape === null) continue;
+      const said = problemWords(problem, t);
+      const before = words.get(shape);
+      // Two sides of one shape often have the same problem.
+      if (!before?.includes(said)) words.set(shape, before ? `${before} ${said}` : said);
+    }
+    return words;
+  }, [problems, t]);
   const changed = readOnly ? undefined : marks.changed;
   return (
     <>
@@ -291,23 +323,26 @@ function ItemSheet(props: Shared) {
 }
 
 function FlowActions({
+  serverId,
   editor,
+  next,
   blocked,
   readOnly,
   compact,
 }: {
+  serverId: string;
   editor: FlowEditor;
+  /** The number a save would give the flow. */
+  next: number;
   blocked: boolean;
   readOnly: boolean;
   compact: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const [saving, setSaving] = useState(false);
-  const { basedOn, changed, graph, save: saveFlow } = editor;
-  const next = (basedOn ?? 0) + 1;
+  const onHost = useFlowKeeper(serverId) === "host";
+  const { changed, graph, save: saveFlow, saving } = editor;
   const save = useCallback(async () => {
-    setSaving(true);
     try {
       const result = await saveFlow();
       if (result.kind === "saved") {
@@ -321,15 +356,13 @@ function FlowActions({
       }
     } catch (error) {
       toast.error(notStoredWords(error, t));
-    } finally {
-      setSaving(false);
     }
   }, [saveFlow, t, toast]);
   const press = useCallback(() => void save(), [save]);
   const copy = useCallback(async () => {
     await Clipboard.setStringAsync(JSON.stringify(graph, null, 2));
-    toast.show(t("graphFlows.actions.copyHint"));
-  }, [graph, t, toast]);
+    toast.show(t(onHost ? "graphFlows.unreadable.copied" : "graphFlows.actions.copyHint"));
+  }, [graph, onHost, t, toast]);
   const copyJson = useCallback(() => void copy(), [copy]);
   return (
     <View style={styles.actions}>
@@ -365,7 +398,7 @@ function FlowActions({
         <DropdownMenuContent side="bottom" align="end" width={260}>
           <DropdownMenuItem
             onSelect={copyJson}
-            description={t("graphFlows.actions.copyHint")}
+            description={onHost ? undefined : t("graphFlows.actions.copyHint")}
             descriptionFull
           >
             {t("graphFlows.actions.copyJson")}

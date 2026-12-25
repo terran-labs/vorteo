@@ -6,11 +6,11 @@
 export const graphFlows = {
   title: "Graphs",
   intro: "A flow is a list of steps: who does each one, and what happens next.",
-  device: "Saved on this device. Saving to the Host arrives with the next install.",
-  rulesLater: "Rule checks arrive with the next install.",
+  device: "Saved on this device only. This Host does not keep or check flows.",
+  host: "Saved on the Host. Unsaved changes stay on this device.",
   unchecked: "Not yet checked by the Host",
   loading: "Loading flows…",
-  missing: "This flow is not on this device.",
+  missing: "This flow does not exist.",
   back: "All flows",
   version: "Version {{version}}",
   newest: "Version {{version}}, newest",
@@ -43,11 +43,16 @@ export const graphFlows = {
   notes: {
     saved: "Saved version {{version}}",
     discarded: "Your changes are gone. Undo brings them back.",
-    newer: "Version {{version}} was saved after you started. Your changes are kept here.",
+    newer:
+      "Version {{version}} is the newest now, and your changes did not start from it. They are kept here.",
+    newerFormat: "A newer Vorteo saved this flow. Update this app to open it.",
+    notOpened: "Version {{version}} is newer, but could not be opened: {{reason}}",
+    noSuchVersion: "This flow has no version {{version}}.",
     proposed: "The chat's changes are marked. Undo brings your own flow back.",
     readOnly: "You are looking at version {{version}}. It cannot be changed.",
     storageFull: "Not saved: this browser's storage is full.",
-    notKept: "Not saved on this device: {{reason}}",
+    notKept: "Not saved: {{reason}}",
+    onlyHere: "This flow is only on this device until you save it.",
     copyFirst: "Copy the flow as JSON before you leave. The next change tries again.",
     chatOff: "The chat works on the flow you are editing. You are looking at version {{version}}.",
     elsewhere:

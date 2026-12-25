@@ -4,12 +4,14 @@ import {
   type DraftWrite,
   type FlowChat,
   type FlowDraft,
+  type Keeper,
   type KeyedStorage,
   type Lock,
   type StoredDraft,
   type StoredFlow,
   type Unreadable,
 } from "./flow-storage";
+import { hostFlowStore, type SavedGraphClient } from "./host-store";
 import { formatProblems, type FlowProblem } from "./problems";
 import { deviceLock, deviceStorage } from "./shared-storage";
 import { STARTER_FLOWS } from "./starters";
@@ -19,6 +21,17 @@ export interface FlowSummary {
   name: string;
   /** The newest saved version; null for a flow that is only a draft. */
   version: number | null;
+  /** This device holds changes to it that are not saved. */
+  hasDraft: boolean;
+  /** Why the newest version cannot be read, in the Host's words. */
+  damage?: string;
+}
+
+/** What the editor starts from. */
+export interface OpenFlow {
+  newest: SavedGraph | null;
+  /** Its stamp is null when it is not stored yet, as with a starter that was never saved. */
+  draft: (FlowDraft & { stamp: string | null }) | null;
 }
 
 export type SaveResult =
@@ -27,9 +40,11 @@ export type SaveResult =
   | { kind: "newer-version"; version: number }
   | { kind: "problems"; problems: FlowProblem[] };
 
-/** Where saved flows live. A daemon that serves them becomes a second implementation. */
+/** Where saved flows live: on the Host, or on this device where a Host does not keep them. */
 export interface FlowStore {
+  keeper: Keeper;
   list(): Promise<FlowSummary[]>;
+  open(id: string): Promise<OpenFlow>;
   /** One version, or the newest. */
   get(id: string, version?: number): Promise<SavedGraph | null>;
   versions(id: string): Promise<number[]>;
@@ -51,17 +66,24 @@ export function deviceFlowStore(storage: KeyedStorage, lock: Lock, serverId: str
   const stored = flowStorage(storage, lock, serverId);
   const versionsFor = async (id: string) => versionsOf(await stored.flow(id));
   return {
+    keeper: "device",
     async list() {
       const flows = await stored.flows();
       const starters = STARTER_FLOWS.filter(({ id }) => !flows.some((flow) => flow.id === id));
       return [
-        ...starters.map(({ id, name, version }) => ({ id, name, version })),
+        ...starters.map(({ id, name, version }) => ({ id, name, version, hasDraft: false })),
         ...flows.flatMap((flow) => {
           const newest = versionsOf(flow).at(-1);
           const shown = newest ?? flow.draft?.graph;
-          return shown ? [{ id: flow.id, name: shown.name, version: newest?.version ?? null }] : [];
+          if (!shown) return [];
+          const version = newest?.version ?? null;
+          return [{ id: flow.id, name: shown.name, version, hasDraft: flow.draft !== null }];
         }),
       ];
+    },
+    async open(id) {
+      const flow = await stored.flow(id);
+      return { newest: versionsOf(flow).at(-1) ?? null, draft: flow.draft };
     },
     async get(id, version) {
       const versions = await versionsFor(id);
@@ -88,35 +110,46 @@ export function deviceFlowStore(storage: KeyedStorage, lock: Lock, serverId: str
   };
 }
 
-export function flowStoreFor(serverId: string): FlowStore {
-  return deviceFlowStore(deviceStorage, deviceLock, serverId);
+export type { FlowDraft, Keeper, StoredDraft, Unreadable };
+
+/** Which Host a flow belongs to, and who keeps its saved versions. */
+export interface FlowHome {
+  serverId: string;
+  keeper: Keeper;
 }
 
-export type { FlowDraft, StoredDraft, Unreadable };
+function onDevice(serverId: string, keeper?: Keeper) {
+  return flowStorage(deviceStorage, deviceLock, serverId, keeper);
+}
 
-function onDevice(serverId: string) {
-  return flowStorage(deviceStorage, deviceLock, serverId);
+export function flowStoreFor(
+  { serverId, keeper }: FlowHome,
+  client: () => SavedGraphClient,
+): FlowStore {
+  return keeper === "host"
+    ? hostFlowStore(client, onDevice(serverId, keeper))
+    : deviceFlowStore(deviceStorage, deviceLock, serverId);
 }
 
 /** Unfinished changes stay on this device, wherever versions are saved. */
-export async function readFlowDraft(serverId: string, id: string): Promise<StoredDraft | null> {
-  return (await onDevice(serverId).flow(id)).draft;
+export async function readFlowDraft(home: FlowHome, id: string): Promise<StoredDraft | null> {
+  return (await onDevice(home.serverId, home.keeper).flow(id)).draft;
 }
 
 /** `mine` is the stamp of the draft as this writer last saw it; null for none. */
 export function writeFlowDraft(
-  serverId: string,
+  home: FlowHome,
   id: string,
   draft: FlowDraft | null,
   mine: string | null,
 ): Promise<DraftWrite> {
-  return onDevice(serverId).writeDraft(id, draft, mine);
+  return onDevice(home.serverId, home.keeper).writeDraft(id, draft, mine);
 }
 
 /** A new flow, with an identity of its own even when its id was used before. */
-export async function startFlow(serverId: string, graph: SavedGraph): Promise<void> {
+export async function startFlow(home: FlowHome, graph: SavedGraph): Promise<void> {
   const isStarter = STARTER_FLOWS.some(({ id }) => id === graph.id);
-  if (isStarter || !(await onDevice(serverId).startFlow(graph))) {
+  if (isStarter || !(await onDevice(home.serverId, home.keeper).startFlow(graph))) {
     throw new Error(`The flow ${graph.id} exists already.`);
   }
 }

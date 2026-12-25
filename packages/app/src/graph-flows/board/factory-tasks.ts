@@ -72,6 +72,7 @@ export function factoryTasks(reads: FactoryReads): FlowTask[] {
         threads: issue.agents,
         pull: issue.pr,
         url: issue.url || null,
+        run: null,
       };
     });
   return [...open, ...finishedTasks(reads, new Set(issues.map((issue) => issue.number)))];
@@ -142,6 +143,7 @@ function finishedTasks(
       threads: [],
       pull: site && pr !== null ? { number: pr, url: `${site}/pull/${pr}`, checks: null } : null,
       url: site ? `${site}/issues/${issue}` : null,
+      run: null,
     });
   }
   return [...finished.values()];

@@ -1,4 +1,6 @@
-import { useCallback } from "react";
+import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { TFunction } from "i18next";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -6,7 +8,13 @@ import { StatusMark } from "@/components/status-mark";
 import { ExternalLink } from "@/components/ui/external-link";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
+import { runWentWrong } from "@/graph-runs/model";
+import { openGraphRun } from "@/graph-runs/routes";
+import { useGraphRunRequest } from "@/graph-runs/use-graph-runs";
+import { runStateWords } from "@/graph-runs/words";
+import { useTimeAgo } from "@/hooks/use-time-ago";
 import { factoryAgentMarkState, factoryAgentStatusKey } from "@/screens/factory/queue";
+import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -30,24 +38,29 @@ export function TaskCard({
   /** The host whose flow this is; a thread without a host of its own runs there. */
   serverId: string;
 }) {
-  const { url } = task;
+  const { url, run } = task;
+  const runId = run?.runId;
   const open = useCallback(() => {
-    if (url) void openExternalUrl(url).catch(console.error);
-  }, [url]);
+    if (runId) openGraphRun({ serverId, runId });
+    else if (url) void openExternalUrl(url).catch(console.error);
+  }, [runId, serverId, url]);
+  const opens = Boolean(url || runId);
+  const titleStyle = [styles.title, opens ? styles.titleLink : null];
   return (
     <View style={[styles.card, stripeStyles[tone]]} testID={`flow-task-${task.key}`}>
       <PressHighlight
         onPress={open}
-        disabled={!url}
-        accessibilityRole={url ? "link" : undefined}
+        disabled={!opens}
+        accessibilityRole={opens ? "link" : undefined}
         style={styles.titleRow}
       >
         {task.label ? <Text style={styles.label}>{task.label}</Text> : null}
-        <Text style={[styles.title, url ? styles.titleLink : null]} numberOfLines={2}>
-          {task.title}
+        <Text style={titleStyle} numberOfLines={2}>
+          {run ? <RunTitle run={run} title={task.title} serverId={serverId} /> : task.title}
         </Text>
       </PressHighlight>
-      <Reason task={task} />
+      {run ? <RunFacts run={run} /> : null}
+      <Reason task={task} elsewhere={tone === "elsewhere"} serverId={serverId} />
       <Meta task={task} />
       {task.threads.length ? (
         <View style={styles.row}>
@@ -60,18 +73,102 @@ export function TaskCard({
   );
 }
 
-function Reason({ task }: { task: FlowTask }) {
+/** What the run was asked to do. One that ended is asked for it only once its card shows. */
+function RunTitle({
+  run,
+  title,
+  serverId,
+}: {
+  run: GraphRunSummary;
+  title: string | null;
+  serverId: string;
+}) {
   const { t } = useTranslation();
-  const { reason, at } = task;
-  if (!reason && at !== "needs-input") return null;
-  let text = t("flowBoard.noReason");
-  if (reason?.kind === "review") text = t("flowBoard.reviewReason");
-  else if (reason) text = reason.text;
+  const request = useGraphRunRequest(serverId, run.state === "ended" ? run.runId : null);
+  return request ?? title ?? t("graphRuns.untitled");
+}
+
+/** How a run stands, and since when. */
+function RunFacts({ run }: { run: GraphRunSummary }) {
+  const { t } = useTranslation();
+  const { startedAt, endedAt } = run;
+  const at = endedAt ?? startedAt;
+  const date = useMemo(() => {
+    const time = Date.parse(at ?? "");
+    return Number.isFinite(time) ? new Date(time) : null;
+  }, [at]);
+  const time = useTimeAgo(date);
+  const words = runStateWords(run, t);
+  // Its column says it needs input, and "Ended 5m ago" says a plain end.
+  const said =
+    run.state === "needs-input" || (date !== null && words === t("graphRuns.state.ended"));
   return (
-    <Text style={styles.reason} numberOfLines={5}>
-      {text}
-    </Text>
+    <View style={styles.row}>
+      {words && !said ? (
+        <StatusBadge size="xs" variant={runWentWrong(run) ? "error" : "muted"} label={words} />
+      ) : null}
+      {date ? (
+        <Text style={styles.pull}>
+          {t(endedAt ? "graphRuns.endedAt" : "graphRuns.startedAt", { time })}
+        </Text>
+      ) : null}
+    </View>
   );
+}
+
+function reasonWords({ reason, at }: FlowTask, t: TFunction): string | null {
+  switch (reason?.kind) {
+    case "said":
+      return reason.text;
+    case "review":
+      return t("flowBoard.reviewReason");
+    case "asks":
+      return reason.step ? t("flowBoard.asksAt", { step: reason.step }) : t("flowBoard.asks");
+    case "room":
+      return t("flowBoard.waitsForRoom", { step: reason.step });
+    case "also":
+      return t("flowBoard.alsoAt", { steps: reason.steps.join(", ") });
+    case "damaged":
+      return t("graphRuns.damagedTitle");
+    case "unread":
+      return t("flowBoard.stepUnread");
+    default:
+      return at === "needs-input" ? t("flowBoard.noReason") : null;
+  }
+}
+
+/** The question a run asks, once this app has loaded the thread it is asked in. */
+function useRunQuestion({ reason, run }: FlowTask, serverId: string): string | null {
+  const questionId = reason?.kind === "asks" ? reason.questionId : null;
+  const agentId = run?.startedByAgentId;
+  return useSessionStore((state) => {
+    if (!questionId || !agentId) return null;
+    const questions = state.sessions[serverId]?.agents.get(agentId)?.questions;
+    return questions?.find(({ id }) => id === questionId)?.question ?? null;
+  });
+}
+
+function Reason({
+  task,
+  elsewhere,
+  serverId,
+}: {
+  task: FlowTask;
+  /** The flow has no column for the step the task is at. */
+  elsewhere: boolean;
+  serverId: string;
+}) {
+  const { t } = useTranslation();
+  const { at } = task;
+  const question = useRunQuestion(task, serverId);
+  const gone =
+    elsewhere && typeof at === "object" ? t("flowBoard.stepGone", { step: at.step }) : null;
+  const lines = [gone, reasonWords(task, t), question].filter(Boolean);
+  return lines.length ? (
+    <Text style={styles.reason} numberOfLines={5}>
+      {lines.join("\n")}
+    </Text>
+  ) : null;
 }
 
 function Meta({ task }: { task: FlowTask }) {

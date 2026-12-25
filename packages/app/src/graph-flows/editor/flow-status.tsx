@@ -9,9 +9,10 @@ import type { SavedGraph } from "../model/engine";
 import type { FlowProblem } from "../model/problems";
 import { cannotRunYet, flowSteps } from "../model/steps";
 import { UnreadableNotice } from "../unreadable-notice";
-import { useFlowVersion } from "../use-flows";
-import { notStoredWords } from "../words";
+import { useFlowKeeper, useFlowsOutOfReach } from "../use-flows";
+import { notReadWords, notStoredWords, problemWords } from "../words";
 import type { FlowEditor } from "./use-flow-editor";
+import type { SavedVersions } from "./use-newest-version";
 import { VersionMenu } from "./versions";
 
 interface StatusProps {
@@ -19,7 +20,7 @@ interface StatusProps {
   editor: FlowEditor;
   graph: SavedGraph;
   problems: readonly FlowProblem[];
-  versions: readonly number[];
+  saved: SavedVersions;
   /** The older version on screen, or null for the one being edited. */
   viewing: number | null;
   onView: (version: number | null) => void;
@@ -28,20 +29,33 @@ interface StatusProps {
 /** Which version this is, what is unsaved, and what still stands in the way. */
 export function FlowStatus(props: StatusProps) {
   const { t } = useTranslation();
-  const { versions, viewing } = props;
-  const newest = versions.at(-1) ?? null;
+  const { graph, problems, saved, serverId, viewing } = props;
+  const onHost = useFlowKeeper(serverId) === "host";
+  const outOfReach = useFlowsOutOfReach(serverId);
+  // The items say what is wrong with them. An empty flow says so in its outline.
+  const whole = graph.items.length ? problems.filter(({ place }) => place === null) : [];
+  let kept = t("graphFlows.device");
+  if (onHost) kept = t(saved.newest === null ? "graphFlows.notes.onlyHere" : "graphFlows.host");
   return (
     <View style={styles.status}>
-      <StatusBadges {...props} newest={newest} />
+      <StatusBadges {...props} onHost={onHost} />
+      {outOfReach ? (
+        <Text style={styles.warning} accessibilityRole="alert">
+          {t("workspace.terminal.hostDisconnected")}
+        </Text>
+      ) : null}
       <UnreadableNotice serverId={props.serverId} flowId={props.graph.id} />
       {viewing === null ? (
-        <DraftNotices {...props} newest={newest} />
+        <DraftNotices {...props} />
       ) : (
         <OldVersionNotice {...props} viewing={viewing} />
       )}
-      <Text style={styles.text}>
-        {t("graphFlows.device")} {t("graphFlows.rulesLater")}
-      </Text>
+      {whole.map((problem) => (
+        <Text key={`${problem.field}:${problem.reason}`} style={styles.problem}>
+          {problemWords(problem, t)}
+        </Text>
+      ))}
+      <Text style={styles.text}>{kept}</Text>
     </View>
   );
 }
@@ -50,11 +64,11 @@ function StatusBadges({
   editor,
   graph,
   problems,
-  versions,
+  saved: { newest, versions },
   viewing,
   onView,
-  newest,
-}: StatusProps & { newest: number | null }) {
+  onHost,
+}: StatusProps & { onHost: boolean }) {
   const { t } = useTranslation();
   const later = useMemo(
     () => flowSteps(graph).filter(({ step }) => cannotRunYet(step)).length,
@@ -66,7 +80,9 @@ function StatusBadges({
     <View style={styles.line}>
       <VersionMenu versions={versions} viewing={viewing} onView={onView} />
       {unsaved ? <StatusBadge label={t("graphFlows.unsaved")} variant="warning" /> : null}
-      {newest !== null && !unsaved ? <StatusBadge label={t("graphFlows.unchecked")} /> : null}
+      {newest !== null && !unsaved && !onHost ? (
+        <StatusBadge label={t("graphFlows.unchecked")} />
+      ) : null}
       {unfinished ? (
         <StatusBadge
           label={t("graphFlows.notes.problems", { count: unfinished })}
@@ -130,42 +146,48 @@ function OldVersionNotice({ editor, graph, viewing, onView }: StatusProps & { vi
 }
 
 /** Why Save is off, a version saved meanwhile, and the way back to the saved flow. */
-function DraftNotices({
-  serverId,
-  editor,
-  graph,
-  problems,
-  newest,
-}: StatusProps & { newest: number | null }) {
+function DraftNotices({ editor, problems, saved: { newest, newer } }: StatusProps) {
   const { t } = useTranslation();
   const toast = useToast();
-  const { basedOn, changed, rebase, replace } = editor;
-  const saved = useFlowVersion(serverId, graph.id, changed ? newest : null).data;
+  const { changed, rebase, saved, saving, take } = editor;
+  const back = newer ? newer.graph : saved;
   const discard = useCallback(() => {
-    if (!saved) return;
-    replace(saved);
-    rebase(saved.version);
+    if (!back) return;
+    take(back);
     toast.show(t("graphFlows.notes.discarded"));
-  }, [rebase, replace, saved, t, toast]);
+  }, [back, t, take, toast]);
   const keepMine = useCallback(() => {
-    if (newest !== null) rebase(newest);
-  }, [newest, rebase]);
+    if (newer) rebase(newer.version, newer.graph);
+  }, [newer, rebase]);
+  const notOpened = newer?.error ? (
+    <Text style={styles.warning}>
+      {t("graphFlows.notes.notOpened", {
+        version: newer.version,
+        reason: notReadWords(newer.error, t),
+      })}
+    </Text>
+  ) : null;
   if (newest !== null && !changed) {
-    return <Text style={styles.text}>{t("graphFlows.notes.noChanges", { version: newest })}</Text>;
+    return (
+      notOpened ?? (
+        <Text style={styles.text}>{t("graphFlows.notes.noChanges", { version: newest })}</Text>
+      )
+    );
   }
   return (
     <View style={styles.line}>
-      {newest !== null && newest !== basedOn ? (
+      {newer ? (
         <>
-          <Text style={styles.text}>{t("graphFlows.notes.newer", { version: newest })}</Text>
+          <Text style={styles.text}>{t("graphFlows.notes.newer", { version: newer.version })}</Text>
           <Button size="sm" variant="secondary" onPress={keepMine}>
             {t("graphFlows.actions.keepMine")}
           </Button>
         </>
       ) : null}
+      {notOpened}
       {problems.length ? <Text style={styles.text}>{t("graphFlows.notes.cannotSave")}</Text> : null}
-      {saved ? (
-        <Button size="sm" variant="ghost" onPress={discard}>
+      {back ? (
+        <Button size="sm" variant="ghost" onPress={discard} disabled={saving}>
           {t("graphFlows.actions.discard")}
         </Button>
       ) : null}
@@ -178,5 +200,6 @@ const styles = StyleSheet.create((theme) => ({
   notStored: { gap: theme.spacing[2] },
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
   text: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  problem: { flexShrink: 1, color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
   warning: { flexShrink: 1, color: theme.colors.statusWarning, fontSize: theme.fontSize.sm },
 }));

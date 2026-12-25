@@ -22,8 +22,8 @@ export interface FlowDiagramProps {
   profiles: readonly AgentProfile[] | null;
   selected: FlowPath | null;
   onSelect: (path: FlowPath) => void;
-  /** Places to mark as needing attention, such as unfinished items. */
-  marked?: ReadonlySet<string>;
+  /** What is wrong, by place. It stands in for what the item says about itself. */
+  marked?: ReadonlyMap<string, string>;
   /** Places to mark as changed, such as by a proposal. */
   changed?: ReadonlySet<string>;
   /** Where a run stands, by place. */
@@ -58,7 +58,7 @@ export function FlowDiagram({
         box={box}
         profiles={profiles}
         selected={samePath(selected, box.path)}
-        marked={marked?.has(place) ?? false}
+        problem={marked?.get(place)}
         changed={changed?.has(place) ?? false}
         state={states?.get(place)}
         onSelect={onSelect}
@@ -154,7 +154,7 @@ interface BoxProps {
   box: DiagramBox;
   profiles: readonly AgentProfile[] | null;
   selected: boolean;
-  marked: boolean;
+  problem: string | undefined;
   changed: boolean;
   state: PlaceState | undefined;
   onSelect: (path: FlowPath) => void;
@@ -162,12 +162,15 @@ interface BoxProps {
 
 function DiagramBoxView(props: BoxProps) {
   const { t } = useTranslation();
-  const { box, profiles, onSelect, selected, state } = props;
+  const { box, problem, profiles, onSelect, selected, state } = props;
   const { item, look, x, y, width, height, path } = box;
   const press = useCallback(() => onSelect(path), [onSelect, path]);
   const title = look === "label" ? box.name || t("graphFlows.unnamed") : itemTitle(item, t);
   const says = look === "frame" || (look === "node" && item.kind === "step");
-  const detail = says ? itemDetail(item, profiles, t) : "";
+  const about = says ? itemDetail(item, profiles, t) : "";
+  const detail = says && problem ? problem : about;
+  // A name on a line belongs to its shape, which says what is wrong with it.
+  const spoken = [title, about, look === "label" ? "" : problem].filter(Boolean).join(", ");
   const position = useMemo(
     () => ({ position: "absolute" as const, left: x, top: y, width, height }),
     [height, width, x, y],
@@ -175,7 +178,7 @@ function DiagramBoxView(props: BoxProps) {
   return (
     <PressHighlight
       accessibilityRole="button"
-      accessibilityLabel={detail ? `${title}, ${detail}` : title}
+      accessibilityLabel={spoken}
       accessibilityState={selected ? SELECTED : NOT_SELECTED}
       onPress={press}
       style={[position, ...boxStyles(props)]}
@@ -190,7 +193,7 @@ function DiagramBoxView(props: BoxProps) {
           {title}
         </Text>
         {detail ? (
-          <Text style={styles.detail} numberOfLines={1}>
+          <Text style={problem ? styles.problem : styles.detail} numberOfLines={1}>
             {detail}
           </Text>
         ) : null}
@@ -205,14 +208,14 @@ function titleStyle(look: DiagramBox["look"]) {
 }
 
 /** A name on a line stays quiet; every other box shows a change, a problem and the selection. */
-function boxStyles({ box, selected, marked, changed }: BoxProps) {
+function boxStyles({ box, selected, problem, changed }: BoxProps) {
   if (box.look === "label") return [styles.label];
   return [
     styles[box.look],
     styles.hover,
     box.item.kind === "end" && styles.end,
     changed && styles.changed,
-    marked && styles.marked,
+    problem !== undefined && styles.marked,
     selected && styles.selected,
   ];
 }
@@ -266,6 +269,7 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "left",
   },
   frameTitle: {
+    flexShrink: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
@@ -276,4 +280,5 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
   },
   detail: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  problem: { flexShrink: 1, color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
 }));

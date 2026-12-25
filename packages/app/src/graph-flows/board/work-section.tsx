@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PLUGIN_SURFACE_MESSAGES } from "@/plugins/surface-contribution";
 import { SampleTag, SnapshotAge } from "@/screens/factory/overview-kit";
@@ -29,7 +30,10 @@ export interface FlowSectionProps {
 /** The work of one flow: every task it processes, in the column of the step it is at. */
 export function FlowWorkSection(props: FlowSectionProps) {
   return props.flow.id === FACTORY_ONE_ISSUE_ID ? (
-    <FactoryWork {...props} />
+    <>
+      <FactoryRuns {...props} />
+      <FactoryWork {...props} />
+    </>
   ) : (
     <GraphRunWork {...props} />
   );
@@ -39,16 +43,42 @@ function useSteps(flow: SavedGraph): FlowStep[] {
   return useMemo(() => flowSteps(flow).map(({ place, name }) => ({ id: place, name })), [flow]);
 }
 
-function GraphRunWork({ serverId, flow }: FlowSectionProps) {
+/** A flow's own runs. Until each was read once, what is missing would look like nothing there. */
+function GraphRunWork({ serverId, flow, active }: FlowSectionProps) {
   const { t } = useTranslation();
   const steps = useSteps(flow);
-  const list = useGraphRunTasks(flow.id);
+  const { list, read } = useGraphRunTasks({ serverId, flowId: flow.id, active });
+  const [readOnce, setReadOnce] = useState(false);
+  if (list.status === "ready" && !readOnce) setReadOnce(true);
+  let content = null;
+  if (readOnce) content = <TaskBoard steps={steps} list={list} serverId={serverId} />;
+  else if (read === "unavailable") content = <Note words={t("graphRuns.unavailable")} />;
+  else if (read === "offline") content = <Note words={t("workspace.terminal.hostDisconnected")} />;
+  else if (list.status === "loading") content = <SkeletonRows label={t("flowBoard.runs")} />;
+  const none = readOnce && list.tasks.length === 0 && !list.moreFinished;
   return (
     <WorkFrame list={list}>
-      {list.tasks.length === 0 ? <Text style={styles.text}>{t("flowBoard.noTasks")}</Text> : null}
-      <TaskBoard steps={steps} list={list} serverId={serverId} />
+      {none ? <Note words={t("flowBoard.noRuns")} /> : null}
+      {content}
     </WorkFrame>
   );
+}
+
+/** Runs of Factory's flow, apart from its issues. Nothing shows while there are none. */
+function FactoryRuns({ serverId, flow, active }: FlowSectionProps) {
+  const { t } = useTranslation();
+  const steps = useSteps(flow);
+  const { list, read } = useGraphRunTasks({ serverId, flowId: flow.id, active });
+  if (list.tasks.length === 0 && read !== "failed") return null;
+  return (
+    <WorkFrame list={list} title={t("flowBoard.runs")} testID="flow-runs-section">
+      {list.tasks.length > 0 ? <TaskBoard steps={steps} list={list} serverId={serverId} /> : null}
+    </WorkFrame>
+  );
+}
+
+function Note({ words }: { words: string }) {
+  return <Text style={styles.text}>{words}</Text>;
 }
 
 function FactoryWork({ serverId, flow, active }: FlowSectionProps) {
@@ -152,9 +182,14 @@ function WorkFrame({
   list,
   lead,
   badge,
+  title,
+  testID = "flow-work-section",
   children,
 }: {
   list: FlowTaskList | null;
+  /** The section's heading, for one beside the flow's own work. */
+  title?: string;
+  testID?: string;
   lead?: ReactNode;
   badge?: ReactNode;
   children: ReactNode;
@@ -171,12 +206,7 @@ function WorkFrame({
     [badge, updatedAt],
   );
   return (
-    <SettingsSection
-      title={t("flowBoard.work")}
-      trailing={trailing}
-      testID="flow-work-section"
-      flush
-    >
+    <SettingsSection title={title ?? t("flowBoard.work")} trailing={trailing} testID={testID} flush>
       <View style={styles.block}>
         {lead}
         {list?.message ? (

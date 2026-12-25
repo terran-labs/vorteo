@@ -3,11 +3,11 @@ import type { GraphFlowsWords } from "./en";
 export const graphFlows: GraphFlowsWords = {
   title: "그래프",
   intro: "플로는 단계 목록입니다. 누가 각 단계를 맡고 다음에 무엇을 할지 정합니다.",
-  device: "이 기기에 저장됩니다. Host에 저장하는 기능은 다음 설치 때 추가됩니다.",
-  rulesLater: "규칙 검사는 다음 설치 때 추가됩니다.",
+  device: "이 기기에만 저장됩니다. 이 Host는 플로를 보관하거나 검사하지 않습니다.",
+  host: "Host에 저장됩니다. 저장하지 않은 변경 사항은 이 기기에 남습니다.",
   unchecked: "아직 Host에서 검사하지 않음",
   loading: "플로 불러오는 중…",
-  missing: "이 플로는 이 기기에 없습니다.",
+  missing: "이 플로는 존재하지 않습니다.",
   back: "모든 플로",
   version: "버전 {{version}}",
   newest: "버전 {{version}}, 최신",
@@ -40,11 +40,16 @@ export const graphFlows: GraphFlowsWords = {
   notes: {
     saved: "버전 {{version}} 저장됨",
     discarded: "변경 사항을 되돌렸습니다. 실행 취소하면 다시 돌아옵니다.",
-    newer: "편집을 시작한 뒤 버전 {{version}}이 저장되었습니다. 변경 사항은 여기에 남아 있습니다.",
+    newer:
+      "지금은 버전 {{version}}이 최신이며, 변경 사항은 이 버전에서 시작한 것이 아닙니다. 변경 사항은 여기에 남아 있습니다.",
+    newerFormat: "더 새로운 Vorteo에서 저장한 플로입니다. 열려면 이 앱을 업데이트하세요.",
+    notOpened: "더 새로운 버전 {{version}}을 열 수 없습니다: {{reason}}",
+    noSuchVersion: "이 플로에는 버전 {{version}}이 없습니다.",
     proposed: "채팅이 바꾼 부분이 표시되어 있습니다. 실행 취소하면 원래 플로로 돌아갑니다.",
     readOnly: "버전 {{version}}을 보고 있습니다. 변경할 수 없습니다.",
     storageFull: "저장되지 않음: 이 브라우저의 저장 공간이 가득 찼습니다.",
-    notKept: "이 기기에 저장되지 않음: {{reason}}",
+    notKept: "저장되지 않음: {{reason}}",
+    onlyHere: "이 플로는 저장하기 전까지 이 기기에만 있습니다.",
     copyFirst: "나가기 전에 플로를 JSON으로 복사하세요. 다음 변경 때 다시 시도합니다.",
     chatOff: "채팅은 편집 중인 플로를 다룹니다. 지금은 버전 {{version}}을 보고 있습니다.",
     elsewhere:

@@ -9,8 +9,9 @@ import {
   type History,
 } from "../model/draft";
 import type { SavedGraph } from "../model/engine";
-import type { FlowDraft, SaveResult, StoredDraft } from "../model/flow-store";
-import { useFlowStore, useRefreshFlows, type OpenFlow } from "../use-flows";
+import type { FlowDraft, OpenFlow, SaveResult, StoredDraft } from "../model/flow-store";
+import { sameFlow } from "../model/problems";
+import { useFlowHome, useFlowStore, useRefreshFlows } from "../use-flows";
 import { useStoredDraft } from "./use-stored-draft";
 
 const DRAFT_DELAY_MS = 400;
@@ -20,9 +21,15 @@ export interface FlowEditor {
   selected: FlowPath | null;
   /** Changes when fields must read their text again, after an undo or a move. */
   epoch: number;
+  /** The version that a Save says it goes on from; null for none. */
   basedOn: number | null;
-  /** Whether the flow differs from the version it started from. */
+  /** The saved version the flow is compared with; null while there is none. */
+  saved: SavedGraph | null;
+  /** Whether the flow differs from it. */
   changed: boolean;
+  saving: boolean;
+  /** The version a refused Save named as the newest, until the flow counts from another one. */
+  conflict: number | null;
   canUndo: boolean;
   select(path: FlowPath | null): void;
   /** Changes fields in place. Edits with the same tag undo together. */
@@ -32,8 +39,12 @@ export interface FlowEditor {
   undo(): void;
   /** Puts another flow in the draft's place, as one step to undo. */
   replace(graph: SavedGraph): void;
-  /** Counts the draft as started from a newer version. */
-  rebase(version: number): void;
+  /** Puts a saved version in the draft's place, as one step to undo. Nothing is unsaved then. */
+  take(version: SavedGraph): void;
+  /** Takes a version saved elsewhere, unless there are changes here that it does not contain. */
+  follow(newest: SavedGraph): void;
+  /** Counts the draft as started from another version, whose content may not be known. */
+  rebase(version: number, saved: SavedGraph | null): void;
   save(): Promise<SaveResult>;
   /** The draft as another tab stored it, while the two differ. Neither replaces the other. */
   elsewhere: StoredDraft | null;
@@ -50,8 +61,8 @@ interface EditorState {
   selected: FlowPath | null;
   epoch: number;
   basedOn: number | null;
-  /** The saved version the draft is compared with. */
   saved: SavedGraph | null;
+  conflict: number | null;
 }
 
 function openState({ newest, draft }: OpenFlow, graph: SavedGraph): EditorState {
@@ -61,24 +72,40 @@ function openState({ newest, draft }: OpenFlow, graph: SavedGraph): EditorState 
     epoch: 0,
     basedOn: draft ? draft.basedOn : (newest?.version ?? null),
     saved: newest,
+    conflict: null,
+  };
+}
+
+/** The same item stays selected where the other flow still has one in its place. */
+function show(before: EditorState, history: History): EditorState {
+  const { epoch, selected } = before;
+  return {
+    ...before,
+    history,
+    selected: itemAt(history.graph, selected) ? selected : null,
+    epoch: epoch + 1,
   };
 }
 
 /** A flow being edited: its undo steps, what is selected, and a draft kept on this device. */
 export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGraph): FlowEditor {
+  const home = useFlowHome(serverId);
   const store = useFlowStore(serverId);
   const refresh = useRefreshFlows(serverId);
   const [state, setState] = useState(() => openState(open, graph));
-  const { history, basedOn, saved } = state;
+  const [saving, setSaving] = useState(false);
+  /** A starter as it came, which nobody has worked on. */
+  const [starter] = useState(() => (open.draft?.stamp === null ? graph : null));
+  const { history, basedOn, saved, conflict } = state;
   const current = history.graph;
-  const changed = useMemo(() => !saved || differs(saved, current), [current, saved]);
+  const changed = useMemo(() => !saved || !sameFlow(saved, current), [current, saved]);
 
   const {
     elsewhere,
     notKept,
     write: writeDraft,
     settle,
-  } = useStoredDraft(serverId, open.draft, current);
+  } = useStoredDraft(home, open.draft, current);
   /** The change the delay still holds. Only a write of it, or a save that took it, ends it. */
   const pending = useRef<(() => void) | null>(null);
   /** What is on screen, or was when the page was left. */
@@ -139,25 +166,40 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     (next: SavedGraph) => edit({ graph: { ...next, id: current.id }, path: null }),
     [current.id, edit],
   );
-  const undoLast = useCallback(
-    () =>
-      setState((before) => {
-        const next = undo(before.history);
-        const { selected } = before;
-        return {
-          ...before,
-          history: next,
-          selected: itemAt(next.graph, selected) ? selected : null,
-          epoch: before.epoch + 1,
-        };
-      }),
-    [],
-  );
+  const undoLast = useCallback(() => setState((before) => show(before, undo(before.history))), []);
   const rebase = useCallback(
-    (version: number) => setState((before) => ({ ...before, basedOn: version })),
+    (version: number, other: SavedGraph | null) =>
+      setState((before) => ({
+        ...before,
+        basedOn: version,
+        saved: other ?? before.saved,
+        conflict: null,
+      })),
     [],
   );
-  const save = useCallback(async () => {
+  const take = useCallback(
+    (version: SavedGraph) => {
+      setState((before) => show(before, commit(before.history, version)));
+      rebase(version.version, version);
+    },
+    [rebase],
+  );
+  const follow = useCallback(
+    (newest: SavedGraph) => {
+      const same = sameFlow(newest, current);
+      if (!same && changed && current !== starter) return;
+      setState((before) => {
+        // Changed since it was compared, so the next look decides.
+        if (before.history.graph !== current) return before;
+        const next = same
+          ? { ...before, history: { ...before.history, graph: newest, tag: null } }
+          : show(before, commit(before.history, newest));
+        return { ...next, basedOn: newest.version, saved: newest, conflict: null };
+      });
+    },
+    [changed, current, starter],
+  );
+  const saveNow = useCallback(async () => {
     // A save can be refused or fail, so until it is done the delayed draft stays on its way.
     const result = await store.save(current, basedOn);
     if (result.kind === "saved") {
@@ -165,7 +207,7 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
       // What was typed or undone while saving is now a draft of the new version. It is stored from
       // the screen, since an Undo to what the device held already is not on its way there.
       const later = latest.current;
-      const isDraft = later !== current && differs(result.graph, later);
+      const isDraft = later !== current && !sameFlow(result.graph, later);
       // The delayed draft is part of that, and would otherwise land after it.
       pending.current = null;
       const settled = send({ basedOn: version, graph: isDraft ? later : result.graph }, isDraft);
@@ -179,12 +221,24 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
             : before.history,
         basedOn: version,
         saved: result.graph,
+        conflict: null,
       }));
       await settled;
-      refresh();
     }
+    if (result.kind === "newer-version") {
+      setState((before) => ({ ...before, conflict: result.version }));
+    }
+    if (result.kind !== "problems") refresh();
     return result;
   }, [basedOn, current, refresh, send, store]);
+  const save = useCallback(async () => {
+    setSaving(true);
+    try {
+      return await saveNow();
+    } finally {
+      setSaving(false);
+    }
+  }, [saveNow]);
   const takeOther = useCallback(() => {
     if (!elsewhere) return;
     settle();
@@ -201,13 +255,18 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     selected: state.selected,
     epoch: state.epoch,
     basedOn,
+    saved,
     changed,
+    saving,
+    conflict,
     canUndo: history.past.length > 0,
     select,
     change,
     edit,
     undo: undoLast,
     replace,
+    take,
+    follow,
     rebase,
     save,
     elsewhere,
@@ -215,14 +274,4 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     takeOther,
     keepThis,
   };
-}
-
-/** Everything but the version number, which a save sets. */
-function differs(a: SavedGraph, b: SavedGraph): boolean {
-  return (
-    JSON.stringify(a.items) !== JSON.stringify(b.items) ||
-    a.name !== b.name ||
-    a.changesFiles !== b.changesFiles ||
-    a.spendingLimitTokens !== b.spendingLimitTokens
-  );
 }

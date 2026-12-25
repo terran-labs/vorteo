@@ -16,6 +16,7 @@ import { FlowConversation } from "./conversation";
 import {
   flowChange,
   flowContent,
+  isNews,
   latestFlowSource,
   otherAgentWrote,
   readProposal,
@@ -25,11 +26,16 @@ import { FlowChatStart } from "./start-box";
 import type { FlowThread } from "./attempt";
 import { sendFlowToThread, useFlowThread, useShownFlow } from "./use-flow-thread";
 
+/**
+ * Puts a flow the agent wrote in the editor, as one change the owner can undo. With a version, the
+ * editor opens what the Host has under that number instead.
+ */
+type OpenProposal = (graph: SavedGraph, savedVersion: number | null) => void;
+
 export interface FlowChatPanelProps {
   serverId: string;
   flow: ChatFlow;
-  /** Puts a flow the agent wrote in the editor, as one change the owner can undo. */
-  onOpenProposal: (graph: SavedGraph) => void;
+  onOpenProposal: OpenProposal;
 }
 
 /** A flow's chat: the thread this device started, its last proposal one press from the editor. */
@@ -165,7 +171,7 @@ function FlowThreadBody({
   serverId: string;
   flow: ChatFlow;
   thread: FlowThread;
-  onOpenProposal: (graph: SavedGraph) => void;
+  onOpenProposal: OpenProposal;
 }) {
   const active = useIsFocused();
   const { proposal, otherAgent } = useProposal(serverId, thread.agentId, flow.id);
@@ -195,15 +201,66 @@ function FlowProposalBar({
   flow: ChatFlow;
   proposal: FlowProposal | null;
   otherAgent: boolean;
-  onOpenProposal: (graph: SavedGraph) => void;
+  onOpenProposal: OpenProposal;
 }) {
   const { t } = useTranslation();
-  const graph = proposal?.kind === "flow" ? proposal.graph : null;
-  const open = useCallback(() => {
-    if (graph) onOpenProposal(graph);
-  }, [graph, onOpenProposal]);
+  const isShown = useMemo(
+    () => proposal?.kind === "flow" && isNews(proposal.graph, proposal.savedVersion, flow),
+    [flow, proposal],
+  );
+  if (proposal?.kind === "unreadable") {
+    return (
+      <View style={styles.bar}>
+        <Text style={styles.detail}>{t("flowChat.unreadable")}</Text>
+      </View>
+    );
+  }
+  if (!proposal || !isShown) return null;
+  const { graph, savedVersion } = proposal;
+  return (
+    <View style={styles.bar} testID="flow-chat-proposal">
+      <Text style={styles.barTitle}>
+        {savedVersion === null
+          ? t("flowChat.proposed")
+          : t("flowChat.saved", { version: savedVersion })}
+      </Text>
+      {/* Only an older Host, which cannot list its saved flows. */}
+      {savedVersion === null || flow.onHost ? null : (
+        <Text style={styles.detail}>{t("flowChat.savedNotListed")}</Text>
+      )}
+      <ProposalChange
+        flow={flow}
+        graph={graph}
+        hostVersion={flow.onHost ? savedVersion : null}
+        otherAgent={otherAgent}
+        onOpenProposal={onOpenProposal}
+      />
+    </View>
+  );
+}
+
+/** What the flow would change on the page, and the way to open it there. */
+function ProposalChange({
+  flow,
+  graph,
+  hostVersion,
+  otherAgent,
+  onOpenProposal,
+}: {
+  flow: ChatFlow;
+  graph: SavedGraph;
+  /** Set when the Host has it as this version. */
+  hostVersion: number | null;
+  otherAgent: boolean;
+  onOpenProposal: OpenProposal;
+}) {
+  const { t } = useTranslation();
+  const open = useCallback(
+    () => onOpenProposal(graph, hostVersion),
+    [graph, hostVersion, onOpenProposal],
+  );
   const difference = useMemo(() => {
-    if (!graph || flowContent(graph) === flowContent(flow.graph)) return null;
+    if (flowContent(graph) === flowContent(flow.graph)) return null;
     const { added, removed, changed } = flowChange(flow.graph, graph);
     const parts = [
       ...(added.length ? [t("flowChat.added", { names: added.join(", ") })] : []),
@@ -213,45 +270,26 @@ function FlowProposalBar({
     return parts.length ? parts.join(" ") : t("flowChat.reordered");
   }, [flow.graph, graph, t]);
 
-  if (!proposal) return null;
-  if (proposal.kind === "unreadable") {
-    return (
-      <View style={styles.bar}>
-        <Text style={styles.detail}>{t("flowChat.unreadable")}</Text>
-      </View>
-    );
-  }
-  const { savedVersion } = proposal;
-  if (difference === null && savedVersion === null) return null;
+  if (difference === null) return <Text style={styles.detail}>{t("flowChat.sameAsPage")}</Text>;
   return (
-    <View style={styles.bar} testID="flow-chat-proposal">
-      <Text style={styles.barTitle}>
-        {savedVersion === null
-          ? t("flowChat.proposed")
-          : t("flowChat.saved", { version: savedVersion })}
+    <>
+      <Text style={styles.detail} numberOfLines={3}>
+        {difference}
       </Text>
-      {/* Goes when the Host can list its saved flows and the page shows them by itself. */}
-      {savedVersion === null ? null : (
-        <Text style={styles.detail}>{t("flowChat.savedNotListed")}</Text>
-      )}
-      {difference === null ? (
-        <Text style={styles.detail}>{t("flowChat.sameAsPage")}</Text>
-      ) : (
-        <>
-          <Text style={styles.detail} numberOfLines={3}>
-            {difference}
-          </Text>
-          {otherAgent ? (
-            <Text style={styles.detail} testID="flow-chat-other-agent">
-              {t("flowChat.otherAgent")}
-            </Text>
-          ) : null}
-          <Button size="sm" onPress={open} style={styles.barAction} testID="flow-chat-open-flow">
-            {t("flowChat.openInEditor")}
-          </Button>
-        </>
-      )}
-    </View>
+      {hostVersion !== null && flow.hasDraft ? (
+        <Text style={styles.detail} testID="flow-chat-draft-kept">
+          {t("flowChat.draftKept")}
+        </Text>
+      ) : null}
+      {otherAgent ? (
+        <Text style={styles.detail} testID="flow-chat-other-agent">
+          {t("flowChat.otherAgent")}
+        </Text>
+      ) : null}
+      <Button size="sm" onPress={open} style={styles.barAction} testID="flow-chat-open-flow">
+        {t("flowChat.openInEditor")}
+      </Button>
+    </>
   );
 }
 

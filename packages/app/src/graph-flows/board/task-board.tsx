@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
@@ -17,9 +18,22 @@ import type { FlowTaskList } from "./tasks";
 
 interface ShownColumn extends BoardColumn {
   title: string;
-  /** How many tasks it holds, or a dash while that is not known. */
+  /** How many tasks it holds, with a plus when there are more, or a dash while not known. */
   count: string;
   tone: ColumnTone;
+}
+
+function countOf({ known, more, tasks }: BoardColumn): string {
+  if (!known || (more && tasks.length === 0)) return "—";
+  return `${tasks.length}${more ? "+" : ""}`;
+}
+
+/** What a column says in place of, or below, its cards. */
+function columnNote({ known, more, tasks }: BoardColumn, t: TFunction): string | null {
+  if (!known) return t("flowBoard.notKnown");
+  if (more && tasks.length === 0) return t("flowBoard.noneListed");
+  if (more) return t("flowBoard.olderHidden", { number: tasks.length });
+  return tasks.length === 0 ? t("projectFactory.board.empty") : null;
 }
 
 interface BoardProps {
@@ -42,7 +56,7 @@ export function TaskBoard({
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
-  const { tasks, waitingKnown } = list;
+  const { tasks, waitingKnown, moreFinished } = list;
   const columns = useMemo(() => {
     const names = {
       "needs-input": t("flowBoard.columns.needsInput"),
@@ -51,14 +65,13 @@ export function TaskBoard({
       finished: t("flowBoard.columns.finished"),
     };
     let stepIndex = 0;
-    return boardColumns(steps, tasks, waitingKnown).map((column): ShownColumn => {
+    return boardColumns(steps, { tasks, waitingKnown, moreFinished }).map((column): ShownColumn => {
       const tone = columnTone(column.kind, stepIndex);
       if (column.kind === "step") stepIndex += 1;
       const title = column.kind === "step" ? (column.name ?? "") : names[column.kind];
-      const count = column.known ? String(column.tasks.length) : "—";
-      return Object.assign({}, column, { title, count, tone });
+      return Object.assign({}, column, { title, count: countOf(column), tone });
     });
-  }, [steps, t, tasks, waitingKnown]);
+  }, [moreFinished, steps, t, tasks, waitingKnown]);
   return compact ? (
     <ColumnTabs columns={columns} serverId={serverId} />
   ) : (
@@ -168,6 +181,7 @@ function Column({
       <Text style={styles.count}>{column.count}</Text>
     </>
   );
+  const note = columnNote(column, t);
   const Chevron = folded ? ThemedChevronRight : ThemedChevronDown;
   return (
     <View style={[styles.column, sized]} testID={`flow-column-${column.id}`}>
@@ -188,13 +202,10 @@ function Column({
       )}
       {folded ? null : (
         <View style={styles.body}>
-          {column.known ? null : <Text style={styles.empty}>{t("flowBoard.notKnown")}</Text>}
-          {column.known && column.tasks.length === 0 ? (
-            <Text style={styles.empty}>{t("projectFactory.board.empty")}</Text>
-          ) : null}
           {column.tasks.map((task) => (
             <TaskCard key={task.key} task={task} tone={column.tone} serverId={serverId} />
           ))}
+          {note ? <Text style={styles.empty}>{note}</Text> : null}
         </View>
       )}
     </View>

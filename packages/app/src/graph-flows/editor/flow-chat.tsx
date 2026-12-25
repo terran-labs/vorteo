@@ -4,9 +4,12 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useToast } from "@/contexts/toast-api-context";
 import { FlowChatPanel } from "../chat/panel";
 import { changedPlaces } from "../model/draft";
 import type { SavedGraph } from "../model/engine";
+import { useFlowKeeper, useFlowStore } from "../use-flows";
+import { notReadWords } from "../words";
 import type { FlowEditor } from "./use-flow-editor";
 
 /** What stands beside the flow on a wide window, or in its place on a phone. */
@@ -49,30 +52,57 @@ export function PaneSwitch({
 
 export interface FlowProposalMarks {
   changed: ReadonlySet<string>;
-  open(graph: SavedGraph): void;
+  /** With a version, it opens what is saved under that number, not the flow the chat wrote. */
+  open(graph: SavedGraph, savedVersion: number | null): void;
   clear(): void;
 }
 
 const NOTHING_CHANGED: ReadonlySet<string> = new Set();
 
 /** Puts a flow from the chat in the editor, as one step to undo, and marks what it changed. */
-export function useProposalMarks(editor: FlowEditor, onOpened: () => void): FlowProposalMarks {
-  const { changed: unsaved, graph, replace } = editor;
-  const [before, setBefore] = useState<SavedGraph | null>(null);
-  // An undo makes the two flows equal again and a save ends the draft, so the marks go by themselves.
+export function useProposalMarks(
+  serverId: string,
+  editor: FlowEditor,
+  onOpened: () => void,
+): FlowProposalMarks {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const store = useFlowStore(serverId);
+  const { graph, replace, saved, take } = editor;
+  const [mark, setMark] = useState<{ before: SavedGraph; saved: SavedGraph | null } | null>(null);
+  // An undo makes the two flows equal again and a save makes another version the saved one, so the
+  // marks go by themselves.
   const changed = useMemo(
-    () => (before && unsaved ? changedPlaces(before, graph) : NOTHING_CHANGED),
-    [before, graph, unsaved],
+    () => (mark && mark.saved === saved ? changedPlaces(mark.before, graph) : NOTHING_CHANGED),
+    [graph, mark, saved],
+  );
+  const openSaved = useCallback(
+    async (version: number) => {
+      try {
+        const found = await store.get(graph.id, version);
+        if (!found) throw new Error(t("graphFlows.notes.noSuchVersion", { version }));
+        setMark({ before: graph, saved: found });
+        take(found);
+        onOpened();
+      } catch (error) {
+        toast.error(notReadWords(error instanceof Error ? error : new Error(String(error)), t));
+      }
+    },
+    [graph, onOpened, store, t, take, toast],
   );
   const open = useCallback(
-    (proposal: SavedGraph) => {
-      setBefore(graph);
+    (proposal: SavedGraph, savedVersion: number | null) => {
+      if (savedVersion !== null && store.keeper === "host") {
+        void openSaved(savedVersion);
+        return;
+      }
+      setMark({ before: graph, saved });
       replace(proposal);
       onOpened();
     },
-    [graph, onOpened, replace],
+    [graph, onOpened, openSaved, replace, saved, store.keeper],
   );
-  const clear = useCallback(() => setBefore(null), []);
+  const clear = useCallback(() => setMark(null), []);
   return useMemo(() => ({ changed, open, clear }), [changed, clear, open]);
 }
 
@@ -93,7 +123,7 @@ interface FlowChatProps {
   serverId: string;
   editor: FlowEditor;
   newest: number | null;
-  onOpenProposal: (graph: SavedGraph) => void;
+  onOpenProposal: FlowProposalMarks["open"];
 }
 
 /**
@@ -121,16 +151,20 @@ export function FlowChat({
 /** It fills its parent and scrolls by itself, so no scroll view may hold it. */
 function EditedFlowChat({ serverId, editor, newest, onOpenProposal }: FlowChatProps) {
   const { t } = useTranslation();
-  const { changed, graph } = editor;
+  const onHost = useFlowKeeper(serverId) === "host";
+  const { basedOn, changed, graph } = editor;
   const flow = useMemo(
     () => ({
       id: graph.id,
       name: graph.name || t("graphFlows.unnamed"),
       graph,
-      version: newest,
+      // Without changes the page shows the version it started from, until it has read a newer one.
+      version: changed ? newest : basedOn,
+      basedOn,
       hasDraft: changed,
+      onHost,
     }),
-    [changed, graph, newest, t],
+    [basedOn, changed, graph, newest, onHost, t],
   );
   return <FlowChatPanel serverId={serverId} flow={flow} onOpenProposal={onOpenProposal} />;
 }
