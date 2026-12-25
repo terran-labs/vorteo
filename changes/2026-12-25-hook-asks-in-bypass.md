@@ -1,6 +1,6 @@
 ### Fixes
 
-- **A hook that asks now reaches you in Bypass mode.** When one of your Claude Code hooks asks for a person and Claude Code's removal check stops the same command, Vorteo no longer approves the command by itself. The prompt shows the hook's reason. This holds with and without the delete check. It needs a Claude Code version that says a hook asked: 2.1.356 does, 2.1.316 does not.
+- **A hook that asks now reaches you in Bypass mode.** When one of your Claude Code hooks asks for a person and Claude Code's removal check stops the same command, Vorteo no longer approves the command by itself. The prompt shows the hook's reason. This holds with and without the delete check. It needs a Claude Code version that says a hook asked: 2.1.356 does, 2.1.316 does not. A plugin's own tool check that asks is not named by any version, so it can still be missed.
 
 ## Maintenance review
 

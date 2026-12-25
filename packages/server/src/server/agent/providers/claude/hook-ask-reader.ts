@@ -64,14 +64,22 @@ export class HookAskReader {
     const prompt = (request ?? {}) as Record<string, unknown>;
     if (type !== "control_request" || typeof id !== "string") return;
     if (prompt.subtype !== PROMPT_MARK) return;
+    // Once a hook asked, a repeated line cannot take that back.
+    if (this.prompts.get(id)?.asked) return;
     this.prompts.set(id, readHookAsk(prompt));
     const [oldest] = this.prompts.keys();
     if (this.prompts.size > PROMPTS_KEPT && oldest !== undefined) this.prompts.delete(oldest);
   }
 }
 
+/**
+ * Claude Code sends `hook_asked` only when something else raised the prompt. A prompt the hook raised
+ * itself has the type "hook" instead, and its reason can read like the removal check's.
+ */
 function readHookAsk(prompt: Record<string, unknown>): HookAsk {
-  const { hook_asked: asked, hook_ask_reason: reason } = prompt;
+  const { hook_asked: asked, hook_ask_reason: reason, decision_reason: own } = prompt;
+  if (prompt.decision_reason_type === "hook")
+    return { asked: true, reason: typeof own === "string" ? own : null };
   if ((asked === undefined || asked === false) && reason === undefined) return { asked: false };
   return { asked: true, reason: typeof reason === "string" ? reason : null };
 }

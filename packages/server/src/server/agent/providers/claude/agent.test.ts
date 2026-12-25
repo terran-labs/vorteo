@@ -5773,6 +5773,11 @@ describe("Claude automatic answers to removal prompts", () => {
       { hook_asked: true, hook_ask_reason: "my guard wants a person" },
       'A Claude Code hook asked for you: "my guard wants a person".',
     ],
+    [
+      "a hook's own prompt that reads like the removal check",
+      { decision_reason_type: "hook", decision_reason: UNRESOLVED },
+      "A Claude Code hook asked",
+    ],
     ["a hook field with an unknown value", { hook_asked: "yes" }, "A Claude Code hook asked"],
     ["a line that cannot be read", '{"request":{"subtype":"can_use_tool"', "could not read"],
     ["no line", null, "could not read"],
