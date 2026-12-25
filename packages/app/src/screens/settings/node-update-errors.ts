@@ -26,7 +26,7 @@ export function localUpdateSteps(version: string | undefined): string {
   if (!version)
     return "On that machine, run the node installer again; it keeps the node's identity and linked Hosts.";
   const channel = version.includes("-beta.") ? "beta" : "stable";
-  return `On that machine, run \`vorteo-node update apply --manifest-url https://github.com/terran-labs/vorteo/releases/download/node-${version}/${channel}.json\`.`;
+  return `On that machine, when no jobs are running, run \`vorteo-node update apply --manifest-url https://github.com/terran-labs/vorteo/releases/download/node-${version}/${channel}.json\`.`;
 }
 
 interface KnownProblem {

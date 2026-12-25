@@ -36,7 +36,8 @@ const (
 	// maxFollowDrain bounds how long a Host can keep a Node from taking new jobs.
 	maxFollowDrain = 30 * time.Minute
 	// followDrainGap keeps several linked Hosts from holding new jobs back one after another.
-	followDrainGap = 2 * time.Hour
+	// It runs from the end of a wait, so it stays below the two hours a Host counts from asking.
+	followDrainGap = 90 * time.Minute
 )
 
 var validNodeTagRE = regexp.MustCompile(`^node-[0-9A-Za-z][0-9A-Za-z._-]{0,95}$`)
