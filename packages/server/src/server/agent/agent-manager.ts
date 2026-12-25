@@ -2183,6 +2183,12 @@ export class AgentManager {
     attempt: QueuedProfileSwitchAttempt,
     waitAgain: (settled: Promise<void>) => Promise<boolean>,
   ): Promise<void> {
+    // Closing the thread ends the wait too. Switching would open it again on the new account.
+    const isOpen = async () => {
+      await this.waitForAgentClose(agentId);
+      return this.agents.has(agentId);
+    };
+    if (!(await isOpen())) return;
     // A turn that ran out of usage continues after the switch. Its continuation is queued first,
     // under the stop's own key, as an account-order move does.
     const hold = this.agents.get(agentId)?.config.usageLimitHold;
@@ -2199,14 +2205,25 @@ export class AgentManager {
       code === "busy" || code === "source-changed";
     for (let tries = 1; tries < 5 && passing(result.refusalCode); tries += 1) {
       // The owner cancelled it, or the daemon is closing.
-      if (!(await waitAgain(this.waitUntilSwitchable(agentId)))) return;
+      if (!(await waitAgain(this.waitUntilSwitchable(agentId))) || !(await isOpen())) return;
       result = await attempt();
     }
     if (result.outcome === "switched") return;
-    await this.appendJournal(agentId, {
-      entryId: randomUUID(),
-      text: `The account switch waiting for this thread's turn to end was refused. ${result.error ?? ""}`.trim(),
-    });
+    await this.noteWaitingSwitch(
+      agentId,
+      `The account switch waiting for this thread's turn to end was refused. ${result.error ?? ""}`.trim(),
+    );
+  }
+
+  /** Tells a thread what became of the switch it was told is waiting. A lost note stops nothing. */
+  async noteWaitingSwitch(agentId: string, text: string): Promise<void> {
+    const entry = { entryId: randomUUID(), text };
+    try {
+      if (this.agents.has(agentId)) await this.appendJournal(agentId, entry);
+      else await this.requireRegistry().appendJournal(agentId, entry);
+    } catch (err) {
+      this.logger.warn({ err, agentId }, "Could not note a waiting account switch in the journal");
+    }
   }
 
   private waitUntilSwitchable(agentId: string): Promise<void> {

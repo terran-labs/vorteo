@@ -179,6 +179,11 @@ export function createAgentQueueDelivery(
         );
       return joined;
     },
+    switchDropped: (agentId) =>
+      void agentManager.noteWaitingSwitch(
+        agentId,
+        "The Host restarted while this thread's account switch was waiting, so the switch was dropped. The thread is still on its old account. Ask for the switch again if it is still needed.",
+      ),
     failed(error, agentId) {
       logger.error({ err: error, agentId }, "Queued message delivery stopped");
     },

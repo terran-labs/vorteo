@@ -195,6 +195,8 @@ export class MessageQueueStore {
   private restartRecordsComplete = false;
   /** Called after an acceptance commits, whether by delivery, steering or history repair. */
   onAccepted?: (agentId: string, item: QueueItem) => void;
+  /** Called after recovery commits without the switch an agent had asked to wait for its turn. */
+  onSwitchDropped?: (agentId: string) => void;
   constructor(
     private readonly root: string,
     private readonly now: () => number = Date.now,
@@ -853,6 +855,9 @@ export class MessageQueueStore {
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
       let changed = false;
+      const droppedSwitch = Boolean(
+        record.snapshot.pendingProfileSwitch && record.switchAskedByAgent,
+      );
       if (record.snapshot.pendingProfileSwitch) {
         // The owner decides about their own switch. An unattended thread keeps working instead.
         if (record.switchAskedByAgent) delete record.snapshot.pendingProfileSwitch;
@@ -878,6 +883,7 @@ export class MessageQueueStore {
         record.snapshot.revision += 1;
         await this.commit(record);
       }
+      if (droppedSwitch) this.onSwitchDropped?.(agentId);
       return record.snapshot;
     });
   }

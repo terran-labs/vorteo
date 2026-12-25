@@ -717,7 +717,12 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
     // An agent's own switch is dropped instead: nobody may be there to resume its queue.
     const asked = { id: "asked", provider: "new" };
     await store.setProfileSwitch("unattended", asked, { askedByAgent: true });
-    const recovered = await new MessageQueueStore(root).recover("unattended");
+    const restarted = new MessageQueueStore(root);
+    const dropped: string[] = [];
+    restarted.onSwitchDropped = (agentId) => dropped.push(agentId);
+    await restarted.recover("interrupted");
+    const recovered = await restarted.recover("unattended");
+    expect(dropped).toEqual(["unattended"]);
     expect(recovered.paused).toBe(false);
     expect(recovered.pendingProfileSwitch).toBeUndefined();
     let settle!: () => void;

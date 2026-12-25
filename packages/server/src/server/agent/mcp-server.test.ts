@@ -286,17 +286,48 @@ it("a busy thread's own switch waits for its turn to end; another thread's only 
     // Refused because another turn began meanwhile, it waits again, and Cancel still ends that wait.
     let attempts = 0;
     let endNext = async () => {};
-    await manager.queueProfileSwitch(other.id, { provider: "codex" }, async () => {
-      attempts += 1;
-      endNext = await beginTurn(other.id);
-      return { outcome: "refused", refusalCode: "busy" };
-    });
-    const { id } = (await waiting(other.id))!;
-    await vi.waitFor(() => queue.cancelScheduledSwitch(other.id, id));
+    const busyAttempt = (during = async () => {}) =>
+      manager.queueProfileSwitch(other.id, { provider: "codex" }, async () => {
+        endNext = await beginTurn(other.id);
+        await during();
+        attempts += 1;
+        return { outcome: "refused", refusalCode: "busy" };
+      });
+    const cancel = async () =>
+      queue.cancelScheduledSwitch(other.id, (await waiting(other.id))?.id ?? "none");
+    await busyAttempt();
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    await cancel();
     expect(await waiting(other.id)).toBeUndefined();
     await endNext();
     expect(attempts).toBe(1);
+
+    // Cancel while an attempt runs cannot stop that attempt, but there is no other one after it.
+    await busyAttempt(() => expect(cancel()).rejects.toThrow("already started"));
+    await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
+    await endNext();
+    expect(attempts).toBe(2);
     expect(await queue.read(other.id)).toMatchObject({ paused: false });
+
+    // Closing the thread ends the wait too, and a switch would open it again.
+    await beginTurn(other.id);
+    await manager.queueProfileSwitch(other.id, { provider: "codex" }, async () => {
+      attempts += 1;
+      return { outcome: "switched" };
+    });
+    await manager.closeAgent(other.id);
+    await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
+    expect(attempts).toBe(2);
+    expect(await queue.read(other.id)).toMatchObject({ paused: false });
+
+    // A shutdown during the wait keeps the saved mark, so the next start can tell the thread.
+    const endLast = await beginTurn(self.id);
+    expect(await ask(self.id)).toMatchObject({ outcome: "queued" });
+    queue.close();
+    await endLast();
+    expect(await waiting(self.id)).toMatchObject({ provider: "codex" });
+    await manager.noteWaitingSwitch(other.id, "Dropped by a restart.");
+    expect((await storage.get(other.id))?.journal?.at(-1)?.text).toBe("Dropped by a restart.");
   } finally {
     queue.close();
     await manager.flush();
