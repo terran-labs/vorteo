@@ -741,6 +741,23 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    deleteCheck: {
+      bypass: "Runs commands without asking. Still stops at deletes that look risky.",
+      label: "Bypass, no delete check",
+      description:
+        "Runs every command without asking, including ones that delete whole folders, even your home folder.",
+      disconnected: "This host is not connected. Try again when it is.",
+      confirm: {
+        title: "Turn off the delete check?",
+        risk: "This thread will run every command without asking. That includes commands that delete whole folders, including your home folder. What they delete may be gone for good.",
+        questions:
+          "Questions, plan approvals and commands you set to always ask still come to you.",
+        scope: "Only this thread changes. Workers it starts use ordinary Bypass.",
+        until:
+          "The check stays off, also after a restart, until you change this thread's mode, profile or provider.",
+        action: "Turn off delete check",
+      },
+    },
     hints: {
       thinking: "Thinking mode",
       model: "Change model",

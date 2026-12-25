@@ -45,18 +45,60 @@ export interface ClaudePermissionPromptOptions {
   matchedAskRule?: unknown;
 }
 
+/** No sign in the prompt that anything but Claude Code's removal check raised it. */
+function raisedByCheckAlone(options: ClaudePermissionPromptOptions): boolean {
+  if (options.matchedAskRule || options.decisionReasonCode !== undefined) return false;
+  return (
+    options.decisionReasonType === undefined ||
+    AUTO_ANSWERABLE_REASON_TYPES.has(String(options.decisionReasonType))
+  );
+}
+
 /** Whether the prompt was raised by the removal check alone, as an unanalysable command. */
 export function isAutoAnswerableReason(options: ClaudePermissionPromptOptions): boolean {
-  if (options.matchedAskRule) return false;
-  if (options.decisionReasonCode !== undefined) return false;
-  if (
-    options.decisionReasonType !== undefined &&
-    !AUTO_ANSWERABLE_REASON_TYPES.has(String(options.decisionReasonType))
-  ) {
-    return false;
-  }
   const reason = options.decisionReason;
-  return typeof reason === "string" && AUTO_ANSWERABLE_REASONS.some((rule) => rule.test(reason));
+  return (
+    raisedByCheckAlone(options) &&
+    typeof reason === "string" &&
+    AUTO_ANSWERABLE_REASONS.some((rule) => rule.test(reason))
+  );
+}
+
+/**
+ * Every wording of the removal check, for a thread whose owner turned that check off
+ * (agent/delete-check.ts), each with the name the log keeps: the wording itself can hold a path.
+ * Measured on claude.exe 2.1.246 to 2.1.356.
+ */
+const REMOVAL_CHECK_REASONS: readonly [RegExp, string][] = [
+  [/^Dangerous (?:rm|rmdir) operation on critical path: /, "critical path"],
+  [/^Dangerous (?:rm|rmdir) operation on working directory or its ancestor: /, "working directory"],
+  [/^Dangerous (?:rm|rmdir) operation on possibly-empty variable path: /, "possibly empty path"],
+  [/^Dangerous (?:rm|rmdir) operation on drive root: /, "drive root"],
+  [/^Dangerous (?:rm|rmdir) operation on mounted drive path: /, "mounted drive"],
+  [/^Dangerous (?:rm|rmdir) operation on a Windows path this check cannot place: /, "Windows path"],
+  [/^Dangerous (?:rm|rmdir) operation on statically-unresolvable target: /, "unresolvable target"],
+  [/^Dangerous (?:rm|rmdir) operation in a shell -c script\b/, "shell script"],
+  [/^This shell -c script runs rm and could not be checked$/, "shell script"],
+  [
+    /^This command passes a shell -c script that runs rm, and Claude Code could not check the script for dangerous removals\./,
+    "shell script",
+  ],
+  [/^Dangerous (?:rm|rmdir) operation not ruled out — /, "not ruled out"],
+  [
+    /^Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal\./,
+    "not ruled out",
+  ],
+];
+
+/**
+ * Which form of the removal check raised this prompt, or null when it was, or may have been, anything
+ * else. A plain "always ask" rule of the owner's arrives without any reason, because the SDK drops
+ * the field that names it, so a prompt that does not say it is the removal check is never one.
+ */
+export function removalCheckKind(options: ClaudePermissionPromptOptions): string | null {
+  const reason = options.decisionReason;
+  if (!raisedByCheckAlone(options) || typeof reason !== "string") return null;
+  return REMOVAL_CHECK_REASONS.find(([rule]) => rule.test(reason))?.[1] ?? null;
 }
 
 export type AutoAnswerVerdict =

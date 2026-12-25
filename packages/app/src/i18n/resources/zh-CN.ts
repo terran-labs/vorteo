@@ -391,6 +391,20 @@ export const zhCN: TranslationResources = {
       searchPlaceholder: "搜索 modes...",
       selectWithValue: "选择 Agent mode（{{value}}）",
     },
+    deleteCheck: {
+      bypass: "运行命令时不询问，但遇到看起来有风险的删除仍会停下。",
+      label: "Bypass，不检查删除",
+      description: "运行所有命令都不询问，包括删除整个文件夹甚至主文件夹的命令。",
+      disconnected: "此主机未连接。请在连接后重试。",
+      confirm: {
+        title: "要关闭删除检查吗？",
+        risk: "此线程将不经询问运行所有命令，包括删除整个文件夹（包括主文件夹）的命令。被删除的内容可能无法恢复。",
+        questions: "问题、计划批准以及你设为始终询问的命令仍会交给你处理。",
+        scope: "只更改此线程。它启动的 Agent 使用普通的 Bypass。",
+        until: "在你更改此线程的模式、配置或提供商之前，检查会一直关闭，重启后也是如此。",
+        action: "关闭删除检查",
+      },
+    },
     hints: {
       thinking: "Thinking mode",
       model: "切换 Model",

@@ -6,7 +6,9 @@ import {
   readAutoAnswerSetting,
   type AutoAnswerSetting,
   type AutoAnswerVerdict,
+  removalCheckKind,
 } from "./auto-answer.js";
+import { activeDeleteCheckOff, DELETE_CHECK_MODE } from "../../delete-check.js";
 import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import {
   isPrivateAcceptanceNativeSession,
@@ -224,6 +226,7 @@ import {
   type ImportableProviderSession,
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
+  type DeleteCheckOff,
   type ImportHoldLifted,
   type ListImportableSessionsOptions,
   type NativeSessionLocation,
@@ -3133,6 +3136,8 @@ class ClaudeAgentSession implements AgentSession {
    * caller's own message ID, the only name that leaves the adapter.
    */
   private readonly settlementClientIds = new Map<string, string>();
+  /** The owner's mark, as the manager last told this session. Never read from the configuration. */
+  private deleteCheckOff: DeleteCheckOff | null = null;
   /** Set while a close asks Claude to give back the messages it has not read. */
   private takingBackUnread = false;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
@@ -3321,6 +3326,17 @@ class ClaudeAgentSession implements AgentSession {
   liftImportHold(lifted: ImportHoldLifted): void {
     delete this.config.importHold;
     this.config.importHoldLifted = lifted;
+  }
+
+  async setDeleteCheckOff(mark: DeleteCheckOff | null): Promise<void> {
+    if (mark && this.currentMode !== DELETE_CHECK_MODE)
+      throw new Error("The delete check can be off only in Bypass mode.");
+    this.deleteCheckOff = mark;
+  }
+
+  /** Any other mode ends the owner's mark; a later return to Bypass is the ordinary one. */
+  private endDeleteCheckOffOutsideBypass(): void {
+    if (this.currentMode !== DELETE_CHECK_MODE) this.deleteCheckOff = null;
   }
 
   get id(): string | null {
@@ -3664,6 +3680,7 @@ class ClaudeAgentSession implements AgentSession {
       this.planResumeMode = normalized;
     }
     this.currentMode = normalized;
+    this.endDeleteCheckOffOutsideBypass();
   }
 
   async setModel(modelId: string | null): Promise<void> {
@@ -6853,6 +6870,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     const changed = this.currentMode !== mode;
     this.currentMode = mode;
+    this.endDeleteCheckOffOutsideBypass();
     if (mode !== "plan") {
       this.planResumeMode = mode;
     }
@@ -6927,10 +6945,10 @@ class ClaudeAgentSession implements AgentSession {
     );
     const reason = kind === "tool" ? describeClaudePermissionReason(options) : undefined;
     // Await only when an automatic answer may apply, so an ordinary request is raised at once.
-    const verdict =
-      kind === "tool" ? this.scanForAutoAnswer(toolName, input, options, metadata) : null;
-    if (verdict?.answer) {
-      const automatic = await this.answerOrNoteBound(verdict, input, options, metadata);
+    const pending =
+      kind === "tool" ? this.answerToolPrompt(toolName, input, options, metadata) : null;
+    if (pending) {
+      const automatic = await pending;
       if (automatic) return automatic;
     }
     const toolDetail =
@@ -7017,6 +7035,69 @@ class ClaudeAgentSession implements AgentSession {
       });
     });
   };
+
+  /** An automatic answer to a tool prompt, or null at once when none can apply. */
+  private answerToolPrompt(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+    metadata: AgentMetadata,
+  ): PermissionResult | Promise<PermissionResult | null> | null {
+    const unchecked = this.answerWithoutDeleteCheck(toolName, input, options);
+    if (unchecked) return unchecked;
+    const verdict = this.scanForAutoAnswer(toolName, input, options, metadata);
+    return verdict?.answer ? this.answerOrNoteBound(verdict, input, options, metadata) : null;
+  }
+
+  /**
+   * Answers the removal check's prompt in a thread whose delete check the owner turned off, whatever
+   * the command deletes. Null to go on as usual: questions and plans never come here, and an ask
+   * rule of the owner's, any prompt that does not say it is that check, a cancelled call or a newer
+   * owner message still decide as they do without the mark. Each answer leaves a log line and a note
+   * in the conversation.
+   */
+  private answerWithoutDeleteCheck(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+  ): PermissionResult | null {
+    const mark = activeDeleteCheckOff(
+      { deleteCheckOff: this.deleteCheckOff ?? undefined },
+      { id: this.agentId, modeId: this.currentMode },
+    );
+    const kind = mark ? removalCheckKind(options) : null;
+    if (!mark || !kind || options.signal?.aborted) return null;
+    if (this.permissionClearingSteerUuids.size > 0) return null;
+    const command = typeof input.command === "string" ? input.command : JSON.stringify(input);
+    const answeredAt = new Date().toISOString();
+    // The command and Claude Code's reason may name private paths or hold secrets, so the log keeps
+    // only the kind of reason and the command's digest and length.
+    this.logger.info(
+      {
+        toolUseId: options.toolUseID,
+        toolName,
+        reason: kind,
+        commandSha256: createHash("sha256").update(command).digest("hex"),
+        commandLength: command.length,
+        deleteCheckOffSince: mark.at,
+        answeredAt,
+      },
+      "Approved without a delete check: the owner turned it off for this thread",
+    );
+    this.enqueueTimeline({
+      type: "notification",
+      level: "info",
+      message: "Approved without a delete check: you turned it off for this thread.",
+      details: [
+        `Tool: ${toolName}`,
+        `Reason from Claude Code: ${options.decisionReason}`,
+        `Time: ${answeredAt}`,
+        "Command:",
+        command,
+      ].join("\n"),
+    });
+    return { behavior: "allow", updatedInput: input };
+  }
 
   /** Scans a tool request for the automatic answer, recording a delete it finds for the card. */
   private scanForAutoAnswer(

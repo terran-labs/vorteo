@@ -770,6 +770,15 @@ export interface ImportHoldRefusal {
   count: number;
 }
 
+/** The owner's mark on one thread: Bypass mode there runs deletes without asking. */
+export interface DeleteCheckOff {
+  /** The thread it was given to; it has no effect in any other. */
+  threadId: string;
+  at: string;
+  /** Over since a change made while the thread was not loaded, and not yet said in it. */
+  ended?: boolean;
+}
+
 /** What stays on the thread for good once the owner lifts its hold. */
 export interface ImportHoldLifted {
   /** When the thread was brought in, which its marker shows. */
@@ -894,6 +903,8 @@ export interface AgentSessionConfig {
   importHold?: ImportHold;
   /** Recorded before the hold is cleared, and kept: files are never rewound in such a thread. */
   importHoldLifted?: ImportHoldLifted;
+  /** The owner turned the delete check off for this thread; see delete-check.ts. */
+  deleteCheckOff?: DeleteCheckOff;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.
@@ -1140,6 +1151,12 @@ export interface AgentSession {
    * itself. The thread stays one brought in from a folder, so files are still never rewound.
    */
   liftImportHold?(lifted: ImportHoldLifted): void;
+  /**
+   * Turns the check for deletes in Bypass mode off (the owner's mark) or on (null). The session
+   * holds it only in memory and only from this call, never from its configuration. Absent for a
+   * provider without that check.
+   */
+  setDeleteCheckOff?(mark: DeleteCheckOff | null): Promise<void>;
   revertConversation?(input: { messageId: string }): Promise<void>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;

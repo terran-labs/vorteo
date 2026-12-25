@@ -411,6 +411,24 @@ export const es: TranslationResources = {
       searchPlaceholder: "Modos de búsqueda...",
       selectWithValue: "Seleccione el modo de agente ({{value}})",
     },
+    deleteCheck: {
+      bypass:
+        "Ejecuta comandos sin preguntar. Aun así, se detiene ante borrados que parecen peligrosos.",
+      label: "Bypass, sin control de borrado",
+      description:
+        "Ejecuta todos los comandos sin preguntar, incluso los que borran carpetas enteras o tu carpeta personal.",
+      disconnected: "Este host no está conectado. Inténtalo de nuevo cuando lo esté.",
+      confirm: {
+        title: "¿Desactivar el control de borrado?",
+        risk: "Este hilo ejecutará todos los comandos sin preguntar. Eso incluye comandos que borran carpetas enteras, también tu carpeta personal. Lo que borren puede perderse para siempre.",
+        questions:
+          "Las preguntas, las aprobaciones de planes y los comandos que configuraste para preguntar siempre te seguirán llegando.",
+        scope: "Solo cambia este hilo. Los agentes que inicie usan el Bypass normal.",
+        until:
+          "El control sigue desactivado, también después de un reinicio, hasta que cambies el modo, el perfil o el proveedor de este hilo.",
+        action: "Desactivar control de borrado",
+      },
+    },
     hints: {
       thinking: "Modo de pensamiento",
       model: "Cambiar modelo",

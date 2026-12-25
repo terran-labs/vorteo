@@ -104,6 +104,11 @@ import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import {
+  carryDeleteCheckOff,
+  DELETE_CHECK_BACK_ON,
+  endStoredDeleteCheckOff,
+} from "./delete-check.js";
 
 import type {
   AgentTimelineFetchOptions,
@@ -9837,6 +9842,208 @@ test("lifting a hold is saved before it counts, and reaches the live session", a
     since: "2026-12-08T00:00:00.000Z",
   });
   expect(lifts).toEqual([expect.objectContaining({ since: "2026-12-08T00:00:00.000Z" })]);
+});
+
+test("the delete check goes off only in an existing thread, and comes back with any other mode or profile", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-delete-check-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const opened: Array<AgentSessionConfig | undefined> = [];
+  /** What each session was told, in order. */
+  const marks: unknown[] = [];
+  let loseReply = false;
+  let loseModeReply = false;
+  let failModeRead = false;
+  class BypassSession extends TestAgentSession {
+    private mode: string;
+    constructor(config: AgentSessionConfig) {
+      super(config);
+      opened.push(config);
+      this.mode = config.modeId ?? "default";
+    }
+    override async getAvailableModes(): Promise<never[]> {
+      return ["default", "bypassPermissions"].map((id) => ({ id, label: id })) as never[];
+    }
+    override async getCurrentMode(): Promise<never> {
+      if (failModeRead) throw new Error("The session host connection was lost.");
+      return this.mode as never;
+    }
+    override async setMode(modeId?: string): Promise<void> {
+      this.mode = modeId!;
+      if (loseModeReply) throw new Error("The session host connection was lost.");
+    }
+    async setDeleteCheckOff(mark: unknown): Promise<void> {
+      marks.push(mark);
+      if (mark && loseReply) throw new Error("The session host connection was lost.");
+    }
+  }
+  class BypassClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new BypassSession(config);
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      return new BypassSession({ provider: "codex", cwd: workdir, ...config });
+    }
+  }
+  const newManager = () =>
+    new AgentManager({
+      clients: { codex: new BypassClient() },
+      // The fixture's provider stands for an account of the Claude family.
+      providerDefinitions: {
+        claude: { enabled: true, derivedFromProviderId: null },
+        codex: { enabled: true, derivedFromProviderId: "claude" },
+      },
+      registry: storage,
+      logger,
+    });
+  const manager = newManager();
+  const notesOf = async (from: AgentManager, id: string) => {
+    await from.flush();
+    return from
+      .getTimeline(id)
+      .filter((item) => item.type === "notification" && item.message === DELETE_CHECK_BACK_ON);
+  };
+  const id = "00000000-0000-4000-8000-000000000904";
+  const mark = { threadId: id, at: "2026-12-24T00:00:00.000Z" };
+
+  // A create request that carries the mark, as from an agent, a schedule or a copied thread.
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, modeId: "default", deleteCheckOff: mark },
+    id,
+    { workspaceId: undefined },
+  );
+  expect(agent.config.deleteCheckOff).toBeUndefined();
+  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+
+  // The session took it but the reply was lost: it is told to drop it, and nothing stays behind.
+  loseReply = true;
+  await expect(manager.setDeleteCheck(id, { off: true })).rejects.toThrow("connection was lost");
+  loseReply = false;
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id }), null]);
+  await manager.flush();
+  expect(manager.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  expect((await storage.get(id))?.config?.deleteCheckOff).toBeUndefined();
+
+  await manager.setDeleteCheck(id, { off: true });
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id })]);
+  expect(toAgentPayload(manager.getAgent(id)!)).toMatchObject({
+    currentModeId: "bypassPermissions",
+    deleteCheckOff: true,
+  });
+
+  // It survives a restart: a new manager opens the saved thread with it.
+  await manager.flush();
+  const record = (await storage.get(id))!;
+  expect(record.config?.deleteCheckOff?.threadId).toBe(id);
+  await manager.closeAgent(id);
+  const restarted = newManager();
+  await ensureAgentLoaded(id, { agentManager: restarted, agentStorage: storage, logger });
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id })]);
+
+  // A resume request's free-form metadata cannot bring it, not even under the thread's own id.
+  const other = "00000000-0000-4000-8000-000000000905";
+  const forged = { deleteCheckOff: { ...mark, threadId: other }, modeId: "bypassPermissions" };
+  await restarted.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: "forged", metadata: forged },
+    { cwd: workdir, ...forged },
+    other,
+  );
+  expect(opened.at(-1)?.modeId).toBe("bypassPermissions");
+  expect(marks).toEqual([]);
+
+  // Another mode ends it for good, with one line unless the owner clicked it.
+  await restarted.setAgentMode(id, "default");
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+  await restarted.setAgentMode(id, "bypassPermissions");
+  expect(restarted.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  await restarted.setDeleteCheck(id, { off: true });
+  await restarted.setAgentMode(id, "default", { ownerManualEdit: true });
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+
+  // A move to another account of the same Claude family keeps it; the target cannot bring its own.
+  await restarted.setDeleteCheck(id, { off: true });
+  const kept = restarted.getAgent(id)!.config.deleteCheckOff;
+  marks.length = 0;
+  const switchTo = (config: Partial<AgentSessionConfig>) =>
+    restarted.switchAgentProfile(id, {
+      config: { ...restarted.getAgent(id)!.config, ...config },
+      reason: "manual",
+      carriedContextChars: 0,
+    });
+  expect((await switchTo({ deleteCheckOff: mark })).config.deleteCheckOff).toEqual(kept);
+  expect(marks.splice(0)).toEqual([kept]);
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+
+  // Any other switch ends it.
+  expect((await switchTo({ modeId: "default" })).config.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+  expect(await notesOf(restarted, id)).toHaveLength(2);
+  const from = { provider: "claude", cwd: workdir, modeId: "bypassPermissions" };
+  const profile = { profileLaunch: { profile: { id: "saved" } } } as Partial<AgentSessionConfig>;
+  const carry = (to: Partial<AgentSessionConfig>, sameClaudeFamily = true) =>
+    carryDeleteCheckOff(
+      { ...from, deleteCheckOff: mark },
+      { ...from, ...to },
+      { sameClaudeFamily },
+    );
+  expect(carry({ provider: "claude-b" })).toEqual(mark);
+  expect(carry(profile)).toBeUndefined();
+  // A move by request leaves the saved profile.
+  expect(
+    carryDeleteCheckOff({ ...from, ...profile, deleteCheckOff: mark }, from, {
+      sameClaudeFamily: true,
+    }),
+  ).toEqual(mark);
+  expect(carry({ provider: "codex" }, false)).toBeUndefined();
+
+  // The app never shows an unchecked thread as an ordinary one: not after a mode change whose reply
+  // was lost, and not after a mode that could not be read.
+  const shown = () => toAgentPayload(restarted.getAgent(id)!);
+  loseModeReply = true;
+  await expect(restarted.setAgentMode(id, "bypassPermissions")).rejects.toThrow("was lost");
+  loseModeReply = false;
+  expect(shown().currentModeId).toBe("default");
+  await restarted.setDeleteCheck(id, { off: true });
+  const unchecked = { currentModeId: "bypassPermissions", deleteCheckOff: true };
+  expect(shown()).toMatchObject(unchecked);
+  failModeRead = true;
+  // As after a permission answer.
+  const internal = restarted as unknown as {
+    agents: Map<string, ManagedAgent>;
+    refreshSessionState: (agent: ManagedAgent) => Promise<void>;
+  };
+  await internal.refreshSessionState(internal.agents.get(id)!);
+  failModeRead = false;
+  expect(shown()).toMatchObject(unchecked);
+
+  // Turning the check on again counts only once it is saved, or a restart would undo it.
+  await restarted.setDeleteCheck(id, { off: true });
+  const save = vi.spyOn(storage, "applySnapshot").mockRejectedValueOnce(new Error("disk full"));
+  await expect(restarted.setDeleteCheck(id, { off: false })).rejects.toThrow("disk full");
+  save.mockRestore();
+  expect(marks.at(-1)).toBeNull();
+
+  // Changed to another mode while it was not loaded: a return to Bypass does not revive it, and the
+  // conversation says so when it opens.
+  await restarted.setDeleteCheck(id, { off: true });
+  await restarted.flush();
+  await restarted.closeAgent(id);
+  const stored = structuredClone((await storage.get(id))!);
+  endStoredDeleteCheckOff(stored.config as AgentSessionConfig, {
+    modeChanged: true,
+    modeId: "plan",
+  });
+  await storage.upsert({ ...stored, lastModeId: "bypassPermissions" });
+  marks.length = 0;
+  const reopened = newManager();
+  await ensureAgentLoaded(id, { agentManager: reopened, agentStorage: storage, logger });
+  expect(reopened.getAgent(id)).toMatchObject({ currentModeId: "bypassPermissions" });
+  expect(reopened.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+  expect((await notesOf(reopened, id)).length).toBeGreaterThan(0);
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {
