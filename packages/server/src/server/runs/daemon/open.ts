@@ -99,7 +99,7 @@ export function openGraphRuns({
         stepDirectory,
         report,
         host: createSignalHost(),
-        pausedMs: facts.pausedMs,
+        limitEnd: facts.limitEnd,
         onProblem,
       });
       const questions = createOwnerQuestions({

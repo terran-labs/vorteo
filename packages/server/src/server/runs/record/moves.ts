@@ -130,20 +130,26 @@ export function isPaused(moves: readonly Move[]): boolean {
   return moves.findLast(({ move }) => move === "paused" || move === "resumed")?.move === "paused";
 }
 
-/** For how long the run was paused between the two times, counting a pause that has not ended. */
-export function pausedMsBetween(moves: readonly Move[], from: number, until: number): number {
-  let total = 0;
-  let pausedAt: number | null = null;
-  const add = (end: number): void => {
-    if (pausedAt !== null) total += Math.max(0, end - Math.max(pausedAt, from));
-    pausedAt = null;
-  };
+/**
+ * The moment at which the run has gone on for that long since then, leaving out its pauses. With
+ * time left in a pause that has not ended, that moment is not known, and this is `Infinity`.
+ */
+export function whenGoneOnFor(moves: readonly Move[], since: number, goingMs: number): number {
+  let from = since;
+  let leftMs = goingMs;
+  let isGoing = true;
   for (const { move, at } of moves) {
-    if (move === "resumed") add(Date.parse(at));
-    if (move === "paused") pausedAt = Date.parse(at);
+    if (move !== "paused" && move !== "resumed") continue;
+    // A pause that ended before then takes no time away.
+    const moment = Math.max(Date.parse(at), from);
+    if (move === "paused" && isGoing) {
+      if (moment - from >= leftMs) break;
+      leftMs -= moment - from;
+    }
+    from = moment;
+    isGoing = move === "resumed";
   }
-  add(until);
-  return total;
+  return isGoing ? from + leftMs : Infinity;
 }
 
 /** What a run holds a lock on: an issue, or a job only one Host may do at a time. */

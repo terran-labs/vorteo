@@ -24,9 +24,9 @@ import {
 } from "./graph/store.js";
 import {
   isPaused,
-  pausedMsBetween,
   plannedFileSchema,
   threadOfLink,
+  whenGoneOnFor,
   whyTooManyPlannedFiles,
   type Move,
   type PressedBy,
@@ -95,8 +95,8 @@ export interface RunFacts {
   schedule: RunClock["schedule"];
   /** Tells work that a timer led to when the run is paused. */
   whileGoing: RunClock["whileGoing"];
-  /** For how long the run has been paused since then, as its record says. */
-  pausedMs(runId: string, since: number): Promise<number>;
+  /** When a time limit that began then ends, leaving out the pauses the run's record tells of. */
+  limitEnd(runId: string, since: number, limitMs: number): Promise<number>;
   /** Resolves once no other open step of any run has the turn this step needs. */
   waitForTurn(start: StepToStart, signal: AbortSignal): Promise<void>;
 }
@@ -457,9 +457,8 @@ export function createRunService(options: RunServiceOptions): RunService {
     shownDifferently: changed,
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,
-    async pausedMs(runId, since) {
-      const { moves } = await records.read(runId);
-      return pausedMsBetween(moves, since, now().getTime());
+    async limitEnd(runId, since, limitMs) {
+      return whenGoneOnFor((await records.read(runId)).moves, since, limitMs);
     },
     async waitForTurn({ run, ticket, step }, signal) {
       const turn = turnNeededBy(step);

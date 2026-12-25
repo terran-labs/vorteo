@@ -24,6 +24,7 @@ const pullRequest = z.object({ state: z.enum(["open", "closed"]), merged: z.bool
 const workflowRuns = z.object({
   workflow_runs: z.array(
     z.object({
+      id: z.number(),
       created_at: z.string(),
       status: z.string().nullable(),
       conclusion: z.string().nullable(),
@@ -39,6 +40,9 @@ const checkRuns = z.object({
 const commitStatus = z.object({
   statuses: z.array(z.object({ context: z.string(), state: z.string() })),
 });
+
+/** As many as GitHub puts on one page. */
+const PAGE_SIZE = 100;
 
 /** GitHub lets a required check through with any of these. */
 const PASSING = new Set(["success", "neutral", "skipped"]);
@@ -90,11 +94,15 @@ export function createSignalHost({
     repository: string,
     commit: string,
   ): Promise<SignalLook> {
-    const route = `repos/${repository}/actions/workflows/${encodeURIComponent(workflow)}/runs?head_sha=${commit}&per_page=100`;
+    const route = `repos/${repository}/actions/workflows/${encodeURIComponent(workflow)}/runs?head_sha=${commit}&per_page=${PAGE_SIZE}`;
     const found = await get(route, workflowRuns);
     if (!found) return failed(`${repository} has no workflow ${workflow} this Host can see.`);
+    // Two runs can begin in the same second. The later one has the higher id.
     const newest = found.workflow_runs
-      .toSorted((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))
+      .toSorted(
+        (left, right) =>
+          Date.parse(left.created_at) - Date.parse(right.created_at) || left.id - right.id,
+      )
       .at(-1);
     if (newest?.status !== "completed") return NOT_YET;
     const summary = `${workflow} ended with "${newest.conclusion}": ${newest.html_url}`;
@@ -109,15 +117,19 @@ export function createSignalHost({
   ): Promise<string | null> {
     const at = `repos/${repository}/commits/${commit}`;
     const runs = await get(
-      `${at}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`,
+      `${at}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=${PAGE_SIZE}`,
       checkRuns,
     );
     const newest = runs?.check_runs.toSorted((left, right) => left.id - right.id).at(-1);
     if (newest) return newest.status === "completed" ? newest.conclusion : null;
-    // An older kind of check. GitHub gives the newest one of each name.
-    const status = await get(`${at}/status?per_page=100`, commitStatus);
-    const state = status?.statuses.find(({ context }) => context === name)?.state;
-    return state === undefined || state === "pending" ? null : state;
+    // An older kind of check. GitHub gives the newest one of each name, a page at a time.
+    for (let page = 1; ; page += 1) {
+      const route = `${at}/status?per_page=${PAGE_SIZE}&page=${page}`;
+      const statuses = (await get(route, commitStatus))?.statuses ?? [];
+      const state = statuses.find(({ context }) => context === name)?.state;
+      if (state !== undefined) return state === "pending" ? null : state;
+      if (statuses.length < PAGE_SIZE) return null;
+    }
   }
 
   async function lookAtChecks(
@@ -143,10 +155,12 @@ export function createSignalHost({
   return {
     commitOf: (directory) => git(directory, ["rev-parse", "--verify", "HEAD"]),
 
-    async look(signal, { directory, commit }) {
-      const named = signal.kind === "pull-request" ? signal.repository : null;
-      const origin = named ? null : await git(directory, ["config", "--get", "remote.origin.url"]);
-      const repository = named ?? (origin ? parseGitHubRemoteUrl(origin)?.repo : null) ?? null;
+    async repositoryOf(directory) {
+      const origin = await git(directory, ["config", "--get", "remote.origin.url"]);
+      return (origin ? parseGitHubRemoteUrl(origin)?.repo : null) ?? null;
+    },
+
+    async look(signal, { repository, commit }) {
       if (!repository) return failed("The run's directory is not a clone of a GitHub repository.");
       if (signal.kind === "pull-request") return lookAtPullRequest(signal, repository);
       if (!commit) return failed("The run's directory stands at no commit.");

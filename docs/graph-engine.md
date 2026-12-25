@@ -190,7 +190,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step. A step finished again with another outcome is told that the first one stands and the new one was not recorded.
 - **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
 - **A command step can start again by itself.** `retries` gives the number of extra starts after "failed" before that outcome counts. Each start has its own ticket and its own directory. "timed out" is never retried.
-- **A wait looks once a minute until its signal arrives.** It writes down when it began, and the commit it is about, so a daemon restart carries on the same wait. Its time limit is real time, and time the daemon was down counts, but [time the run was paused](#pause-and-resume) does not. Without a limit it can wait for good.
+- **A wait looks once a minute until its signal arrives.** It writes down when it began, and the repository and commit it is about, so a daemon restart carries on the same wait. Its time limit is real time, and time the daemon was down counts, but [time the run was paused](#pause-and-resume) does not. Without a limit it can wait for good.
 - **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
 - **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, a turn it began just then is stopped, and nothing more is tried. The step fails with the last refusal, and you are asked.
 - **A step told to use a different account from another step fails when that cannot be made certain.**
@@ -228,7 +228,8 @@ The target of a wait is fixed text in the graph. The save checks refuse one that
 | `named-checks`        | Names of checks, one on each line                                                            | Every one passes or skips | One finishes without passing      |
 
 - **A workflow and named checks are read for one commit**: the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
-- **A pull request without a repository is one of the run's own.** That is the repository `origin` names, on github.com only.
+- **A pull request without a repository is one of the run's own.** That is the repository `origin` named when the wait started, on github.com only. A later change of `origin` does not move the wait.
+- **A time and a limit that have both passed go by which came first**, also when nobody looked in between, as after a daemon restart. A signal on GitHub that arrived while nobody looked counts, even when the limit has ended as well.
 - **Something that is not on GitHub fails the step.** GitHub not answering does not, until it has lasted an hour.
 - **A wait reads GitHub with the Host's own sign-in.** It is a command step, so the thread that starts the run must run commands freely, as for a check.
 

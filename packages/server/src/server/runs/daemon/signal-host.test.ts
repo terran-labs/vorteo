@@ -14,8 +14,8 @@ const closed: GitHubSignal = { ...merged, until: "closed" };
 const workflow: GitHubSignal = { kind: "workflow-run", workflow: "ci.yml" };
 const checks: GitHubSignal = { kind: "named-checks", names: ["lint", "deploy/preview"] };
 
-function workflowRun(created_at: string, status: string, conclusion: string | null) {
-  return { created_at, status, conclusion, html_url: "https://github.com/run" };
+function workflowRun(id: number, created_at: string, status: string, conclusion: string | null) {
+  return { id, created_at, status, conclusion, html_url: "https://github.com/run" };
 }
 
 const LINT = "check-runs?check_name=lint";
@@ -38,25 +38,32 @@ it.each<{ name: string; signal: GitHubSignal; answers: Record<string, unknown>; 
   },
   { name: "a pull request that is not there", signal: merged, answers: {}, kind: "failed" },
   {
-    name: "a workflow whose newer run is still at work",
+    name: "a workflow whose newer run, from the same second, is still at work",
     signal: workflow,
     answers: {
       "workflows/ci.yml/runs": {
         workflow_runs: [
-          workflowRun("2026-01-02T00:00:00Z", "in_progress", null),
-          workflowRun("2026-01-01T00:00:00Z", "completed", "failure"),
+          workflowRun(3, "2026-01-02T00:00:00Z", "in_progress", null),
+          workflowRun(2, "2026-01-02T00:00:00Z", "completed", "success"),
+          workflowRun(4, "2026-01-01T00:00:00Z", "completed", "failure"),
         ],
       },
     },
     kind: "not-yet",
   },
   {
-    name: "a check run and an older kind of check that both passed",
+    name: "a check run and an older kind of check, on the second page, that both passed",
     signal: checks,
     answers: {
       [LINT]: passedRun,
       [PREVIEW]: noRun,
-      "/status": { statuses: [{ context: "deploy/preview", state: "success" }] },
+      "&page=1": {
+        statuses: Array.from({ length: 100 }, (_, n) => ({
+          context: `job ${n}`,
+          state: "pending",
+        })),
+      },
+      "&page=2": { statuses: [{ context: "deploy/preview", state: "success" }] },
     },
     kind: "passed",
   },
@@ -81,12 +88,14 @@ it.each<{ name: string; signal: GitHubSignal; answers: Record<string, unknown>; 
       },
     },
   });
-  expect((await host.look(signal, { directory: "/work", commit: COMMIT })).kind).toBe(kind);
+  const repository = await host.repositoryOf("/work");
+  expect((await host.look(signal, { repository, commit: COMMIT })).kind).toBe(kind);
 });
 
 it("throws when GitHub did not say, so nobody takes it for an answer", async () => {
   const host = createSignalHost({
     github: { rest: async () => ({ status: 502, body: null }) },
   });
-  await expect(host.look(merged, { directory: "/work", commit: null })).rejects.toThrow("502");
+  const at = { repository: "redwood/homes", commit: null };
+  await expect(host.look(merged, at)).rejects.toThrow("502");
 });

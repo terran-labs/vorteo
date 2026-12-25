@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 
 import type { StepToStart } from "../engine/driver.js";
 import type { GraphStep, StepCommand } from "../graph/schema.js";
+import { whenGoneOnFor, type Move } from "../record/moves.js";
 import { createRunRecordStore } from "../record/store.js";
-import { createSignalWaits, type SignalLook } from "./signal-wait.js";
+import { createSignalWaits, type SignalLook, type SignalPlace } from "./signal-wait.js";
 
 const MINUTE = 60_000;
 const ticket = { place: "0", try: 1, attempt: 1 };
@@ -60,16 +61,17 @@ function waitFor(
 function boot() {
   const daemon = {
     reports: [] as string[],
-    looks: [] as (string | null)[],
+    looks: [] as SignalPlace[],
     answer: (): SignalLook => ({ kind: "not-yet" }),
     commit: "commit-at-first",
-    pausedMs: 0,
+    repository: "owner/at-first",
+    moves: [] as Move[],
     timers: [] as { delayMs: number; work: () => void }[],
   };
   const waits = createSignalWaits({
     stepDirectory: createRunRecordStore({ home, now: () => new Date(clock) }).stepDirectory,
     now: () => clock,
-    pausedMs: async () => daemon.pausedMs,
+    limitEnd: async (_runId, since, limitMs) => whenGoneOnFor(daemon.moves, since, limitMs),
     onProblem: () => {},
     schedule(delayMs, work) {
       const timer = { delayMs, work };
@@ -89,8 +91,9 @@ function boot() {
     },
     host: {
       commitOf: async () => daemon.commit,
-      async look(_signal, { commit }) {
-        daemon.looks.push(commit);
+      repositoryOf: async () => daemon.repository,
+      async look(_signal, at) {
+        daemon.looks.push(at);
         return daemon.answer();
       },
     },
@@ -107,6 +110,10 @@ function boot() {
   return { daemon, waits, nextLook };
 }
 
+function press(move: "paused" | "resumed", at = clock): Move {
+  return { n: 1, at: new Date(at).toISOString(), move, by: { kind: "owner" } };
+}
+
 it("carries on the same wait after a restart, for the commit it began with", async () => {
   const input = waitFor("named-checks", "tests", 10);
   const first = boot();
@@ -117,13 +124,17 @@ it("carries on the same wait after a restart, for the commit it began with", asy
   first.waits.close();
   expect(first.daemon.timers).toEqual([]);
 
-  // The daemon was down for nine minutes, and the directory moved on to another commit.
+  // The daemon was down for nine minutes, and the directory moved on to another commit, and to
+  // another repository with a pull request of the same number.
   clock += 9 * MINUTE;
   const second = boot();
   second.daemon.commit = "commit-made-later";
+  second.daemon.repository = "owner/set-later";
   await second.waits.check({ ...input, link });
   await second.nextLook();
-  expect(second.daemon.looks).toEqual(["commit-at-first"]);
+  expect(second.daemon.looks).toEqual([
+    { repository: "owner/at-first", commit: "commit-at-first" },
+  ]);
   expect(second.daemon.reports).toEqual([]);
   // The limit is ten minutes of real time from the first start, not from the restart.
   expect(await second.nextLook()).toBe(MINUTE);
@@ -135,11 +146,10 @@ it("does not count time the run was paused toward the limit, and goes on looking
   const { daemon, waits, nextLook } = boot();
   await waits.start(waitFor("pull-request-merged", "#12", 2));
   await nextLook();
-  for (let look = 0; look < 5; look += 1) {
-    daemon.pausedMs += MINUTE;
-    await nextLook();
-  }
+  daemon.moves.push(press("paused"));
+  for (let look = 0; look < 5; look += 1) await nextLook();
   expect(daemon.looks).toHaveLength(6);
+  daemon.moves.push(press("resumed"));
   await nextLook();
   expect(daemon.reports).toEqual([]);
   await nextLook();
@@ -163,6 +173,20 @@ it("passes when the time comes, or as soon as the signal arrives", async () => {
   clock += 5 * MINUTE;
   await merged.nextLook();
   expect(merged.daemon.reports).toEqual(["passed"]);
+});
+
+it.each([
+  { name: "the limit", minutes: "20", outcome: "timed out" },
+  { name: "the time", minutes: "5", outcome: "passed" },
+])("lets $name win when it came first and nobody looked before both had", async (late) => {
+  const { daemon, waits, nextLook } = boot();
+  const start = clock;
+  await waits.start(waitFor("time", late.minutes, 10));
+  // A pause after the limit had ended does not put it off.
+  daemon.moves.push(press("paused", start + 11 * MINUTE), press("resumed", start + 24 * MINUTE));
+  clock += 30 * MINUTE;
+  await nextLook();
+  expect(daemon.reports).toEqual([late.outcome]);
 });
 
 it("does not take GitHub's silence for an answer until it has lasted an hour", async () => {
