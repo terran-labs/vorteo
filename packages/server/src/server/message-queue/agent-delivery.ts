@@ -86,8 +86,11 @@ export function createAgentQueueDelivery(
       if (!record || record.archivedAt) return null;
       // Settling an uncertain message must not resume a closed runtime: a resume changes the
       // agent's state, which wakes this queue again, and the next idle release closes it.
+      // A live Claude or hosted session replays its history once, so a later read comes back
+      // empty and would call a delivered message missing. The saved transcript is read instead,
+      // live or not, wherever the provider keeps one that can be read without resuming.
       const live = agentManager.getAgent(agentId);
-      if (!live?.session && options.providerSnapshotManager) {
+      if (options.providerSnapshotManager) {
         const saved = await readSavedHistory(options.providerSnapshotManager, record);
         if (saved) return saved;
       }
@@ -158,6 +161,23 @@ export function createAgentQueueDelivery(
       // A pause or edit during that check withdraws the admission: nothing reaches the provider.
       if (!canStart()) return null;
       return agentManager.startQueuedMessage(agentId, prompt, item, clientMessageId);
+    },
+    canJoin: (agentId) => agentManager.canJoinQueuedAnswer(agentId),
+    turnRunning: (agentId) => agentManager.hasInFlightRun(agentId),
+    async join(agentId, item, prompt, clientMessageId, canStart) {
+      const joined = await agentManager.joinQueuedAnswer(
+        agentId,
+        prompt,
+        item,
+        clientMessageId,
+        canStart,
+      );
+      if (joined)
+        logger.info(
+          { agentId, messageId: item.id, turnId: joined.turnId },
+          "Queued answer handed to the running turn",
+        );
+      return joined;
     },
     failed(error, agentId) {
       logger.error({ err: error, agentId }, "Queued message delivery stopped");

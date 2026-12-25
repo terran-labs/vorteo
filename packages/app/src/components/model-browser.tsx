@@ -64,6 +64,7 @@ import type { ProviderUsage } from "@/provider-usage/types";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { useVortonTouch } from "@/vorton-touch";
 import {
   groupProfilesByProviderModel,
   resolveModelBrowserAllView,
@@ -412,7 +413,7 @@ function normalizeSearchQuery(value: string): string {
 }
 
 interface ModelBrowserPressableProps {
-  children: React.ReactNode | ((state: PressableStateCallbackType) => React.ReactNode);
+  children?: React.ReactNode | ((state: PressableStateCallbackType) => React.ReactNode);
   style?:
     | StyleProp<ViewStyle>
     | ((state: PressableStateCallbackType & { hovered?: boolean }) => StyleProp<ViewStyle>);
@@ -520,6 +521,8 @@ function ModelBrowserRow({
   trailingSummary,
   leadingSlot,
   trailingSlot,
+  trailingState,
+  action,
   selected = false,
   selectionIndicator = false,
   tone = "default",
@@ -531,9 +534,14 @@ function ModelBrowserRow({
 }: {
   label: string;
   description?: string;
+  /** Beside the label, on a row with an action. */
   trailingSummary?: string;
   leadingSlot: React.ReactNode;
   trailingSlot?: React.ReactNode;
+  /** What the trailing slot says, for the spoken name of a row with an action. */
+  trailingState?: string;
+  /** A control of its own at the end of the row's last line. It never joins the row's button. */
+  action?: React.ReactNode;
   selected?: boolean;
   selectionIndicator?: boolean;
   tone?: ModelBrowserRowTone;
@@ -554,6 +562,24 @@ function ModelBrowserRow({
     ],
     [spacing, tone],
   );
+  const touch = useVortonTouch();
+  const actionRowStyle = useMemo(
+    () => [
+      styles.browserRow,
+      styles.browserActionRow,
+      touch && styles.browserTouchRow,
+      spacing === "model" && styles.browserModelRow,
+      tone === "elevated" ? styles.browserRowHoveredElevated : styles.browserRowHovered,
+    ],
+    [spacing, tone, touch],
+  );
+  const actionRowPressStyle = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      StyleSheet.absoluteFill,
+      pressed && (tone === "default" ? styles.browserRowPressed : styles.browserRowPressedElevated),
+    ],
+    [tone],
+  );
   const contentStyle = useMemo(
     () => [
       styles.browserRowText,
@@ -562,15 +588,68 @@ function ModelBrowserRow({
     ],
     [description, textLayout],
   );
-  const hasTrailing = selected || trailingSummary || trailingSlot;
+  // A profile row is an action, not a selection, so it carries no selection
+  // state at all — only rows that draw the checkmark claim one.
+  const accessibilitySelected = selectionIndicator ? selected : undefined;
+
+  if (action) {
+    // The row's button lies behind its text, beside the action: a <button> cannot hold another.
+    // The button speaks all of that text, so the visible copies are hidden from screen readers.
+    const actionSlot = <View style={[styles.browserRowAction, styles.behindPress]}>{action}</View>;
+    return (
+      <View style={actionRowStyle} testID={testID}>
+        <ModelBrowserPressable
+          onPress={onPress}
+          style={actionRowPressStyle}
+          accessibilityLabel={[label, description, trailingSummary, trailingState]
+            .filter(Boolean)
+            .join(", ")}
+          accessibilitySelected={accessibilitySelected}
+        />
+        <View style={[styles.browserRowContent, styles.behindPress]}>
+          <View aria-hidden style={[styles.browserRowLeading, styles.pressThrough]}>
+            {leadingSlot}
+          </View>
+          <View style={[styles.browserRowText, styles.browserRowTextStacked, styles.behindPress]}>
+            <View style={[styles.browserRowLine, styles.behindPress]}>
+              <View aria-hidden style={[styles.browserRowLine, styles.browserRowLineText]}>
+                <Text numberOfLines={1} style={styles.browserRowLineLabel}>
+                  {label}
+                </Text>
+                {trailingSummary ? (
+                  <Text numberOfLines={1} style={styles.browserRowTrailingSummary}>
+                    {trailingSummary}
+                  </Text>
+                ) : null}
+              </View>
+              {description ? null : actionSlot}
+              {trailingSlot ? (
+                <View aria-hidden style={[styles.browserRowTrailing, styles.pressThrough]}>
+                  {trailingSlot}
+                </View>
+              ) : null}
+            </View>
+            {description ? (
+              <View style={[styles.browserRowLine, styles.behindPress]}>
+                <View aria-hidden style={styles.browserRowLineText}>
+                  <Text numberOfLines={1} style={styles.browserRowDescription}>
+                    {description}
+                  </Text>
+                </View>
+                {actionSlot}
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <ModelBrowserPressable
       onPress={onPress}
       style={pressableStyle}
-      // A profile row is an action, not a selection, so it carries no selection
-      // state at all — only rows that draw the checkmark claim one.
-      accessibilitySelected={selectionIndicator ? selected : undefined}
+      accessibilitySelected={accessibilitySelected}
       testID={testID}
     >
       <View style={styles.browserRowContent}>
@@ -588,13 +667,8 @@ function ModelBrowserRow({
             </Text>
           ) : null}
         </View>
-        {hasTrailing ? (
+        {selected || trailingSlot ? (
           <View style={styles.browserRowTrailing}>
-            {trailingSummary ? (
-              <Text numberOfLines={1} style={styles.browserRowTrailingSummary}>
-                {trailingSummary}
-              </Text>
-            ) : null}
             {selectionIndicator ? (
               <View style={styles.browserRowSelection}>
                 {selected ? (
@@ -867,7 +941,9 @@ function AgentProfilePickerRowView({
   );
   const usageSummary = formatProviderUsageCompactSummary(usage, row.modelId);
   const resetSlot = useMemo(
-    () => <ProviderResetControl serverId={serverId} providerId={row.provider} name={row.name} />,
+    () => (
+      <ProviderResetControl inline serverId={serverId} providerId={row.provider} name={row.name} />
+    ),
     [serverId, row.provider, row.name],
   );
   return (
@@ -875,7 +951,7 @@ function AgentProfilePickerRowView({
       label={row.name}
       description={row.summary || undefined}
       trailingSummary={usageSummary ?? undefined}
-      trailingSlot={resetSlot}
+      action={resetSlot}
       textLayout="stacked"
       tone="elevated"
       onPress={handlePress}
@@ -996,16 +1072,17 @@ function GroupProviderButton({
     onDrillDown(provider.id, provider.label);
   }, [onDrillDown, provider.id, provider.label]);
 
+  const stateText = useMemo(() => {
+    if (selection.kind === "loading") return t("modelSelector.loadingShort");
+    if (selection.kind !== "models") return t("modelSelector.error");
+    const count = selection.rows.length;
+    return t(count === 1 ? "modelSelector.modelCount" : "modelSelector.modelCountPlural", {
+      count,
+    });
+  }, [selection, t]);
   const stateNode = useMemo(() => {
     if (selection.kind === "models") {
-      const count = selection.rows.length;
-      return (
-        <Text style={styles.drillDownCount}>
-          {t(count === 1 ? "modelSelector.modelCount" : "modelSelector.modelCountPlural", {
-            count,
-          })}
-        </Text>
-      );
+      return <Text style={styles.drillDownCount}>{stateText}</Text>;
     }
     if (selection.kind === "loading") {
       return (
@@ -1013,17 +1090,17 @@ function GroupProviderButton({
           <View style={styles.rowSpinner}>
             <ThemedLoadingSpinner size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
           </View>
-          <Text style={styles.drillDownCount}>{t("modelSelector.loadingShort")}</Text>
+          <Text style={styles.drillDownCount}>{stateText}</Text>
         </View>
       );
     }
     return (
       <View style={styles.rowStateInline}>
         <ThemedAlertTriangle size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-        <Text style={styles.drillDownCount}>{t("modelSelector.error")}</Text>
+        <Text style={styles.drillDownCount}>{stateText}</Text>
       </View>
     );
-  }, [selection, t]);
+  }, [selection.kind, stateText]);
   const leadingSlot = useMemo(
     () => <ModelProviderGlyph provider={provider.id} serverId={serverId} size={ICON_SIZE.sm} />,
     [provider.id, serverId],
@@ -1031,12 +1108,22 @@ function GroupProviderButton({
   const trailingSlot = useMemo(
     () => (
       <View style={styles.drillDownTrailing}>
-        <ProviderResetControl serverId={serverId} providerId={provider.id} name={provider.label} />
         {stateNode}
         <ThemedChevronRight size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
       </View>
     ),
-    [stateNode, serverId, provider.id, provider.label],
+    [stateNode],
+  );
+  const resetSlot = useMemo(
+    () => (
+      <ProviderResetControl
+        inline
+        serverId={serverId}
+        providerId={provider.id}
+        name={provider.label}
+      />
+    ),
+    [serverId, provider.id, provider.label],
   );
   const usageSummary = formatProviderUsageSummary(usage);
   const cliUpdateDescription =
@@ -1052,6 +1139,8 @@ function GroupProviderButton({
       textLayout={description ? "stacked" : "inline"}
       leadingSlot={leadingSlot}
       trailingSlot={trailingSlot}
+      trailingState={stateText}
+      action={resetSlot}
       tone="drillDown"
       spacing="provider"
       onPress={handlePress}
@@ -1662,6 +1751,26 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     minHeight: 36,
   },
+  browserActionRow: { position: "relative" },
+  // Touch layouts give buttons this height; an action row is not a button itself.
+  browserTouchRow: { minHeight: 44 },
+  // CSS has no `box-none`. On web `none` reaches the children too, and the action's own button
+  // opts back in, so no edge around it swallows a press.
+  behindPress: isWeb ? { pointerEvents: "none" } : { pointerEvents: "box-none" },
+  pressThrough: { pointerEvents: "none" },
+  browserRowLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  browserRowLineLabel: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foreground,
+  },
+  browserRowLineText: { flex: 1, minWidth: 0, pointerEvents: "none" },
+  browserRowAction: { flexShrink: 0 },
   modelRowHoverBoundary: {
     position: "relative",
     ...hoverGroup("model-row"),

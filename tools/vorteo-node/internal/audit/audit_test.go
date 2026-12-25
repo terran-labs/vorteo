@@ -1,10 +1,13 @@
 package audit_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -174,5 +177,88 @@ func TestAuditConcurrentAppendReadRangeAndOrderedWitness(t *testing.T) {
 
 	if lastSeq != 60 {
 		t.Fatalf("expected 60 ordered witnessed events, got %d", lastSeq)
+	}
+}
+
+// Nodes up to 26.12.25-beta.27 signed text cut inside a character as an escape, then refused
+// their own log at the next start. Such a log must open, and one byte of difference must not.
+func TestAuditOpensLogWithTextCutInsideACharacter(t *testing.T) {
+	store := setupAuditStore(t)
+	dir := store.Path("audit")
+	open := func() (*audit.Logger, error) {
+		return audit.Open(dir, store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
+	var log, head []byte
+	prev := ""
+	for seq, summary := range []string{`echo \ufffd...`, `echo \\ufffd \ufffd...`} {
+		raw := fmt.Sprintf(`{"seq":%d,"prev":"%s","bootId":"b","nodeId":"n","nodeFp":"f","ts":1,"event":{"action":"exec.submit","decision":"allowed","commandSummary":"%s"}}`, seq+1, prev, summary)
+		sig, err := ecdsa.SignASN1(rand.Reader, store.Key, sum([]byte("vorteo-node-audit-v1\x00"+raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		head = []byte(fmt.Sprintf(`{"record":%s,"sig":"%s"}`, raw, base64.StdEncoding.EncodeToString(sig)))
+		prev = hex.EncodeToString(sum(head))
+		log = append(append(log, head...), '\n')
+	}
+	logPath, headPath := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "head.json")
+	write := func(log []byte) {
+		t.Helper()
+		if err := errors.Join(os.WriteFile(logPath, log, 0600), os.WriteFile(headPath, head, 0600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, change := range [][2]string{{`\ufffd...`, "\uFFFD..."}, {`\ufffd...`, `\ufffe...`}, {`"allowed"`, `"denied"`}} {
+		write(bytes.Replace(log, []byte(change[0]), []byte(change[1]), 1))
+		if l, err := open(); err == nil {
+			l.Close()
+			t.Fatalf("a log with %q changed to %q was accepted", change[0], change[1])
+		}
+	}
+
+	// Stopped between storing the last record and moving the checkpoint off the first one.
+	lines := bytes.SplitAfter(log, []byte("\n"))
+	last := head
+	head = lines[0]
+	write(log)
+	if l, err := open(); err != nil {
+		t.Fatalf("one-step recovery was refused: %v", err)
+	} else {
+		l.Close()
+	}
+	head = last
+
+	write(log)
+	l, err := open()
+	if err != nil {
+		t.Fatalf("an untouched log was refused: %v", err)
+	}
+	if _, id := l.Head(); id != prev {
+		t.Fatalf("head = %s, want the hash of the stored line %s", id, prev)
+	}
+	if _, err := l.Append(audit.Event{Action: "exec.submit", Decision: "allowed", CommandSummary: "echo é"[:6] + "..."}); err != nil {
+		t.Fatal(err)
+	}
+	// What a Host verifies: the signature over the exact record bytes it is sent.
+	events, err := l.ReadRange(0, 10)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("ReadRange = %d records, %v", len(events), err)
+	}
+	for _, rc := range events {
+		if !ecdsa.VerifyASN1(&store.Key.PublicKey, sum([]byte("vorteo-node-audit-v1\x00"+rc.RawRecord)), rc.Signature) {
+			t.Fatalf("record %d does not verify over its raw bytes", rc.Record.Sequence)
+		}
+	}
+	l.Close()
+	if l, err = open(); err != nil {
+		t.Fatalf("the Node refused a record it had just written: %v", err)
+	}
+	l.Close()
+	if last, err := audit.VerifyFiles(store.Path("node.crt"), logPath, headPath); err != nil || last.Record.Sequence != 3 {
+		t.Fatalf("VerifyFiles = %d, %v", last.Record.Sequence, err)
 	}
 }

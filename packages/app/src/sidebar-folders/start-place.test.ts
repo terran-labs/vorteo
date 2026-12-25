@@ -230,6 +230,20 @@ const CASES: { row: string; input: Partial<StartPlaceInput>; expected: StartPlac
     expected: starting("/start"),
   },
   {
+    row: "a folder's directory on this machine is used when its first one is elsewhere",
+    input: {
+      folderId: "kitchen",
+      folderPlaces: { kitchen: { serverId: ELSEWHERE, path: "/there" } },
+      folderPlacesByServer: { kitchen: { [HERE]: { path: "/here" } } },
+    },
+    expected: {
+      place: { serverId: HERE, path: "/here" },
+      source: "folder",
+      folderId: "kitchen",
+      skipped: [],
+    },
+  },
+  {
     row: "S22 a stored place with a blank path is passed by",
     input: {
       folderId: "kitchen",

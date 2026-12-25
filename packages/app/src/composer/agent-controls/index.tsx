@@ -72,6 +72,7 @@ import {
   useLiveAgentModeControl,
   type AgentModeControlValue,
 } from "@/composer/agent-controls/mode-control";
+import { useDeleteCheckEntry } from "@/composer/agent-controls/delete-check";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type {
@@ -1674,7 +1675,11 @@ export const AgentControls = memo(function AgentControls({
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const toast = useToast();
-  const modeControl = useLiveAgentModeControl(serverId, agentId);
+  const { control: modeControl, sheet: deleteCheckSheet } = useDeleteCheckEntry(
+    serverId,
+    agentId,
+    useLiveAgentModeControl(serverId, agentId),
+  );
   const commandCenterModes = undefined;
   const modeProviderDefinitions = getModeProviderDefinitions(modeControl);
 
@@ -2045,6 +2050,7 @@ export const AgentControls = memo(function AgentControls({
     <>
       {commandCenterRegistration}
       <AgentProfileOverlays editor={profileEditor} picker={agentProfiles} />
+      {deleteCheckSheet}
       {controls}
     </>
   );

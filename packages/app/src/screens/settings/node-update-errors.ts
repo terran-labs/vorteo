@@ -17,12 +17,25 @@ export interface NodeUpdateProblem {
 }
 
 const REPAIR_COMMAND = "vorteo-node install --repair";
-const LOCAL_UPDATE_COMMAND = "vorteo-node update apply";
+
+/**
+ * What to do on the node's own machine to move it to `version`. A fresh node has no release
+ * address saved, so the command names the signed release itself.
+ */
+export function localUpdateSteps(version: string | undefined): string {
+  if (!version)
+    return "On that machine, run the node installer again; it keeps the node's identity and linked Hosts.";
+  const channel = version.includes("-beta.") ? "beta" : "stable";
+  return `On that machine, when no jobs are running, run \`vorteo-node update apply --manifest-url https://github.com/terran-labs/vorteo/releases/download/node-${version}/${channel}.json\`.`;
+}
 
 interface KnownProblem {
   pattern: RegExp;
   summary: string;
-  fix: string;
+  /** Absent where updating on that machine is the whole answer. */
+  fix?: string;
+  /** Also say how to update on that machine. */
+  local?: boolean;
 }
 
 const KNOWN_PROBLEMS: readonly KnownProblem[] = [
@@ -30,7 +43,7 @@ const KNOWN_PROBLEMS: readonly KnownProblem[] = [
     pattern: /registered service executable path could not be read|no registered launchd service/i,
     summary:
       "This node is not installed as a background service, so it cannot restart itself into a new version.",
-    fix: `On that machine, run \`${REPAIR_COMMAND}\` to register the service, then update again. To update it by hand instead, run \`${LOCAL_UPDATE_COMMAND}\` there.`,
+    fix: `On that machine, run \`${REPAIR_COMMAND}\` to register the service, then update again.`,
   },
   {
     pattern: /registered service executes .+ instead of/i,
@@ -48,18 +61,21 @@ const KNOWN_PROBLEMS: readonly KnownProblem[] = [
   {
     pattern: /remote self-updates are not yet supported on/i,
     summary: "Updating from here works for Mac nodes only so far.",
-    fix: `On that machine, run \`${LOCAL_UPDATE_COMMAND}\`.`,
+    local: true,
   },
   {
     pattern: /host-initiated updates are disabled/i,
     summary: "This node is set to refuse updates requested by a Host.",
-    fix: `On that machine, run \`${LOCAL_UPDATE_COMMAND}\`, or set \`allowHostUpdates\` to true in the node's config.json and restart it.`,
+    fix: "To allow them, set `allowHostUpdates` to true in the node's config.json and restart it.",
+    local: true,
   },
 ];
 
-export function describeNodeUpdateProblem(raw: string): NodeUpdateProblem | null {
+export function describeNodeUpdateProblem(raw: string, version?: string): NodeUpdateProblem | null {
   const detail = raw.trim();
   if (!detail) return null;
   const known = KNOWN_PROBLEMS.find((problem) => problem.pattern.test(detail));
-  return known ? { summary: known.summary, fix: known.fix, detail } : null;
+  if (!known) return null;
+  const fix = [known.local ? localUpdateSteps(version) : null, known.fix].filter(Boolean).join(" ");
+  return { summary: known.summary, fix, detail };
 }

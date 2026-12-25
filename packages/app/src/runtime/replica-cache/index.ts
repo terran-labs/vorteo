@@ -320,6 +320,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
       source: z.string().optional(),
     })
     .optional(),
+  deleteCheckOff: z.boolean().optional(),
   failedCarrySwitchId: z.string().optional(),
   historyLookup: z
     .object({
@@ -875,6 +876,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     hostExcluded: presentOrAbsent(agent.hostExcluded),
     mismatchedNodeIds: presentOrAbsent(agent.mismatchedNodeIds),
     importHold: agent.importHold,
+    deleteCheckOff: agent.deleteCheckOff,
     failedCarrySwitchId: agent.failedCarrySwitchId,
     historyLookup: agent.historyLookup,
     hosted: agent.hosted,

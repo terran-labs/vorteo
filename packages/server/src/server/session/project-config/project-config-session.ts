@@ -4,6 +4,7 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "../../messag
 import type { ProjectRegistry } from "../../workspace-registry.js";
 import {
   readPaseoConfigForEdit,
+  resolvePaseoConfigFileName,
   resolveProjectConfigRoot,
   writePaseoConfigForEdit,
   type ProjectConfigRpcError,
@@ -21,7 +22,7 @@ export interface ProjectConfigSessionOptions {
 }
 
 /**
- * A client's read/write surface for a project's on-disk paseo.json. Resolves the
+ * A client's read/write surface for a project's on-disk vorteo.json or paseo.json. Resolves the
  * request's repoRoot against the known (non-archived) project roots — accepting a
  * trailing slash or a symlink via realpath — then reads or writes the config
  * substrate and emits the matching response. Reaches no state beyond the injected
@@ -65,6 +66,7 @@ export class ProjectConfigSession {
     }
 
     const setupCommitStatus = await this.readSetupCommitStatus(repoRoot, result.config);
+    const configFileName = await resolvePaseoConfigFileName(repoRoot).catch(() => null);
 
     this.host.emit({
       type: "read_project_config_response",
@@ -74,6 +76,7 @@ export class ProjectConfigSession {
         ok: true,
         config: result.config,
         revision: result.revision,
+        ...(configFileName === null ? {} : { configFileName }),
         ...(setupCommitStatus === null
           ? {}
           : { hasUncommittedWorktreeSetupChanges: setupCommitStatus }),

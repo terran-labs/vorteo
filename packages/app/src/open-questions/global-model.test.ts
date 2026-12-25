@@ -30,6 +30,7 @@ import {
   supervisorAnswerLabel,
   triageReviewerLabel,
 } from "./model";
+import { listedPromptRows, publishPromptRow } from "./prompt-rows";
 import {
   applyPostponed,
   dropPostponed,
@@ -1095,4 +1096,45 @@ test("a postponed member leaves every waiting count and Next, stays listed, and 
   expect(isKeptPostponed(entries, "installation:update", "upgrade-1")).toBe(true);
   expect(isKeptPostponed(entries, "installation:update", "upgrade-2")).toBe(false);
   dropPostponed(["installation:update", "approval:host:lead:ask"]);
+});
+
+test("a prompt waits behind every question and stays listed until its last source leaves", () => {
+  const lead = { id: "lead", title: "Lead", workspaceId: "w1", archivedAt: null };
+  const questions = collectGlobalOpenQuestions(
+    collectThreadQuestions([host("host", [{ ...lead, questions: [question("ask")] }] as never)]),
+  );
+  const item = (key: string, kind: "prompt" | "approval") => ({
+    key,
+    kind,
+    title: key,
+    fault: false,
+    counts: true,
+  });
+  const list = buildGlobalQuestionList({
+    questions,
+    standalone: [item("tidy", "prompt"), item("stopped", "approval")],
+  });
+  expect(list.map((member) => member.key)).toEqual(["stopped", "host:lead:ask", "tidy"]);
+
+  // Settings shows the same prompt over the workspace sidebar, which stays mounted behind it.
+  const dismissed: string[] = [];
+  const source = (name: string) => ({
+    key: "prompt:models",
+    stamp: "a",
+    tag: "Models",
+    line: name,
+    openLabel: "Review",
+    onOpen: () => undefined,
+    dismissLabel: "Dismiss",
+    onDismiss: () => void dismissed.push(name),
+  });
+  const closeSidebar = publishPromptRow(source("sidebar"));
+  const closeSettings = publishPromptRow(source("settings"));
+  expect(listedPromptRows().map((row) => row.line)).toEqual(["settings"]);
+  listedPromptRows()[0]?.onDismiss();
+  expect(dismissed).toEqual(["sidebar", "settings"]);
+  closeSettings();
+  expect(listedPromptRows().map((row) => row.line)).toEqual(["sidebar"]);
+  closeSidebar();
+  expect(listedPromptRows()).toEqual([]);
 });

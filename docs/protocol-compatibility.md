@@ -87,6 +87,24 @@ switch, and describe an empty list as free choice, only when the flag is present
 with an empty list before the change choose freely on an updated daemon without re-applying their
 profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
 
+### Where a saved answer is waiting
+
+`COMPAT(agentQuestionDelivery)`, added 2026-12-24: the optional
+`server_info.features.agentQuestionDelivery` flag means that, in thread payloads, an answered
+question whose answer is still in its thread's queue carries the optional `answerDelivery` field
+(`state`, `since` and an optional `reason`). `state` and `reason` are open strings: clients show an
+unknown value as plain waiting. `since` is when the answer was given. An answer that is no longer
+queued, or whose thread is archived, carries no field, because it will not be delivered as things
+stand. The field is computed when a payload is sent and is never stored; the reply to an answer
+request does not carry it.
+
+Listing summaries include such questions beside the open ones only for clients that declare
+`waiting_question_answers`. That declaration promises the client stops showing an answered
+question it kept as waiting once a summary from a Host with the flag omits it: the answer was
+delivered, or is not waiting any more. It may keep showing the question itself. Other clients get
+only open questions in summaries, as from older daemons. Remove the gates after 2027-06-24 once
+the supported floors advertise both.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -519,6 +537,8 @@ Daemons advertise `features.agentDefaultModel`. An agent snapshot may carry an o
 
 Daemons advertise `features.agentImportHold`. An agent snapshot may carry an optional `importHold` with the time a thread was brought in from a folder, and `liftedAt` once the owner lifts its hold; the thread is held while `liftedAt` is absent. Clients may send `agent.import.lift_hold.request` (mapped to `daemon.manage`) only to daemons that advertise it. The daemon answers the lift only for the owner's own app, checked before anything else, and only with `acknowledged: true`; the reply goes to the asking connection with a fixed code. Older clients ignore the field and never send the request. `COMPAT(agentImportHold)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
 
+Daemons advertise `features.agentDeleteCheck`. An agent snapshot carries optional `deleteCheckOff: true` while the owner has the delete check of Claude's Bypass mode off for that thread; `currentModeId` stays `bypassPermissions`, so an older client shows ordinary Bypass. Clients send `agent.delete_check.set.request` (mapped to `daemon.manage`) only to daemons that advertise it. The daemon answers it only for the owner's own app, checked before anything else, and turns the check off only with `acknowledged: true`; refusals carry a fixed code. An older daemon drops the stored mark, so the check is on. The session host takes the mark through `setDeleteCheckOff`, sent only when its snapshot advertises the `deleteCheck` capability. It drops the mark at every attach, before the daemon can drive the session, and the daemon sends it again from the thread's record; so an older daemon that takes over a running session gets one with the check on. `COMPAT(agentDeleteCheck)`: added 2026-12-24; remove the gate after 2027-06-24, once the supported daemon floor includes it.
+
 Daemons advertise `features.heldRefusalNotice`. While a thread is held, the `importHold` snapshot field may carry an optional `refused` list: one entry per sender whose messages were refused, with its `kind` (`thread`, `schedule` or `worker`; clients read an unknown kind as `thread`), its name as of the latest refusal in `from`, and a `count`. The daemon counts per sender id, which it keeps to itself, and lists at most 20 senders; refusals from any further sender come as one last entry of kind `others` with an empty `from`. The refused text is never stored or sent. The list is cleared when the hold is lifted. Older clients ignore it. `COMPAT(heldRefusalNotice)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
 
 Daemons advertise `features.hostConversationSources`. Clients send `agent.import.host_source.find_conversations.request` and `agent.import.host_source.import_conversations.request` (both `daemon.manage`) only to daemons that advertise it. The daemon answers only the owner's own app, checked before any file is touched; replies, including one `.update` per conversation of a real run, go only to the asking connection, and refusals are fixed codes. The import request names the listing it plans from and the conversation ids, never a path to read again; its optional `settings` is `account_default` (the default) or `own`. The `importHold` snapshot field may carry an optional `source`, the named folder's own name. Older clients never send the requests and ignore the field. `COMPAT(hostConversationSources)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
@@ -699,6 +719,45 @@ create request has no folder field and the label is reserved on the receiving da
 shows where the filing rule puts it, in its workspace's folder
 (`KNOWN-LIMITATION(folder-across-daemons)`).
 
+### A folder's directory on each machine
+
+`server_info.features.folderPlacesPerMachine` advertises that the sidebar authority stores a
+folder's directory for each machine (`COMPAT(folderPlacesPerMachine)`, added 2026-12-23). It is
+on only when `threadFolders` is. The state gains one optional record:
+
+- `folderPlacesByServer`: folder id to daemon server id to `{ path }`.
+
+It stands beside `folderPlaces` and is never a field in it, because an older app rewrites a
+folder's place whole and would strip the field. The Host keeps each machine in one of the
+two records only. A reader uses `folderPlaces[folderId]` when its `serverId` is that machine, else
+`folderPlacesByServer[folderId][serverId]`, else the folder has no directory there. When
+`folderPlaces[folderId]` moves to another machine, which is all an older app can write, the machine
+it named before keeps its directory in `folderPlacesByServer` unless the same patch removes it by
+name. When the single place's machine is removed by name and others are left, the first of them by id
+takes the single place, so an older app and an earlier Host still find a directory. A `null` single
+place clears only the machines the patch names; with none named, as an older app sends it, it
+clears that one place and no other machine takes it. A repeated patch therefore changes nothing.
+`resolveFolderPlacePath(state, folderId, serverId)` in
+[sidebar-tree.ts](../packages/protocol/src/sidebar-tree.ts) is the one lookup for the app and
+the Host.
+
+In patches the record merges by folder and then by machine. A `null` machine removes that
+machine's directory and a `null` folder removes all of them. A folder left with no machine is
+dropped, and so are the directories of a folder that is gone, as with `folderPlaces`. A folder
+holds at most 64 machines: an edit that would pass that leaves the folder's stored directories as
+they were, and the rest of the patch applies. A restore may carry the record for the folders it
+restores. A set-up carries only `folderPlaces`, because it comes from one daemon. Two patches
+merged in a queue keep both machines. A `null` folder followed by a new machine for it merges
+into the new machine alone, so a client that replaces a folder's directories sends a `null` for
+each machine that must go, not a `null` folder.
+
+Only the owner's app, as the owner, may write the record; from anyone else it is dropped and the
+rest of the change applies. A client sends it only when the capability is advertised. An older
+Host strips it and keeps `folderPlaces`, and an older app drops it on read, never sends it and
+keeps using the single place, so nothing changes for either. Remove the gate and the
+`folderPlaces` fallback after 2027-06-23, once the supported app and Host floors include the
+record.
+
 ### The folder sidebar's tree
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
@@ -746,8 +805,8 @@ label that is present but empty and a folder forwarded to the top level are answ
 nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
 stable hash of the key.
 
-On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces` and
-`startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
+On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces`,
+`folderPlacesByServer` and `startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
 are dropped and the rest of the change applies. Before the first set-up is written to a sidebar
 file that has none, the Host copies the file to `sidebar-state.json.before-folders-<time>`.
 
@@ -1105,6 +1164,12 @@ The password check proves what it proves for preview restart: the caller knew th
 
 The daemon posts only to `https` endpoints, on the default port and without credentials, whose host is `fcm.googleapis.com` or a subdomain of `push.services.mozilla.com`, `push.apple.com` or `notify.windows.com`. It keeps at most 16 subscriptions, never follows a redirect, and forgets a subscription when its push service answers 404 or 410. Only a socket that passes the same gate can report a thread as on screen and so hold back the pushes for that thread's questions; presence claimed by any other socket is ignored. `client_heartbeat` carries an optional `windowFocused` (`COMPAT(heartbeatWindowFocus)`, added 2026-12-24): an app that knows the field sends it with every heartbeat and when it loses focus, and a thread then counts as on screen only while the app has focus. The Host treats an absent field as focused, the rule from before the field. It needs no feature flag, because an older Host strips the field and keeps its own rule. The subscriptions file is owner-only, but a process running as the daemon's user can append to it, the same accepted limit as the password file. Pushes are encrypted for the browser (RFC 8291) and signed with the installation key (RFC 8292). The existing `register_push_token` path for the native app is unchanged.
 
+### Reminder for a waiting question
+
+`COMPAT(questionReminder)`, added 2026-12-24. A Host with browser push sends one more notification for a stored question that is still open 30 minutes after it reached the owner: from `escalatedToOwnerAt` when a supervisor passed it up, otherwise from `askedAt`, or from `reopenedAt` when that is later. The Host records the time in the question's optional `ownerRemindedAt` before it sends, so a question is reminded at most once, also across a restart. The cost is a reminder that is used up without arriving: one that is due while the Host restarts or cannot reach the push service is not sent later. The reminder carries the tag `question:<id>:reminder`, so a device still showing the first notice alerts again, and the first notice's push topic, so a device that never received the first notice gets the reminder only. It is held back while a signed-in device has the asking thread on screen and is checked again a minute later. Archived threads, internal threads, questions a supervisor is still reviewing and a provider's own in-memory question prompts are never reminded. When more than three reminders are due in one pass, the Host marks them all and sends one notice instead: tag `question:reminders:<id>` with the question that has waited longest, which its `data` also names, so a tap opens All open questions on that one. A question with `defaultNoticeDeliveredAt` is not reminded either: its thread was told that the default time passed and may go on without the owner. A passed `defaultAppliesAfter` alone does not end the wait. A question with `postponedAt` is not reminded until the owner brings it back; its wait still counts from when it first reached them. Paused threads and paused Factory projects are reminded, as they are for the first notice.
+
+`MutableDaemonConfig` and its patch gain optional `questionReminder: { enabled: boolean }`. A daemon that can remind always reports the key, on unless switched off; absence means the daemon cannot remind, and an app shows the switch only when the key is present, because an older daemon does not store it. The daemon keeps the choice in `question-reminder.json` beside config.json, with the time reminders were last switched on. Never write it into `config.json`, which is parsed strictly. Questions that reached the owner before that time are left alone, so installing the change or switching reminders back on announces nothing that was already waiting. An unreadable file means off and is logged. Older clients ignore `ownerRemindedAt` and the config key; older daemons omit both and never read the file. An older daemon also drops `ownerRemindedAt` when it next saves a thread, so delete `question-reminder.json` when rolling back: otherwise a later reinstall can remind a question again. Remove the tags after 2027-06-24.
+
 ## Dev migration container control
 
 The Dev environment change request is a strict object, so an older Host rejects a request that carries a field or action it does not know. Each addition is therefore sent only to a Host that can read it. Three are advertised in `status.capabilities`:
@@ -1176,13 +1241,17 @@ Added 2026-12-24. Every field is optional, older daemons omit it and older clien
   - A turn of the starter that is canceled, or that was asked to stop and then ends as completed (Claude does this for a turn it opened itself), removes `stopSeenByParentAt` again while `stopHandledByParentAt` is not set, because the provider may have dropped the report unread. Nothing tells the starter again, so a report it had in fact read then stays unmarked.
   - Both are absent while the thread has a turn open. They are cleared when it opens one, when a turn of its fails to start, and when its conversation is rewound. A late report that describes a stop the thread has since left is not recorded. They stop being reported when the thread is detached or given another starter. The first time stands if the starter is told of the same stop again.
   - Known gaps, where both stay absent: a starter that reads the result by polling instead of waiting for the report; a starter on another Host; a report the starter refused or never took (archived, held after import, paused at a usage limit); a permission request, which is not a stop.
-  - Known gap, where both can be set a turn early: Claude accepts a mid-turn message as soon as it is queued and does not yet say when the model began reading it. A report that arrives while the starter writes the last reply of its turn is marked seen, and handled when that turn ends, although the model reads it in the next turn. This closes when the Claude adapter reports that a queued message was started or withdrawn.
+  - Known gap, where both can be set a turn early: Claude accepts a mid-turn message as soon as it is queued. A report that arrives while the starter writes the last reply of its turn is marked seen, and handled when that turn ends, although the model reads it in the next turn. This closes when the Host takes these times from the session's `steer_settled` event, which says whether a queued message was started or withdrawn.
   - Known gap, where `stopSeenByParentAt` can outlive the report: a starter whose turn fails, that is closed mid-turn or that is lost with the Host keeps it, although its provider may have dropped the report unread. Its next normal turn then sets `stopHandledByParentAt`.
 - `COMPAT(agentResultSummary)`, `features.agentResultSummary`: agent snapshots carry `resultSummary`, the opening sentence of the thread's last reply when its latest turn ended, as plain text of at most 200 characters. It is taken from the same reply the starter's report quotes, so a turn that ended without a new reply repeats the one before. A first sentence under 40 characters is joined by the next. Code blocks, headings, rules and tables are skipped, and only the first 4,000 characters of the reply are read; a sentence that runs past them ends in an ellipsis. Absent while a turn is open, after a turn that failed or was canceled, for a reply with no prose, and for Factory acceptance replies kept private.
 - `COMPAT(agentQuietSince)`, `features.agentQuietSince`: agent snapshots carry `quietSince` while a turn is open and its provider has sent nothing for 15 minutes with nothing on record that explains the silence. The value is when the provider last sent anything. It is not set while a tool call or compaction the provider began has not ended, an approval or provider question is pending, the thread is paused at a usage limit, a rewind is running, or a provider sub-agent or background task is running. The next provider event or the end of the turn removes it. The Host checks once a minute and sends an update only when the mark appears or goes. It is kept in memory only. Only turns the Host started are watched: a turn the provider opened on its own, including one picked up after a Host restart, is never marked, because the Host may not have seen its tool calls begin. Known gaps: a healthy turn can be marked when its provider keeps thinking for more than 15 minutes without sending anything; a provider that hangs while starting a turn, a tool call whose end never arrives, and a stalled thread that still has a background task running are never marked.
 - `COMPAT(workspaceTerminalFinished)`, `features.workspaceTerminalFinished`: workspace descriptors carry `terminalFinished: true` while a terminal in the workspace has finished and not been looked at, whatever decides `status`. It lets an app tell a finished terminal from a finished thread when both give `attention`.
 
 The four agent fields are in both the full snapshot and the `summary` projection. `starterUnableToAct` in `worker-finish.ts` is the one rule for "this sub-thread's starter cannot act on its result" (gone, archived, held, out of usage, provider unavailable, failed); it reads the starter's own snapshot, so it adds no wire field. A starter that is not at hand (it lives on another Host, or the list is still loading) gives no reason; "gone" is returned only when the caller passes `STARTER_HAS_NO_RECORD`, which it may do only when the starter's own Host has no record of it.
+
+## Reopened questions
+
+A Host that advertises `agentQuestionReopen` reopens a question when its queued answer is deleted before delivery, and sets the optional `reopenedAt` on it. The field stays on the question after it is answered again. A client that holds the deleted answer as saved compares `reopenedAt` with the open version it answered: a later value means the Host reopened the question, and anything else is an open copy read before the answer. Older clients ignore the field and show the question as answered until they reload. Older Hosts never send it. Tagged `COMPAT(agentQuestionReopen)`.
 
 ## Runs of saved graphs
 

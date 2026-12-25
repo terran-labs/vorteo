@@ -104,6 +104,11 @@ import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import {
+  carryDeleteCheckOff,
+  DELETE_CHECK_BACK_ON,
+  endStoredDeleteCheckOff,
+} from "./delete-check.js";
 
 import type {
   AgentTimelineFetchOptions,
@@ -715,6 +720,28 @@ class SteeringTestSession extends TestAgentSession {
       },
     });
     return { status: "accepted" };
+  }
+}
+
+/** A session that, like Claude, says whether the model started each steered message. */
+class ReportingSteerSession extends SteeringTestSession {
+  reportsSteerSettlement = true;
+  ambiguousSteerAcknowledgement = false;
+  private reported: string[] = [];
+
+  override async steerActiveTurn(
+    prompt: AgentPromptInput,
+    options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+  ): Promise<import("./agent-sdk-types.js").SteerResult> {
+    if (options.reportSettlement && options.clientMessageId)
+      this.reported.push(options.clientMessageId);
+    return super.steerActiveTurn(prompt, options);
+  }
+
+  settleLastSteer(outcome: "started" | "withdrawn"): void {
+    const clientMessageId = this.reported.at(-1);
+    if (!clientMessageId) throw new Error("No steer asked for a report");
+    this.pushEvent({ type: "steer_settled", provider: this.provider, clientMessageId, outcome });
   }
 }
 
@@ -10034,6 +10061,208 @@ test("lifting a hold is saved before it counts, and reaches the live session", a
     since: "2026-12-08T00:00:00.000Z",
   });
   expect(lifts).toEqual([expect.objectContaining({ since: "2026-12-08T00:00:00.000Z" })]);
+});
+
+test("the delete check goes off only in an existing thread, and comes back with any other mode or profile", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-delete-check-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const opened: Array<AgentSessionConfig | undefined> = [];
+  /** What each session was told, in order. */
+  const marks: unknown[] = [];
+  let loseReply = false;
+  let loseModeReply = false;
+  let failModeRead = false;
+  class BypassSession extends TestAgentSession {
+    private mode: string;
+    constructor(config: AgentSessionConfig) {
+      super(config);
+      opened.push(config);
+      this.mode = config.modeId ?? "default";
+    }
+    override async getAvailableModes(): Promise<never[]> {
+      return ["default", "bypassPermissions"].map((id) => ({ id, label: id })) as never[];
+    }
+    override async getCurrentMode(): Promise<never> {
+      if (failModeRead) throw new Error("The session host connection was lost.");
+      return this.mode as never;
+    }
+    override async setMode(modeId?: string): Promise<void> {
+      this.mode = modeId!;
+      if (loseModeReply) throw new Error("The session host connection was lost.");
+    }
+    async setDeleteCheckOff(mark: unknown): Promise<void> {
+      marks.push(mark);
+      if (mark && loseReply) throw new Error("The session host connection was lost.");
+    }
+  }
+  class BypassClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new BypassSession(config);
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      return new BypassSession({ provider: "codex", cwd: workdir, ...config });
+    }
+  }
+  const newManager = () =>
+    new AgentManager({
+      clients: { codex: new BypassClient() },
+      // The fixture's provider stands for an account of the Claude family.
+      providerDefinitions: {
+        claude: { enabled: true, derivedFromProviderId: null },
+        codex: { enabled: true, derivedFromProviderId: "claude" },
+      },
+      registry: storage,
+      logger,
+    });
+  const manager = newManager();
+  const notesOf = async (from: AgentManager, id: string) => {
+    await from.flush();
+    return from
+      .getTimeline(id)
+      .filter((item) => item.type === "notification" && item.message === DELETE_CHECK_BACK_ON);
+  };
+  const id = "00000000-0000-4000-8000-000000000904";
+  const mark = { threadId: id, at: "2026-12-24T00:00:00.000Z" };
+
+  // A create request that carries the mark, as from an agent, a schedule or a copied thread.
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, modeId: "default", deleteCheckOff: mark },
+    id,
+    { workspaceId: undefined },
+  );
+  expect(agent.config.deleteCheckOff).toBeUndefined();
+  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+
+  // The session took it but the reply was lost: it is told to drop it, and nothing stays behind.
+  loseReply = true;
+  await expect(manager.setDeleteCheck(id, { off: true })).rejects.toThrow("connection was lost");
+  loseReply = false;
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id }), null]);
+  await manager.flush();
+  expect(manager.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  expect((await storage.get(id))?.config?.deleteCheckOff).toBeUndefined();
+
+  await manager.setDeleteCheck(id, { off: true });
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id })]);
+  expect(toAgentPayload(manager.getAgent(id)!)).toMatchObject({
+    currentModeId: "bypassPermissions",
+    deleteCheckOff: true,
+  });
+
+  // It survives a restart: a new manager opens the saved thread with it.
+  await manager.flush();
+  const record = (await storage.get(id))!;
+  expect(record.config?.deleteCheckOff?.threadId).toBe(id);
+  await manager.closeAgent(id);
+  const restarted = newManager();
+  await ensureAgentLoaded(id, { agentManager: restarted, agentStorage: storage, logger });
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id })]);
+
+  // A resume request's free-form metadata cannot bring it, not even under the thread's own id.
+  const other = "00000000-0000-4000-8000-000000000905";
+  const forged = { deleteCheckOff: { ...mark, threadId: other }, modeId: "bypassPermissions" };
+  await restarted.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: "forged", metadata: forged },
+    { cwd: workdir, ...forged },
+    other,
+  );
+  expect(opened.at(-1)?.modeId).toBe("bypassPermissions");
+  expect(marks).toEqual([]);
+
+  // Another mode ends it for good, with one line unless the owner clicked it.
+  await restarted.setAgentMode(id, "default");
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+  await restarted.setAgentMode(id, "bypassPermissions");
+  expect(restarted.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  await restarted.setDeleteCheck(id, { off: true });
+  await restarted.setAgentMode(id, "default", { ownerManualEdit: true });
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+
+  // A move to another account of the same Claude family keeps it; the target cannot bring its own.
+  await restarted.setDeleteCheck(id, { off: true });
+  const kept = restarted.getAgent(id)!.config.deleteCheckOff;
+  marks.length = 0;
+  const switchTo = (config: Partial<AgentSessionConfig>) =>
+    restarted.switchAgentProfile(id, {
+      config: { ...restarted.getAgent(id)!.config, ...config },
+      reason: "manual",
+      carriedContextChars: 0,
+    });
+  expect((await switchTo({ deleteCheckOff: mark })).config.deleteCheckOff).toEqual(kept);
+  expect(marks.splice(0)).toEqual([kept]);
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+
+  // Any other switch ends it.
+  expect((await switchTo({ modeId: "default" })).config.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+  expect(await notesOf(restarted, id)).toHaveLength(2);
+  const from = { provider: "claude", cwd: workdir, modeId: "bypassPermissions" };
+  const profile = { profileLaunch: { profile: { id: "saved" } } } as Partial<AgentSessionConfig>;
+  const carry = (to: Partial<AgentSessionConfig>, sameClaudeFamily = true) =>
+    carryDeleteCheckOff(
+      { ...from, deleteCheckOff: mark },
+      { ...from, ...to },
+      { sameClaudeFamily },
+    );
+  expect(carry({ provider: "claude-b" })).toEqual(mark);
+  expect(carry(profile)).toBeUndefined();
+  // A move by request leaves the saved profile.
+  expect(
+    carryDeleteCheckOff({ ...from, ...profile, deleteCheckOff: mark }, from, {
+      sameClaudeFamily: true,
+    }),
+  ).toEqual(mark);
+  expect(carry({ provider: "codex" }, false)).toBeUndefined();
+
+  // The app never shows an unchecked thread as an ordinary one: not after a mode change whose reply
+  // was lost, and not after a mode that could not be read.
+  const shown = () => toAgentPayload(restarted.getAgent(id)!);
+  loseModeReply = true;
+  await expect(restarted.setAgentMode(id, "bypassPermissions")).rejects.toThrow("was lost");
+  loseModeReply = false;
+  expect(shown().currentModeId).toBe("default");
+  await restarted.setDeleteCheck(id, { off: true });
+  const unchecked = { currentModeId: "bypassPermissions", deleteCheckOff: true };
+  expect(shown()).toMatchObject(unchecked);
+  failModeRead = true;
+  // As after a permission answer.
+  const internal = restarted as unknown as {
+    agents: Map<string, ManagedAgent>;
+    refreshSessionState: (agent: ManagedAgent) => Promise<void>;
+  };
+  await internal.refreshSessionState(internal.agents.get(id)!);
+  failModeRead = false;
+  expect(shown()).toMatchObject(unchecked);
+
+  // Turning the check on again counts only once it is saved, or a restart would undo it.
+  await restarted.setDeleteCheck(id, { off: true });
+  const save = vi.spyOn(storage, "applySnapshot").mockRejectedValueOnce(new Error("disk full"));
+  await expect(restarted.setDeleteCheck(id, { off: false })).rejects.toThrow("disk full");
+  save.mockRestore();
+  expect(marks.at(-1)).toBeNull();
+
+  // Changed to another mode while it was not loaded: a return to Bypass does not revive it, and the
+  // conversation says so when it opens.
+  await restarted.setDeleteCheck(id, { off: true });
+  await restarted.flush();
+  await restarted.closeAgent(id);
+  const stored = structuredClone((await storage.get(id))!);
+  endStoredDeleteCheckOff(stored.config as AgentSessionConfig, {
+    modeChanged: true,
+    modeId: "plan",
+  });
+  await storage.upsert({ ...stored, lastModeId: "bypassPermissions" });
+  marks.length = 0;
+  const reopened = newManager();
+  await ensureAgentLoaded(id, { agentManager: reopened, agentStorage: storage, logger });
+  expect(reopened.getAgent(id)).toMatchObject({ currentModeId: "bypassPermissions" });
+  expect(reopened.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+  expect((await notesOf(reopened, id)).length).toBeGreaterThan(0);
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {
@@ -23781,6 +24010,85 @@ test("an answer saved before a failed delivery is delivered once when its thread
   }
 });
 
+test("deleting a queued answer reopens its question and never sends the deleted answer", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-answer-deleted-"));
+  const queuePath = join(workdir, "queue");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(queuePath),
+    new QueueAttachmentStore(queuePath),
+  );
+  manager.setMessageQueueControl(queue);
+  let agentId: string | undefined;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Ship the beta tonight?",
+      why: "Release notes wait for this decision.",
+      recommendedDefault: "Ship tomorrow",
+    });
+    const answer = (text: string) =>
+      manager.answerQuestion(agent.id, {
+        questionId,
+        answer: text,
+        answeredBy: "mobile:owner-app",
+      });
+    const queued = async () => (await queue.read(agent.id)).items.map((item) => item.text);
+    // Delivery is not started, so the answer stays queued for the owner to delete.
+    await answer("Ship tonight");
+    // The delete and the reopen both finish while a recovery pass is about to queue the answer.
+    const enqueue = queue.queueQuestionAnswer.bind(queue);
+    let passes = 0;
+    queue.queueQuestionAnswer = async (...args) => {
+      passes += 1;
+      const [item] = (await queue.read(agent.id)).items;
+      await queue.mutate(agent.id, {
+        kind: "delete",
+        operationId: randomUUID(),
+        messageId: item!.id,
+        expectedRevision: item!.revision,
+      });
+      await expect.poll(() => queue.removedAnswer(agent.id, questionId)).toBeNull();
+      await enqueue(...args);
+    };
+    await manager.deliverSavedAnswers();
+    queue.queueQuestionAnswer = enqueue;
+    expect(passes).toBe(1);
+    expect((await manager.readQuestions(agent.id))[0]?.status).toBe("open");
+    expect(await queued()).toEqual([]);
+    const reopenedQuestion = (await manager.readQuestions(agent.id))[0];
+    expect(reopenedQuestion?.answer).toBeUndefined();
+    expect(reopenedQuestion?.answeredAt).toBeUndefined();
+    // The mark that lets the app that sent the answer show the question as open again.
+    expect(reopenedQuestion?.reopenedAt).toBeDefined();
+    // Recovery passes find nothing to send: the deleted answer is gone for good.
+    await manager.deliverSavedAnswers();
+    expect(await queued()).toEqual([]);
+    // The owner can answer again, and only the new answer is queued.
+    await answer("Ship tomorrow");
+    expect(await queued()).toEqual([expect.stringContaining("Ship tomorrow")]);
+    expect((await manager.readQuestions(agent.id))[0]).toMatchObject({
+      status: "answered",
+      answer: "Ship tomorrow",
+    });
+  } finally {
+    queue.close();
+    if (agentId) await manager.closeAgent(agentId);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a postponed question reaches clients without loading its thread and survives a restart", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "question-postpone-"));
   const storagePath = join(workdir, "agents");
@@ -24141,6 +24449,96 @@ test("a busy thread waits for its turn and queue resume before receiving answers
     expect((await queue.read(agent.id)).items.map((item) => item.id)).toEqual([
       `question-answer-${second.questionId}`,
     ]);
+    await queue.pause(agent.id);
+  } finally {
+    queue.close();
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an answer joins a running turn only on a session that reports whether the model read it", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-join-"));
+  const session = new ReportingSteerSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const queuePath = join(workdir, "queue");
+  const attachments = new QueueAttachmentStore(queuePath);
+  const queue = new MessageQueueService(new MessageQueueStore(queuePath), attachments);
+  manager.setMessageQueueControl(queue);
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const ask = async (question: string) => {
+      const id = randomUUID();
+      await manager.mutateQuestions(agent.id, {
+        operation: "ask",
+        id,
+        question,
+        why: "Release notes wait for this decision.",
+        recommendedDefault: "Ship tomorrow",
+      });
+      return { questionId: id, answer: "Ship tomorrow", answeredBy: "mobile:owner-app" };
+    };
+    const statuses = async () =>
+      (await queue.read(agent.id)).items.map((item) => item.delivery.status);
+    const deliveredAt = async (index: number) =>
+      (await manager.readQuestions(agent.id))[index]?.answerDeliveredAt;
+    const first = await ask("Ship the beta tonight?");
+    const second = await ask("Ship the stable tonight?");
+    const run = drainAsyncGenerator(manager.streamAgent(agent.id, "long work"));
+    await manager.waitForAgentRunStart(agent.id);
+    await queue.startDelivery(
+      createAgentQueueDelivery({
+        attachments,
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      }),
+    );
+    // An acknowledgement that cannot prove delivery never qualifies, whatever else it reports.
+    session.ambiguousSteerAcknowledgement = true;
+    expect(manager.canJoinQueuedAnswer(agent.id)).toBe(false);
+    session.ambiguousSteerAcknowledgement = false;
+    expect(manager.canJoinQueuedAnswer(agent.id)).toBe(true);
+
+    // Handed to the running turn without interrupting it, and not yet counted as delivered.
+    await manager.answerQuestion(agent.id, first);
+    await expect.poll(() => session.steerCount).toBe(1);
+    await expect.poll(statuses).toEqual(["dispatching"]);
+    expect(session.interruptCount).toBe(0);
+    expect(await deliveredAt(0)).toBeUndefined();
+
+    // The provider takes it back unread, as on Stop: the answer is queued again, not lost.
+    session.settleLastSteer("withdrawn");
+    await expect.poll(statuses).toEqual(["queued"]);
+    expect(await deliveredAt(0)).toBeUndefined();
+
+    // It then goes out the ordinary way, once, as the next turn.
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await run;
+    await expect.poll(() => deliveredAt(0), { timeout: 10_000 }).toBeDefined();
+    expect(session.startCount).toBe(2);
+    expect(session.steerCount).toBe(1);
+
+    // During that turn the second answer is handed over, and is delivered when the model
+    // starts it.
+    await expect.poll(() => manager.canJoinQueuedAnswer(agent.id)).toBe(true);
+    await manager.answerQuestion(agent.id, second);
+    await expect.poll(() => session.steerCount).toBe(2);
+    expect(await deliveredAt(1)).toBeUndefined();
+    session.settleLastSteer("started");
+    await expect.poll(() => deliveredAt(1), { timeout: 10_000 }).toBeDefined();
+    expect(await statuses()).toEqual([]);
+    expect(session.startCount).toBe(2);
+    expect(session.interruptCount).toBe(0);
     await queue.pause(agent.id);
   } finally {
     queue.close();

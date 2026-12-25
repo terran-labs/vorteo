@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useHostFeature } from "@/runtime/host-features";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
@@ -383,6 +384,7 @@ function InlineAnsweredQuestion({
   onToggle: () => void;
 }) {
   const progress = useAnswerProgress(question);
+  const marksWaiting = useHostFeature(serverId, "agentQuestionDelivery");
   const answeredAgo = question.answeredAt
     ? formatTimeAgo(new Date(question.answeredAt))
     : undefined;
@@ -431,7 +433,7 @@ function InlineAnsweredQuestion({
       {progress ? <Text style={styles.answeredMeta}>{progress}</Text> : null}
       {supervisor && relativeTime ? (
         <Text selectable={isNative || undefined} style={styles.answeredMeta}>
-          {answeredMetaText(question, relativeTime)}
+          {answeredMetaText(question, relativeTime, marksWaiting)}
         </Text>
       ) : null}
       <UnsavedAnswerNotice serverId={serverId} question={question} />

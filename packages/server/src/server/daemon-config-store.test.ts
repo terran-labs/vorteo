@@ -1934,7 +1934,7 @@ describe("DaemonConfigStore", () => {
     const home = mkdtempSync(path.join(tmpdir(), "bypass-approvals-"));
     tempDirs.push(home);
     const { readBypassApprovalsFile, bypassApprovalSetting, BYPASS_APPROVALS_FILE } =
-      await import("./agent/providers/claude/bypass-approvals.js");
+      await import("./agent/bypass-approvals.js");
     const { readAutoAnswerSetting } = await import("./agent/providers/claude/auto-answer.js");
     const warnings: string[] = [];
     const prompted = () => readAutoAnswerSetting(bypassApprovalSetting(home));
@@ -1987,6 +1987,26 @@ describe("DaemonConfigStore", () => {
     writeFileSync(path.join(home, QUESTION_EXTRACTION_FILE), "{");
     expect((await start()).get().questionExtraction).toEqual({ enabled: false });
     expect(warnings).toHaveLength(1);
+
+    // The reminder for a waiting question is stored the same way, outside config.json.
+    const { loadQuestionReminderSetting, QUESTION_REMINDER_FILE } =
+      await import("./agent/questions/reminder.js");
+    await store.patchFromClient({ questionReminder: { enabled: false } });
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain("questionReminder");
+    expect(await loadQuestionReminderSetting(home, Date.now(), () => {})).toEqual({
+      enabled: false,
+    });
+    // Switching on saves when, and so does the first start on a Host with no file yet. Without
+    // that time nothing is ever due, and reminders would stop while the setting still showed on.
+    await store.patchFromClient({ questionReminder: { enabled: true } });
+    expect(await loadQuestionReminderSetting(home, Date.now(), () => {})).toEqual({
+      enabled: true,
+      since: expect.any(String),
+    });
+    rmSync(path.join(home, QUESTION_REMINDER_FILE));
+    const firstStart = await loadQuestionReminderSetting(home, 1_000, () => {});
+    expect(firstStart).toEqual({ enabled: true, since: new Date(1_000).toISOString() });
+    expect(await loadQuestionReminderSetting(home, 2_000, () => {})).toEqual(firstStart);
   });
 
   // Two owner screens each change one

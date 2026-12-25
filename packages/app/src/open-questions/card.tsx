@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useHostFeature } from "@/runtime/host-features";
 import { useConversationHighlight, useConversationTargetStore } from "./conversation-target";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -1008,9 +1009,10 @@ function AnsweredQuestionRow({
   origin?: string;
 }) {
   const progress = useAnswerProgress(question);
+  const marksWaiting = useHostFeature(serverId, "agentQuestionDelivery");
   const supervisor = supervisorAnswerLabel(question);
   const answeredText = question.answeredAt
-    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
+    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)), marksWaiting)
     : null;
   const meta = progress ?? answeredText;
   return (

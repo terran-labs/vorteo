@@ -20,6 +20,8 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  reopenUndeliveredAnswer,
+  markOwnerReminded,
   markDefaultNotice,
   mutateQuestions,
   QuestionError,
@@ -144,6 +146,9 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .optional(),
     importHoldLifted: z
       .object({ since: z.string(), at: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
+      .optional(),
+    deleteCheckOff: z
+      .object({ threadId: z.string(), at: z.string(), ended: z.boolean().optional() })
       .optional(),
     factoryReviewHead: z
       .string()
@@ -325,6 +330,7 @@ export type SerializableAgentConfig = Pick<
   | "hostExcluded"
   | "importHold"
   | "importHoldLifted"
+  | "deleteCheckOff"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -1285,6 +1291,59 @@ export class AgentStorage {
     );
     if (committed === null) throw new LeadLaunchError("not_found", "Launch record not found.");
     return structuredClone(committed);
+  }
+
+  /** Null when the question is not waiting on the removed answer; see the model function. */
+  async reopenUndeliveredAnswer(
+    agentId: string,
+    questionId: string,
+    removedAt: string,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record) return null;
+        committed = reopenUndeliveredAnswer(
+          record.questions ?? [],
+          questionId,
+          removedAt,
+          new Date().toISOString(),
+        );
+        return committed ? { ...record, questions: committed } : null;
+      },
+      { questionsWrite: true },
+    );
+    return committed === null ? null : structuredClone(committed);
+  }
+
+  /**
+   * Marks a question as reminded if the owner is due its one reminder, and returns it; null when
+   * the thread is archived or the question is not due. The mark is saved before anything is sent,
+   * so a restart can lose a reminder but never repeat one.
+   */
+  async claimQuestionReminder(
+    agentId: string,
+    questionId: string,
+    now: number,
+    since: string,
+  ): Promise<AgentQuestion | null> {
+    await this.load();
+    let claimed: AgentQuestion | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt) return null;
+        const questions = record.questions ?? [];
+        const marked = markOwnerReminded(questions, questionId, now, since);
+        if (marked === questions) return null;
+        claimed = marked.find((question) => question.id === questionId) ?? null;
+        return { ...record, questions: marked };
+      },
+      { questionsWrite: true },
+    );
+    return claimed ? structuredClone(claimed) : null;
   }
 
   async markAnswerDelivered(agentId: string, questionId: string): Promise<AgentQuestion[]> {

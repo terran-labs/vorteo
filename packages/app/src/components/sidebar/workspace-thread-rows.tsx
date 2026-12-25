@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/context-menu";
 import type { MenuPageDefinition } from "@/components/ui/dropdown-menu";
 import { isWeb } from "@/constants/platform";
+import { useStartTime } from "@/hooks/use-time-ago";
 import {
   useSidebarThreadPinController,
   useThreadPinState,
@@ -608,11 +609,14 @@ function useThreadLineDescription({
     enabled: held,
   });
   const tooltipLabel = quotaSummary?.heading ?? word;
-  const a11yLabel = row.migratedFromDev
-    ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
-    : `${title}, ${tooltipLabel}`;
+  const startTime = useStartTime(runStartedAt(row));
+  const started = startTime.full && t("graphRuns.startedAt", { time: startTime.full });
+  const a11yLabel = [title, row.migratedFromDev && migratedTooltip, tooltipLabel, started]
+    .filter(Boolean)
+    .join(", ");
   const tipParts: string[] = [];
   if (row.run !== undefined) tipParts.push(t("graphRuns.kind"));
+  if (started) tipParts.push(started);
   if (projectName) tipParts.push(projectName);
   if (quotaSummary?.description) tipParts.push(quotaSummary.description);
   // Waiting and Unfinished look alike at a glance; the tooltip says which one it is.
@@ -626,7 +630,7 @@ function useThreadLineDescription({
   const note = startedThreadNote(row);
   if (note) tipParts.push(note);
   const description = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
-  return { tooltipLabel, a11yLabel, description };
+  return { tooltipLabel, a11yLabel, description, runStart: startTime.short };
 }
 
 /** An outlined line never prints its state; a quiet stock line prints it only in a docked frame. */
@@ -638,6 +642,21 @@ function showsStateWord(outlined: boolean, quietState: boolean, docked: boolean)
 /** Tells a run of a graph from a thread. */
 function RunIcon({ row }: { row: WorkspaceThreadRow }) {
   return row.run === undefined ? null : <ThemedWorkflow size={12} uniProps={mutedColor} />;
+}
+
+/** When a run started, or null for a thread and for a run whose Host does not say. */
+function runStartedAt({ run }: WorkspaceThreadRow): Date | null {
+  const at = run?.startedAt === undefined ? null : new Date(run.startedAt);
+  return at && Number.isFinite(at.getTime()) ? at : null;
+}
+
+/** Tells the runs of one graph apart, which share its name. */
+function RunStart({ row, time }: { row: WorkspaceThreadRow; time: string }) {
+  return time ? (
+    <Text style={styles.word} numberOfLines={1} testID={`sidebar-run-start-${row.agentId}`}>
+      {time}
+    </Text>
+  ) : null;
 }
 
 function WorkspaceThreadLineBody({
@@ -691,7 +710,7 @@ function WorkspaceThreadLineBody({
   );
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
-  const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
+  const { tooltipLabel, a11yLabel, description, runStart } = useThreadLineDescription({
     serverId,
     row,
     title,
@@ -770,6 +789,7 @@ function WorkspaceThreadLineBody({
         {row.openQuestions > 0 ? (
           <OpenQuestionCountBadge slim count={row.openQuestions} since={row.questionsSince} />
         ) : null}
+        <RunStart row={row} time={runStart} />
         {showPinMarker ? (
           <ThemedPin
             size={12}

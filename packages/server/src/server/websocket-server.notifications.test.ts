@@ -59,6 +59,7 @@ interface WebSocketServerInternals {
       coordinatorBootstrapSourceUpdateTooling: boolean;
       threadFolders?: boolean;
       threadSpots?: boolean;
+      folderPlacesPerMachine?: boolean;
     };
   };
   broadcastAgentAttention(params: {
@@ -467,6 +468,7 @@ it.each([
     const { features } = internals.buildServerInfoStatusPayload(session, createOpenSocket());
     expect(features.threadFolders).toBe(advertised);
     expect(features.threadSpots).toBe(advertised);
+    expect(features.folderPlacesPerMachine).toBe(advertised);
     await server.close();
   },
 );

@@ -67,6 +67,7 @@ function copyDefined<K extends keyof ThreadFolderRecords>(
 function allThreadFolderRecords(source: ThreadFolderRecords) {
   return {
     folderPlaces: source.folderPlaces,
+    folderPlacesByServer: source.folderPlacesByServer,
     startingPlaces: source.startingPlaces,
     folderForward: source.folderForward,
     treeFolders: source.treeFolders,

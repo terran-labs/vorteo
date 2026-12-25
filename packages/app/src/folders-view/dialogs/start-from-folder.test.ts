@@ -9,6 +9,7 @@ const tree = {
     house: { id: "house", name: "Oak St", parentId: null, createdAt: "" },
     kitchen: { id: "kitchen", name: "Oak St Kitchen", parentId: "house", createdAt: "" },
   },
+  folderPlacesByServer: {},
   folderPlaces: {},
   folderForward: {},
   startingPlaces: {},
@@ -31,6 +32,7 @@ describe("startFromFolder", () => {
       tree: {
         ...tree,
         startingPlaces,
+        folderPlacesByServer: {},
         folderPlaces: { kitchen: { serverId: remote, path: "/kitchen" } },
       },
     });
@@ -47,6 +49,7 @@ describe("startFromFolder", () => {
       ...input,
       tree: {
         ...tree,
+        folderPlacesByServer: {},
         folderPlaces: {
           kitchen: { serverId, path: "/kitchen" },
           house: { serverId, path: "/house" },

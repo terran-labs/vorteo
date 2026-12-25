@@ -78,6 +78,65 @@ export function pendingQuestionBlockReason(
   return hasUndeliveredAnswer ? "undelivered_answer" : null;
 }
 
+/** The answers in one thread's queue, and what holds that queue. Built by the queue service. */
+export interface QueuedAnswers {
+  paused: boolean;
+  /** The first message failed or is unconfirmed, so nothing behind it is delivered. */
+  blocked?: "delivery_failed" | "delivery_unconfirmed";
+  /** By question ID; `sending` when the answer is on its way whatever the queue's pause says. */
+  answers: ReadonlyMap<string, { sending: boolean }>;
+}
+
+export interface AnswerDeliveryContext {
+  status: string;
+  archived: boolean;
+  /** A usage limit stopped the thread and its reset has not passed. */
+  usageLimited: boolean;
+  queue: QueuedAnswers | null;
+}
+
+function answerHoldReason(
+  { status, usageLimited, queue }: AnswerDeliveryContext,
+  sending: boolean,
+): string | undefined {
+  if (queue?.blocked) return queue.blocked;
+  if (sending) return undefined;
+  if (queue?.paused) return "queue_paused";
+  if (usageLimited) return "usage_limit";
+  return status === "error" ? "turn_failed" : undefined;
+}
+
+/**
+ * Says where each saved answer that is still in its thread's queue is waiting. An answer that is
+ * not queued, or whose thread is archived, will not be delivered as things stand, so it says
+ * nothing. Returns new objects for the questions it changes: the stored list is never changed and
+ * the field is never saved. Safe to run again on its own result.
+ */
+export function withAnswerDelivery(
+  questions: AgentQuestion[],
+  thread: AnswerDeliveryContext,
+): AgentQuestion[] {
+  const affected = (question: AgentQuestion) =>
+    question.answerDelivery !== undefined ||
+    (question.status === "answered" && !question.answerDeliveredAt);
+  if (!questions.some(affected)) return questions;
+  return questions.map((question) => {
+    if (!affected(question)) return question;
+    const { answerDelivery: _earlier, ...plain } = question;
+    const queued = thread.archived ? undefined : thread.queue?.answers.get(question.id);
+    if (!queued || question.status !== "answered" || question.answerDeliveredAt) return plain;
+    const reason = answerHoldReason(thread, queued.sending);
+    return {
+      ...plain,
+      answerDelivery: {
+        state: reason ? "not_running" : "next_turn",
+        since: question.answeredAt ?? question.askedAt,
+        ...(reason ? { reason } : {}),
+      },
+    };
+  });
+}
+
 export const QUESTION_GUIDANCE =
   "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Ask from the thread that owns the work; never proxy, copy, or re-ask a child or domain thread's owner question from a parent or coordinator thread, and leave any thread with an open question unarchived until answered or withdrawn. Pass audience \"owner\" on ask for product, UX, visual, priority, or authorization decisions that must go straight to the owner. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. Set defaultAppliesAfter only when, after weighing what waiting costs and how easily the default could be undone, you judge the owner would be fine coming back to find it applied; otherwise let the question wait. The Host messages this thread once when defaultAppliesAfter passes without an answer; you may then proceed with the recommended default. Record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 
@@ -670,6 +729,11 @@ export function setQuestionPostponed(
  */
 function broughtBack(question: AgentQuestion, now: string): AgentQuestion {
   const { postponedAt: _postponed, ...base } = question;
+  return withOwnerWindow(base, now);
+}
+
+/** A question the owner has again leaves them at least the shortest window before its default. */
+function withOwnerWindow(base: AgentQuestion, now: string): AgentQuestion {
   if (!base.defaultAppliesAfter || base.defaultNoticeDeliveredAt) return base;
   const earliest = Date.parse(now) + MIN_DEFAULT_WINDOW_MS;
   if (Date.parse(base.defaultAppliesAfter) >= earliest) return base;
@@ -839,8 +903,86 @@ export function markAnswerDelivered(
   now: string,
 ): AgentQuestion[] {
   const question = requireQuestion(questions, questionId);
-  if (question.answerDeliveredAt) return questions;
+  // An open question has no answer to deliver. Marking it would keep the next one from ever being
+  // queued, as when an answer deleted at the same moment was already on its way.
+  if (question.answerDeliveredAt || question.status === "open") return questions;
   return retainQuestions(replaceQuestion(questions, { ...question, answerDeliveredAt: now }));
+}
+
+/**
+ * Reopens a question whose queued answer was deleted before its thread received it, so it can
+ * be answered again. Null when the question is not waiting on that answer: it was delivered,
+ * or it was answered again after `removedAt`.
+ */
+export function reopenUndeliveredAnswer(
+  questions: AgentQuestion[],
+  questionId: string,
+  removedAt: string,
+  now: string,
+): AgentQuestion[] | null {
+  const question = questions.find((item) => item.id === questionId);
+  if (question?.status !== "answered" || question.answerDeliveredAt) return null;
+  if (!question.answeredAt || Date.parse(question.answeredAt) > Date.parse(removedAt)) return null;
+  const {
+    answer: _answer,
+    answeredAt: _answeredAt,
+    answeredBy: _answeredBy,
+    answeredByRole: _answeredByRole,
+    answerOptionIds: _optionIds,
+    answerNote: _note,
+    answerSource: _source,
+    answerMedia: _media,
+    answeredByTitle: _title,
+    ...open
+  } = question;
+  // A supervisor's answer removed its reviewer, so nobody is left to ask but the owner.
+  const toOwner =
+    open.audience === "supervisor" && !open.reviewerAgentId
+      ? { audience: "owner" as const, escalatedToOwnerAt: removedAt }
+      : {};
+  const reopened = { ...open, ...toOwner, status: "open" as const, reopenedAt: removedAt };
+  return replaceQuestion(questions, withOwnerWindow(reopened, now));
+}
+
+/** How long a question waits for the owner before the Host reminds them, once. */
+export const QUESTION_REMINDER_AFTER_MS = 30 * 60_000;
+
+/**
+ * Whether the owner is due the one reminder for this question: it is open, it is theirs, it
+ * reached them at or after `since` (when reminders were last switched on) and it has waited
+ * `QUESTION_REMINDER_AFTER_MS` since then without a reminder. A question a supervisor is still
+ * reviewing has not reached the owner; its wait starts when it is passed up. Once the thread was
+ * told that the default time passed it may go on without the owner, so nothing waits. The time
+ * alone is not enough: a stopped or paused thread is not told, and still waits for the owner. A
+ * question the owner postponed is not due until they bring it back.
+ */
+export function ownerReminderDue(question: AgentQuestion, now: number, since: string): boolean {
+  if (question.status !== "open" || question.audience === "supervisor") return false;
+  if (question.ownerRemindedAt || question.postponedAt) return false;
+  if (question.defaultNoticeDeliveredAt) return false;
+  const reachedAt = reachedOwnerAt(question);
+  return reachedAt >= Date.parse(since) && now - reachedAt >= QUESTION_REMINDER_AFTER_MS;
+}
+
+/**
+ * When a question last reached the owner: when it reopened because its unread answer was deleted,
+ * when a supervisor passed it up, otherwise when asked.
+ */
+export function reachedOwnerAt(question: AgentQuestion): number {
+  const reached = Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
+  return question.reopenedAt ? Math.max(reached, Date.parse(question.reopenedAt)) : reached;
+}
+
+/** Marks a due question as reminded; the same list when it is not due. */
+export function markOwnerReminded(
+  questions: AgentQuestion[],
+  questionId: string,
+  now: number,
+  since: string,
+): AgentQuestion[] {
+  const question = questions.find((entry) => entry.id === questionId);
+  if (!question || !ownerReminderDue(question, now, since)) return questions;
+  return replaceQuestion(questions, { ...question, ownerRemindedAt: new Date(now).toISOString() });
 }
 
 /** One default time of one question. A question given a new time gets a new notice. */

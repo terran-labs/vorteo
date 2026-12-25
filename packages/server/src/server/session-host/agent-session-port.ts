@@ -106,6 +106,7 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
         runtimeStopCheck: true,
         backgroundWorkList: typeof session.getBackgroundWork === "function",
         skillRefresh: session.refreshSkills !== undefined,
+        deleteCheck: session.setDeleteCheckOff !== undefined,
       },
     };
   }
@@ -226,6 +227,10 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
       await refresh.call(session, call.selection);
       return null;
     },
+    async setDeleteCheckOff(call) {
+      await requireMember(session.setDeleteCheckOff, call.method).call(session, call.mark);
+      return null;
+    },
     async streamHistory(call) {
       return historyPage(call.cursor);
     },
@@ -292,6 +297,9 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
     snapshot: () => toHostedJson(snapshot()),
     settling: () => session.isProviderSettling?.() === true,
     canStopRuntime,
+    // The thread's record says whether its delete check is off, and that is in the worker. What an
+    // earlier worker said may have ended since, and an older worker does not know of it.
+    attaching: () => void session.setDeleteCheckOff?.(null).catch(() => undefined),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

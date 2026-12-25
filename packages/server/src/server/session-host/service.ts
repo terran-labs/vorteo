@@ -1,4 +1,4 @@
-import { bypassApprovalSetting } from "../agent/providers/claude/bypass-approvals.js";
+import { bypassApprovalSetting } from "../agent/bypass-approvals.js";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { realpath, rename, rm, stat, writeFile } from "node:fs/promises";
