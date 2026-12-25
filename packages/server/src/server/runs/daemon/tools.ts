@@ -137,11 +137,12 @@ function compactRun(view: RunView): Record<string, unknown> {
     graph: `${view.graph.id} version ${view.graph.version}`,
     ended: view.ended !== null,
     state: stateOf(view),
-    openSteps: view.atWork.map(({ step, ticket, link }) => ({
+    openSteps: view.atWork.map(({ step, ticket, link, waitsBehind }) => ({
       step,
       try: ticket.try,
       attempt: ticket.attempt,
       threadId: link?.kind === "thread" ? link.agentId : null,
+      ...(waitsBehind ? { waitsBehind } : {}),
     })),
     openQuestions: view.waitingForYou.map(({ place, step }) => step ?? place),
   };

@@ -177,6 +177,10 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 - **An agent step is a worker of the thread that started the run.** It starts through the same call as `create_agent`, so worker limits, account choice and restart holds apply unchanged. The thread carries two labels only the daemon may set, naming the run and the ticket. A restart finds the thread by those labels.
 - **Waiting for room is not failing.** A worker limit, a full account or a restart hold makes the start wait and try again. Anything else fails the step. A start that waits is not shown anywhere yet and has no time limit.
+- **A step marked "one at a time" waits for its turn.** Only one open step on this Host uses that profile with that mark, whichever run it belongs to. The others wait in the order they were started, and `get_graph_run` says how many are ahead.
+- **The queue is read from the records each time.** Nothing about it is stored, so a restart finds the same order, and a stopped run is no longer in it. A step whose thread is still to be stopped keeps the turn until that stop is made.
+- **Waiting for a turn has no limit.** The step's time limit, and the 60 minutes a step may wait for room, start once it has the turn.
+- **A step that waits for another run with the same mark waits for ever.** Its own turn is what the other run needs. Nothing detects that.
 - **The brief is sent with an id made from the ticket**, carried in the message text, so a brief sent twice is dropped.
 - **A thread that ends its turn without finishing is reminded twice, then the step fails.** It is not reminded while it is held for a usage limit, waits on a permission or a question, has work in the background, or was stopped by somebody.
 - **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step. A step finished again with another outcome is told that the first one stands and the new one was not recorded.

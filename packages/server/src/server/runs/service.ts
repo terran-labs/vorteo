@@ -5,11 +5,23 @@ import path from "node:path";
 import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import type { GraphStatistics, GraphSummary } from "@getpaseo/protocol/graphs";
 
-import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
+import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, stepKey, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
-import { createRunDriver, stopsOwed, type PauseVerdict, type RunDriver } from "./engine/driver.js";
+import {
+  createRunDriver,
+  stopsOwed,
+  type PauseVerdict,
+  type RunDriver,
+  type StepToStart,
+} from "./engine/driver.js";
 import type { SavedGraph } from "./graph/schema.js";
-import { createGraphStore, type GraphStore, type SaveVerdict } from "./graph/store.js";
+import {
+  createGraphStore,
+  GraphFileDamagedError,
+  GraphNotFoundError,
+  type GraphStore,
+  type SaveVerdict,
+} from "./graph/store.js";
 import {
   isPaused,
   plannedFileSchema,
@@ -39,6 +51,12 @@ import {
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
 import { createRunClock, type RunClock } from "./ports/run-clock.js";
+import {
+  createStepQueue,
+  placesAhead,
+  turnNeededBy,
+  type PlaceInQueue,
+} from "./ports/step-queue.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
 import { elapsedMs } from "./locks/elapsed-clock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
@@ -75,6 +93,8 @@ export interface RunFacts {
   schedule: RunClock["schedule"];
   /** Tells work that a timer led to when the run is paused. */
   whileGoing: RunClock["whileGoing"];
+  /** Resolves once no other open step of any run has the turn this step needs. */
+  waitForTurn(start: StepToStart, signal: AbortSignal): Promise<void>;
 }
 
 export interface RunOutside {
@@ -166,7 +186,13 @@ export interface RunView {
   ended: string | null;
   paused: boolean;
   stopPressed: boolean;
-  atWork: { step: string; ticket: Ticket; link: StepLink | null }[];
+  atWork: {
+    step: string;
+    ticket: Ticket;
+    link: StepLink | null;
+    /** How many steps have or get the turn this one waits for before it does. */
+    waitsBehind: number;
+  }[];
   /** Places where the run waits for Your answer. */
   waitingForYou: { place: string; step: string | null }[];
   moves: number;
@@ -272,6 +298,13 @@ function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
   return null;
 }
 
+const CANNOT_CARRY_ON = [
+  RunRecordDamagedError,
+  RunNotFoundError,
+  GraphNotFoundError,
+  GraphFileDamagedError,
+];
+
 /** How long a shutdown waits for a lock call that is under way. */
 const CLOSE_LOCKS_WITHIN_MS = 5_000;
 
@@ -358,7 +391,11 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
   });
   const recordStore = createRunRecordStore({ home, now });
-  /** Every move goes through here, so whoever shows a run hears of each one. */
+  const queue = createStepQueue({
+    places: placesInQueue,
+    onProblem: (error) => onProblem({ kind: "run-failed", runId: "", error }),
+  });
+  /** Every move goes through here, so whoever shows a run or waits for a turn hears of each one. */
   const records: RunRecordStore = {
     ...recordStore,
     async create(start) {
@@ -368,9 +405,12 @@ export function createRunService(options: RunServiceOptions): RunService {
     async append(runId, body) {
       const move = await recordStore.append(runId, body);
       changed(runId);
+      if (move.move === "finished" || move.move === "stop-made") queue.recheck();
       return move;
     },
   };
+  /** Runs that ended with no step left to stop. They have no place in the queue again. */
+  const over = new Set<string>();
   const clock = createRunClock({ schedule });
   let closed = false;
 
@@ -408,6 +448,10 @@ export function createRunService(options: RunServiceOptions): RunService {
     shownDifferently: changed,
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,
+    async waitForTurn({ run, ticket, step }, signal) {
+      const turn = turnNeededBy(step);
+      if (turn) await queue.waitForTurn(stepKey(run.runId, ticket), turn, signal);
+    },
   };
   const outside = options.outside(report, records.stepDirectory, facts);
   const locks = createRunLocks({
@@ -510,6 +554,45 @@ export function createRunService(options: RunServiceOptions): RunService {
       // Not known is not held: nothing starts on a lock that may be somebody else's.
       return `The lock on this work could not be taken: ${messageOf(error)}`;
     }
+  }
+
+  /** Every open start of every run on this Host that needs a turn, as the records have it now. */
+  async function placesInQueue(): Promise<PlaceInQueue[]> {
+    const { runs: known } = await records.list();
+    const places = await Promise.all(known.filter((runId) => !over.has(runId)).map(placesOf));
+    return places.flat();
+  }
+
+  async function placesOf(runId: string): Promise<PlaceInQueue[]> {
+    let graph: SavedGraph;
+    let moves: Move[];
+    try {
+      const record = await records.read(runId);
+      moves = record.moves;
+      graph = await graphs.load(record.start.graph.id, record.start.graph.version);
+    } catch (error) {
+      // Such a run can never carry on, and is reported when the daemon starts. A turn that it
+      // kept would never be free again.
+      if (CANNOT_CARRY_ON.some((kind) => error instanceof kind)) return [];
+      throw error;
+    }
+    const { open, ended } = decide(graph, moves);
+    // A thread whose stop is not made yet may still be at work.
+    const stopping = stopsOwed(moves).map(({ ticket }) => ticket);
+    if (ended !== null && !stopping.length) {
+      over.add(runId);
+      return [];
+    }
+    return [...(ended === null ? open : []), ...stopping].flatMap((ticket) => {
+      const step = stepAt(graph, ticket.place);
+      const turn = step && turnNeededBy(step);
+      const begun = moves.find(
+        (move) => move.move === "about-to-start" && sameTicket(move.ticket, ticket),
+      );
+      if (!turn || !begun) return [];
+      const isBegun = stopping.includes(ticket) || linkOf(moves, ticket) !== null;
+      return [{ key: stepKey(runId, ticket), turn, since: begun.at, begun: isBegun }];
+    });
   }
 
   async function readRun(runId: string) {
@@ -769,6 +852,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       const { start, moves } = record;
       const graph = await graphs.load(start.graph.id, start.graph.version);
       const { ended, open } = decide(graph, moves);
+      const places = open.length ? await placesInQueue() : [];
       return {
         runId,
         graph: start.graph,
@@ -780,6 +864,9 @@ export function createRunService(options: RunServiceOptions): RunService {
           step: stepAt(graph, ticket.place)?.name ?? ticket.place,
           ticket,
           link: linkOf(moves, ticket),
+          waitsBehind: linkOf(moves, ticket)
+            ? 0
+            : placesAhead(places, stepKey(runId, ticket)).length,
         })),
         waitingForYou: openQuestionPlaces(moves).map((place) => ({
           place,

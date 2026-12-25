@@ -147,6 +147,7 @@ async function startStep(options: Parameters<typeof setup>[0]) {
     },
     isOpen: async () => true,
     accountOfStep: async () => null,
+    waitForTurn: async () => {},
     onError: (_runId, error) => troubles.push(String(error)),
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,

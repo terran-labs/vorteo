@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { stepLabels } from "./daemon/labels.js";
+import { stepKey, stepLabels } from "./daemon/labels.js";
 import type { StepToStart } from "./engine/driver.js";
 import type { WorkClaims } from "./locks/work-claims.js";
 import { workItemKey, type WorkItem } from "./locks/work-item.js";
@@ -99,9 +99,22 @@ function boot(claims?: WorkClaims): Daemon {
     outside(report, _stepDirectory, facts) {
       daemon.report = report;
       daemon.schedule = facts.schedule;
+      const agent = doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` }));
+      const beginning = new Map<string, AbortController>();
       return {
         doers: {
-          agent: doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` })),
+          agent: {
+            ...agent,
+            async start(start) {
+              const stopped = new AbortController();
+              beginning.set(stepKey(start.run.runId, start.ticket), stopped);
+              await facts.waitForTurn(start, stopped.signal);
+              return agent.start(start);
+            },
+            async stop({ run, ticket }) {
+              beginning.get(stepKey(run.runId, ticket))?.abort();
+            },
+          },
           check: doer(() => ({ kind: "command" })),
           wait: doer(() => ({ kind: "command" })),
           you: doer(() => ({ kind: "question", questionId: "question" })),
@@ -433,6 +446,44 @@ it("counts how the runs of a graph have gone", async () => {
     ],
     questionsAsked: 2,
   });
+});
+
+it("lets one step at a time use a profile, across runs, a restart and a stop", async () => {
+  const doer = { by: "agent-profile", profile: "database", oneAtATime: true };
+  const items = [{ kind: "step", name: "Load", doer }];
+  const first = boot();
+  await first.service.saveGraph({ ...DRAFT, id: "load", items });
+  async function start(runKey: string): Promise<string> {
+    clock += 1;
+    const verdict = await first.service.startRun({ ...START, graphId: "load", runKey });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    return verdict.runId;
+  }
+  const waitsBehind = async ({ service }: Daemon, runId: string) =>
+    (await service.viewRun(runId, STARTER))?.atWork[0]?.waitsBehind;
+  const working = await start("working");
+  await started(first, "Load");
+  const stopped = await start("stopped");
+  await expect.poll(() => waitsBehind(first, stopped)).toBe(1);
+  const last = await start("last");
+  await expect.poll(() => waitsBehind(first, last)).toBe(2);
+  expect(first.starts).toHaveLength(1);
+  await first.service.close();
+
+  const second = boot();
+  await second.service.recover();
+  expect(second.checks).toEqual(["Load"]);
+  // The step that waits longest is stopped: it leaves the queue and never begins.
+  await second.service.stopRun(stopped, { kind: "thread", agentId: STARTER.agentId });
+  await expect.poll(() => waitsBehind(second, last)).toBe(1);
+  expect(second.starts).toEqual([]);
+
+  const thread = threadOf(first.starts[0]);
+  expect(await second.service.finishStep(thread, DONE)).toEqual({ kind: "accepted" });
+  await expect.poll(() => second.starts.map((step) => step.run.runId)).toEqual([last]);
+  expect((await second.service.viewRun(working, STARTER))?.ended).toBe("Done");
+  expect((await second.service.viewRun(stopped, STARTER))?.ended).toBe("Stopped");
+  expect([...first.problems, ...second.problems]).toEqual([]);
 });
 
 /** The claims as every Host sees them. It outlives a daemon, as GitHub does. */

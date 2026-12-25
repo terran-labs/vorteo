@@ -32,8 +32,7 @@ export interface RunPortsOptions {
 /** Null for a doer nothing can do yet. */
 export function doerNameOf(step: GraphStep): DoerName | null {
   const { doer } = step;
-  // One at a time needs a queue per profile, which is not built.
-  if (doer.by === "agent-profile") return doer.oneAtATime ? null : "agent";
+  if (doer.by === "agent-profile") return "agent";
   if (doer.by === "you") return "you";
   if (doer.by === "command" && doer.command.kind === "check") return "check";
   if (doer.by === "command" && doer.command.kind === "wait") return "wait";

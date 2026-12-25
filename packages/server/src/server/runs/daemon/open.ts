@@ -67,6 +67,7 @@ export function openGraphRuns({
         }),
         report,
         isOpen: facts.isOpen,
+        waitForTurn: facts.waitForTurn,
         async accountOfStep(runId, stepName) {
           const agentId = await facts.threadOfStep(runId, stepName);
           if (!agentId) return null;
