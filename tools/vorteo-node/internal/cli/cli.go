@@ -603,6 +603,13 @@ func cmdDoctor(args []string) error {
 	} else if ts.Warning != "" {
 		warnings = append(warnings, ts.Warning)
 	}
+	var shellStart *protocol.ShellStartInfo
+	if cfg.Profile == protocol.ProfileFullUser {
+		shellStart = sys.ShellStartProbe{}.Run(context.Background())
+		if shellStart != nil && shellStart.Warning != "" {
+			warnings = append(warnings, shellStart.Warning)
+		}
+	}
 	if len(store.ActivePeers()) == 0 {
 		warnings = append(warnings, "no active linked Vorteo Hosts yet; run `vorteo-node link <token>`")
 	}
@@ -653,6 +660,7 @@ func cmdDoctor(args []string) error {
 		"arch":          sys.ArchName(),
 		"toolchains":    sys.ProbeToolchains(),
 		"tailscaleKey":  ts,
+		"shellStart":    shellStart,
 		"errors":        hardErrors,
 		"warnings":      warnings,
 	}

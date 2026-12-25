@@ -10,6 +10,7 @@ import { resolvePaseoHome } from "./paseo-home.js";
 import { createRootLogger } from "./logger.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
+import { startShellStartChecks } from "./nodes/shell-start.js";
 import { loadGovernedScheduleRuntimeFactory } from "./schedule/governed-runtime.js";
 import { createWorkerShutdown } from "./worker-shutdown.js";
 import { startWorkerWatchdog, type WorkerWatchdog } from "./worker-watchdog.js";
@@ -488,6 +489,11 @@ async function main() {
     logger.fatal({ err }, "Daemon failed to start listening");
     throw err;
   }
+
+  void startShellStartChecks().then((shellStart) => {
+    if (shellStart?.warning) logger.warn({ shellStart }, "This account's shell opens slowly");
+    return undefined;
+  });
 
   process.on("SIGTERM", () => beginShutdown("SIGTERM"));
   process.on("SIGINT", () => beginShutdown("SIGINT"));

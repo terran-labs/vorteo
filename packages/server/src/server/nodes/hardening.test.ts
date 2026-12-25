@@ -187,6 +187,7 @@ function startPagedAuditServer(
               batteryPercent: 85,
               batteryPaused: false,
             },
+            shellStart: { shell: "zsh", startMs: 1900, warning: "slow", measuredAt: 1 },
             auditHeadSeq: totalEvents,
             draining: false,
             observedAt: Date.now(),
@@ -1683,6 +1684,7 @@ describe("Execution Node security hardening", () => {
         batteryPercent: 85,
         batteryPaused: false,
       });
+      expect((await registry.getNode("heartbeat-node"))?.shellStart?.warning).toBe("slow");
       // One missed heartbeat is not an outage; the second marks the node unreachable.
       await srv.close();
       await registry.runHeartbeatTick();

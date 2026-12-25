@@ -8,6 +8,7 @@ import type {
   NodeExecutionProfile,
   NodePairingOffer,
   NodeSummary,
+  ShellStart,
 } from "@getpaseo/protocol/nodes";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { SettingsCard, SettingsGroup } from "@/components/settings";
@@ -80,8 +81,38 @@ function formatTelemetry(node: NodeSummary): string {
       parts.push(`${node.telemetry.activeJobs} active / ${node.telemetry.queuedJobs} queued`);
     }
   }
+  if (node.shellStart && !node.shellStart.timedOut) parts.push(formatShellStart(node.shellStart));
   if (node.draining) parts.push("DRAINING");
   return parts.join(" · ");
+}
+
+function formatShellStart({ shell, startMs }: ShellStart): string {
+  return `${shell} opens in ${(startMs / 1000).toFixed(2)} s`;
+}
+
+/** What the node says about its own computer that the owner should fix there. */
+function NodeWarnings({ node }: { node: NodeSummary }) {
+  return [node.tailscaleWarning, node.shellStart?.warning].map((warning) =>
+    warning ? (
+      <Text key={warning} style={styles.warnText}>
+        {warning}
+      </Text>
+    ) : null,
+  );
+}
+
+/** The Host's own shell, which every agent command on the Host opens. */
+function HostShellStart({ shellStart }: { shellStart: ShellStart | null }) {
+  if (!shellStart) return null;
+  return (
+    <View style={styles.hostShell} testID="settings-nodes-host-shell">
+      {shellStart.warning ? (
+        <Text style={styles.warnText}>On this Host: {shellStart.warning}</Text>
+      ) : (
+        <Text style={settingsStyles.rowHint}>On this Host, {formatShellStart(shellStart)}</Text>
+      )}
+    </View>
+  );
 }
 
 function parseLinkPayload(raw: string): {
@@ -556,9 +587,7 @@ function NodeListItem({
           hostUpdate={node.hostUpdate}
           lastError={node.updateError}
         />
-        {node.tailscaleWarning ? (
-          <Text style={styles.warnText}>{node.tailscaleWarning}</Text>
-        ) : null}
+        <NodeWarnings node={node} />
         {node.error ? <Text style={styles.errorText}>{node.error}</Text> : null}
       </View>
       <View style={styles.rowActions}>
@@ -641,6 +670,7 @@ export function ExecutionNodesSection({
 }) {
   const client = useHostRuntimeClient(serverId ?? "");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
+  const [hostShellStart, setHostShellStart] = useState<ShellStart | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [supported, setSupported] = useState(true);
@@ -679,6 +709,7 @@ export function ExecutionNodesSection({
     auditRequestIdRef.current += 1;
 
     setNodes([]);
+    setHostShellStart(null);
     setLoading(false);
     setError(null);
     setSupported(true);
@@ -708,10 +739,12 @@ export function ExecutionNodesSection({
       setLoading(true);
       setError(null);
       try {
-        const list = refresh ? await client.refreshNodes() : await client.listNodes();
+        if (refresh) await client.refreshNodes();
+        const { nodes: list, hostTelemetry } = await client.listNodesSnapshot();
         if (serverEpochRef.current !== epoch || loadRequestIdRef.current !== requestId) return;
         setSupported(true);
         setNodes(list);
+        setHostShellStart(hostTelemetry?.shellStart ?? null);
         pruneAttachedNodes(
           serverId,
           list.map((n) => n.nodeId),
@@ -982,6 +1015,8 @@ export function ExecutionNodesSection({
         </Text>
       ) : null}
 
+      <HostShellStart shellStart={hostShellStart} />
+
       {pairingOffer && showRegister ? (
         <RegisterNodePanel
           pairingOffer={pairingOffer}
@@ -1053,6 +1088,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   nodeMeta: {
     gap: 2,
+  },
+  hostShell: {
+    padding: theme.spacing[3],
   },
   nodeTitle: {
     fontSize: theme.fontSize.sm,

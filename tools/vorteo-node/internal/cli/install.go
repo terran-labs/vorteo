@@ -416,6 +416,11 @@ func cmdInstall(args []string) error {
 		}
 	}
 	printStepLine(steps[3], color)
+	if store.Config().Profile == protocol.ProfileFullUser {
+		if step, ok := shellStartStep(sys.ShellStartProbe{}.Run(context.Background())); ok {
+			printStepLine(step, color)
+		}
+	}
 
 	// Summary & next step
 	fmt.Println()
@@ -594,6 +599,20 @@ func renderHeaderBanner(color, interactiveTTY, isExisting bool, existingStore *i
 		fmt.Printf("  %s %s\n", banner.Dim("Host governor:", color), banner.Green("Steward detected", color))
 	}
 	fmt.Println()
+}
+
+// shellStartStep reports how fast the account's shell opens. A slow one never fails the install.
+func shellStartStep(info *protocol.ShellStartInfo) (installStep, bool) {
+	if info == nil {
+		return installStep{}, false
+	}
+	step := installStep{Label: "Check how fast your shell opens", Status: "done"}
+	step.Detail = fmt.Sprintf("%s opens in %.2f seconds", info.Shell, float64(info.StartMs)/1000)
+	if info.Warning != "" {
+		step.Status = "warn"
+		step.Detail = info.Warning
+	}
+	return step, true
 }
 
 func printStepLine(st installStep, color bool) {

@@ -3,6 +3,7 @@ import { readFile, statfs } from "node:fs/promises";
 import os from "node:os";
 import { promisify } from "node:util";
 import type { HostTelemetry } from "@getpaseo/protocol/nodes";
+import { readShellStart } from "./shell-start.js";
 
 const execFileAsync = promisify(execFile);
 const CACHE_TTL_MS = 5_000;
@@ -95,6 +96,7 @@ export async function collectHostTelemetry(options?: {
       totalMemoryMiB,
       Math.max(0, Math.round(availBytes / (1024 * 1024))),
     );
+    const shellStart = readShellStart();
     const value: HostTelemetry = {
       cpuCores: Math.max(1, os.cpus().length),
       load1: round2(load1),
@@ -102,6 +104,7 @@ export async function collectHostTelemetry(options?: {
       totalMemoryMiB,
       availableMemoryMiB,
       diskFreeBytes,
+      ...(shellStart ? { shellStart } : {}),
     };
     cached = { value, at: Date.now() };
     return value;
