@@ -37,14 +37,16 @@ export function measureElement(element: View): Promise<Rect> {
  * there is more room above. Both conditions matter: flipping into a side that is equally
  * cramped just moves the clipping, so a surface taller than the whole viewport stays put.
  *
- * Horizontal flipping is opt-in for hover cards. Submenus choose their direction up front so
- * they do not move out from under the pointer travelling toward them.
+ * Horizontal flipping is opt-in, for the surfaces that open beside their trigger: hover cards
+ * and submenus. It counts the offset and the edge padding, so a side that only just fits is not
+ * chosen and then pushed back over the trigger.
  */
 function flipPlacement(input: {
   placement: Placement;
   triggerRect: Rect;
   contentHeight: number;
   contentWidth: number;
+  offset: number;
   flipHorizontal: boolean;
   displayArea: Rect;
 }): Placement {
@@ -61,10 +63,9 @@ function flipPlacement(input: {
   if (input.flipHorizontal) {
     const spaceLeft = triggerRect.x - displayArea.x;
     const spaceRight = displayArea.x + displayArea.width - (triggerRect.x + triggerRect.width);
-    if (placement === "right" && spaceRight < input.contentWidth && spaceLeft > spaceRight)
-      return "left";
-    if (placement === "left" && spaceLeft < input.contentWidth && spaceRight > spaceLeft)
-      return "right";
+    const needed = input.contentWidth + input.offset + EDGE_PADDING;
+    if (placement === "right" && spaceRight < needed && spaceLeft > spaceRight) return "left";
+    if (placement === "left" && spaceLeft < needed && spaceRight > spaceLeft) return "right";
   }
   return placement;
 }
@@ -121,6 +122,25 @@ function clampToDisplayArea(input: {
   };
 }
 
+/**
+ * A surface beside its trigger that fits on neither side is pulled back over the trigger. This
+ * moves it below the trigger instead, or above when only that has room, so the row that opened a
+ * submenu stays in sight and under the pointer.
+ */
+function clearTrigger(input: {
+  y: number;
+  triggerRect: Rect;
+  contentHeight: number;
+  displayArea: Rect;
+}): number {
+  const { y, triggerRect, contentHeight, displayArea } = input;
+  const below = triggerRect.y + triggerRect.height;
+  const above = triggerRect.y - contentHeight;
+  if (below + contentHeight <= displayArea.y + displayArea.height - EDGE_PADDING) return below;
+  if (above >= displayArea.y + EDGE_PADDING) return above;
+  return y;
+}
+
 export function computePosition({
   triggerRect,
   contentSize,
@@ -129,6 +149,7 @@ export function computePosition({
   alignment,
   offset,
   flipHorizontal = false,
+  keepTriggerClear = false,
 }: {
   triggerRect: Rect;
   contentSize: Size;
@@ -136,14 +157,17 @@ export function computePosition({
   placement: Placement;
   alignment: Alignment;
   offset: number;
-  /** Hover cards can choose either side; submenu direction is owned by the menu. */
+  /** Lets a surface beside its trigger open on the other side when only that has room. */
   flipHorizontal?: boolean;
+  /** Puts a surface that fits on neither side below or above its trigger, not over it. */
+  keepTriggerClear?: boolean;
 }): { x: number; y: number; actualPlacement: Placement } {
   const actualPlacement = flipPlacement({
     placement,
     triggerRect,
     contentHeight: contentSize.height,
     contentWidth: contentSize.width,
+    offset,
     flipHorizontal,
     displayArea,
   });
@@ -154,7 +178,17 @@ export function computePosition({
     alignment,
     offset,
   });
-  return { ...clampToDisplayArea({ ...anchored, contentSize, displayArea }), actualPlacement };
+  const beside = actualPlacement === "left" || actualPlacement === "right";
+  const clamped = clampToDisplayArea({ ...anchored, contentSize, displayArea });
+  if (keepTriggerClear && beside && clamped.x !== anchored.x) {
+    clamped.y = clearTrigger({
+      y: clamped.y,
+      triggerRect,
+      contentHeight: contentSize.height,
+      displayArea,
+    });
+  }
+  return { ...clamped, actualPlacement };
 }
 
 export function getTransformOrigin(

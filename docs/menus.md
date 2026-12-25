@@ -135,9 +135,15 @@ of backdrop between the two that belongs to neither surface, and every pixel of 
 dismiss the menu you are reaching for. Overlapping deletes the strip; don't reintroduce the gap
 and try to cover it with a longer timer.
 
+A flyout opens to the right, or to the left when only that side has room, and a flyout opened from
+a flyout tries its parent's side first. In a window too narrow for either side it goes below its
+row, or above it. It must not land on the row that opened it: the pointer is there.
+
 On top of that, a flyout opens after the pointer rests ~90ms, closes ~260ms after it leaves, and
 cancels its own pending close while the pointer is inside it. The grace still matters because the
-pointer crosses sibling rows on the way down into the flyout.
+pointer crosses sibling rows on the way down into the flyout. "Inside" is the whole surface, border
+included. When the border did not count, a pointer resting on it closed the flyout, uncovered the
+row and opened it again without end.
 
 Hover lives on a plain `View`, never on a `Pressable` — see [hover.md](hover.md), which owns that
 rule. Hover only fires on web, which is exactly where flyouts exist; everywhere else the page
