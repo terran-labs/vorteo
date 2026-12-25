@@ -19,6 +19,7 @@ import {
   useInstallationSystemModel,
 } from "@/execution-installation/panel";
 import { useOwnerAccess } from "@/execution-installation/owner-access";
+import { useCoordinatorDecisions } from "@/execution-installation/use-coordinator-decisions";
 import { useInstallationUpgradeStatus } from "@/execution-installation/use-installation-upgrades";
 import { upgradesStillOpen } from "@/execution-installation/installation-upgrades-model";
 import { healthCardAnchorId, revealHealthCard } from "@/execution-installation/health-cards";
@@ -45,8 +46,12 @@ function useInstallationItems() {
     model?.getState ?? NO_STATE,
   );
   const upgrades = useInstallationUpgradeStatus(useInstallationOwnerClient());
+  const coordinator = useCoordinatorDecisions();
   return {
-    items: systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data),
+    items: [
+      ...coordinator,
+      ...systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data),
+    ],
     unlocked: state?.unlocked === true,
   };
 }

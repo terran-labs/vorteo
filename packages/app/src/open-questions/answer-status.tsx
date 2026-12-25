@@ -5,6 +5,8 @@ import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { Button } from "@/components/ui/button";
 import { isNative, isWeb } from "@/constants/platform";
+import { hostSupportsFeature } from "@/runtime/host-features";
+import { useSessionStore } from "@/stores/session-store";
 import {
   canResend,
   unsavedAnswerKey,
@@ -13,6 +15,8 @@ import {
   type AnswerInput,
   type HeldAnswer,
 } from "./held-answers";
+import { useIsLongWait } from "./long-wait";
+import { answerWhereabouts } from "./model";
 
 /** The threads a view covers; without one it covers every thread on every host. */
 export interface AnswerScope {
@@ -48,6 +52,55 @@ export function useAnswerProgress(question: AgentQuestion): string | null {
   });
 }
 
+/** An answer given this long ago stands out while its thread is not running. */
+const HELD_ANSWER_MS = 15 * 60_000;
+
+interface AnswerWhereaboutsView {
+  text: string | null;
+  /** The answer was given 15 minutes ago or more and its thread is not running. */
+  stuck: boolean;
+  /** The Host itself says where answers are, rather than only recording a delivery. */
+  reported: boolean;
+}
+
+/** Null until the Host's details load; see `answerWhereabouts`. */
+function useMarksWaitingAnswers(serverId: string | undefined): boolean | null {
+  return useSessionStore((state) => {
+    const info = state.sessions[serverId ?? ""]?.serverInfo;
+    return info ? hostSupportsFeature(info, "agentQuestionDelivery") : null;
+  });
+}
+
+/** How many of these answers the Host says a stopped thread is keeping waiting. */
+export function useHeldAnswerCount(
+  serverId: string | undefined,
+  answered: readonly AgentQuestion[],
+): number {
+  const marksWaiting = useMarksWaitingAnswers(serverId);
+  return answered.filter((question) => answerWhereabouts(question, marksWaiting)?.heldSince).length;
+}
+
+/** Where a saved answer is, once it is no longer on its way to the Host. */
+export function useAnswerWhereabouts(
+  serverId: string | undefined,
+  question: AgentQuestion,
+): AnswerWhereaboutsView {
+  const marksWaiting = useMarksWaitingAnswers(serverId);
+  const whereabouts = answerWhereabouts(question, marksWaiting);
+  const stuck = useIsLongWait(whereabouts?.heldSince, HELD_ANSWER_MS);
+  return { text: whereabouts?.text ?? null, stuck, reported: marksWaiting === true };
+}
+
+/** Goes inside the text of an answered question's details line, or on a line of its own. */
+export function AnswerWhereaboutsNote({
+  text,
+  stuck,
+  separator = " · ",
+}: Pick<AnswerWhereaboutsView, "text" | "stuck"> & { separator?: string }) {
+  if (!text) return null;
+  return <Text style={stuck && styles.stuck}>{`${separator}${text}`}</Text>;
+}
+
 /** One quiet line per answer the Host has not confirmed, under the questions still waiting. */
 export function AnswersOnTheirWay({ scope }: { scope?: AnswerScope }) {
   const entries = useAnswersOnTheirWay(scope);
@@ -64,7 +117,7 @@ export function AnswersOnTheirWay({ scope }: { scope?: AnswerScope }) {
             {entry.open.question}
           </Text>
           <Text style={styles.answer} numberOfLines={1}>
-            {[entry.shown?.answer, progressLabel(entry)].filter(Boolean).join(" · ")}
+            {[progressLabel(entry), entry.shown?.answer].filter(Boolean).join(" · ")}
           </Text>
         </View>
       ))}
@@ -131,6 +184,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  // The docked themes keep their quiet line, as they do for a question's age.
+  stuck: theme.docked ? {} : { color: theme.colors.statusWarning },
   noticeText: {
     flexShrink: 1,
     color: theme.colors.foreground,

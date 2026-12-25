@@ -3034,8 +3034,6 @@ export const fr: TranslationResources = {
   },
   staleInterface: {
     title: "Cet onglet n’est plus à jour",
-    description:
-      "Vorteo a changé depuis le chargement de cet onglet, certains boutons peuvent donc ne pas fonctionner. Rechargez quand vous êtes prêt.",
     reload: "Recharger",
   },
   buildQueue: {

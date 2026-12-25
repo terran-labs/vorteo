@@ -32,24 +32,29 @@ export function earlierWait(left: string | null, right: string | null): string |
   return Date.parse(right) < Date.parse(left) ? right : left;
 }
 
-function isLongWait(since: string | null | undefined): boolean {
+function isLongWait(since: string | null | undefined, waitMs: number): boolean {
   if (!since) return false;
   const sinceMs = Date.parse(since);
-  return Number.isFinite(sinceMs) && Date.now() - sinceMs >= LONG_WAIT_MS;
+  return Number.isFinite(sinceMs) && Date.now() - sinceMs >= waitMs;
 }
 
 function noSubscription(): void {}
 
 /**
- * Whether something has waited for the owner since `since` for 30 minutes or more. It turns true
+ * Whether something has waited since `since` for 30 minutes, or `waitMs`, or more. It turns true
  * by itself, on the clock the relative times share, so a row nothing else changes still updates.
  */
-export function useIsLongWait(since: string | null | undefined): boolean {
+export function useIsLongWait(
+  since: string | null | undefined,
+  waitMs: number = LONG_WAIT_MS,
+): boolean {
   const subscribe = useCallback(
     (onTick: () => void) =>
-      !since || isLongWait(since) ? noSubscription : subscribeToRelativeTimeTick("minute", onTick),
-    [since],
+      !since || isLongWait(since, waitMs)
+        ? noSubscription
+        : subscribeToRelativeTimeTick("minute", onTick),
+    [since, waitMs],
   );
-  const read = useCallback(() => isLongWait(since), [since]);
+  const read = useCallback(() => isLongWait(since, waitMs), [since, waitMs]);
   return useSyncExternalStore(subscribe, read, read);
 }

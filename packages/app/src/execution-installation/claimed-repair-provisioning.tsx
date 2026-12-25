@@ -12,6 +12,7 @@ import { EditingTextInput } from "@/components/ui/text-input";
 import { MaintenanceNotice } from "./maintenance-notice";
 import { settingsStyles } from "@/styles/settings";
 import { toErrorMessage } from "@/utils/error-messages";
+import { refreshCoordinatorSetup } from "./coordinator-setup-status";
 import { readExecutionInstallation } from "./policy";
 import { startPolling } from "@/runtime/polling";
 
@@ -81,6 +82,7 @@ export function ClaimedRepairProvisioning({ banner = false }: { banner?: boolean
           "Provisioning was not confirmed. Check the owner password and retained status before retrying.",
         );
       await refresh();
+      void refreshCoordinatorSetup();
     } catch (failure) {
       setError(toErrorMessage(failure));
     } finally {

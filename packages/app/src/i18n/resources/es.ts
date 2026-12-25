@@ -3135,8 +3135,6 @@ export const es: TranslationResources = {
   },
   staleInterface: {
     title: "Esta pestaña está desactualizada",
-    description:
-      "Vorteo ha cambiado desde que se cargó esta pestaña, así que algunos botones pueden no funcionar. Recarga cuando quieras.",
     reload: "Recargar",
   },
   buildQueue: {

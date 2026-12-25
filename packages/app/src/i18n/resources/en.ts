@@ -3653,8 +3653,6 @@ export const en = {
   },
   staleInterface: {
     title: "This tab is out of date",
-    description:
-      "Vorteo has changed since this tab loaded, so some buttons may not work. Reload when you're ready.",
     reload: "Reload",
   },
   buildQueue: {
