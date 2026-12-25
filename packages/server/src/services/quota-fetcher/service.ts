@@ -501,13 +501,11 @@ export class ProviderUsageService {
         return last ? [this.throughFailedCheck(last, nowMs)] : [];
       }
       const usage = this.usageFrom(result, fetcher, nowMs);
-      const firstReading = !this.lastReading.has(fetcher.providerId);
       if (fetcher.cachesPollResults && result.status === "fulfilled") {
         this.lastFetchedAt.delete(fetcher.providerId);
       } else {
-        // A refresh by the owner reads every account together too, so it spreads them again.
-        const headStart = firstReading || userRefresh ? this.pollHeadStartMs(fetchers, fetcher) : 0;
-        this.lastFetchedAt.set(fetcher.providerId, nowMs - headStart);
+        const delayMs = this.pollDelayMs(fetchers, settled, fetcher);
+        this.lastFetchedAt.set(fetcher.providerId, nowMs + delayMs);
       }
       // Observers, the back-off and the history get the check as it was answered.
       taken.push(usage);
@@ -598,18 +596,25 @@ export class ProviderUsageService {
   }
 
   /**
-   * Accounts read together would otherwise stay together, all asking at the same moment. Each
-   * starts a sample tick further into its minimum poll interval than the one before.
+   * How much later than usual an account's next check comes. Accounts read at the same moment
+   * would stay together: at startup, after the owner refreshes, after the computer slept. When
+   * more of them share a moment than the interval needs, their next checks move a sample tick
+   * apart, around the usual time, so none follows much sooner than the provider accepts.
    */
-  private pollHeadStartMs(
+  private pollDelayMs(
     fetchers: readonly ProviderUsageFetcher[],
+    settled: ReadonlyArray<PromiseSettledResult<Fetched>>,
     fetcher: ProviderUsageFetcher,
   ): number {
     const paced = fetchers.filter((entry) => entry.minPollIntervalMs && !entry.cachesPollResults);
-    const position = paced.indexOf(fetcher);
-    if (position < 0) return 0;
-    const ticks = Math.max(1, Math.ceil(fetcher.minPollIntervalMs! / this.sampleIntervalMs));
-    return (position % ticks) * this.sampleIntervalMs;
+    const readNow = paced.filter((entry) => {
+      const result = settled[fetchers.indexOf(entry)];
+      return result?.status === "rejected" || result?.value.kind === "read";
+    });
+    const position = readNow.indexOf(fetcher);
+    const ticks = Math.ceil((fetcher.minPollIntervalMs ?? 0) / this.sampleIntervalMs);
+    if (position < 0 || readNow.length <= Math.ceil(paced.length / ticks)) return 0;
+    return (Math.floor(ticks / 2) - (position % ticks)) * this.sampleIntervalMs;
   }
 
   /**
