@@ -21,6 +21,7 @@ const sampleTask = (issue: number, title: string, at: TaskPlace, pull: number): 
   threads: [],
   pull: { number: pull, url: "", checks: "passing" },
   url: null,
+  run: null,
 });
 
 /** Issues at places the Sample Factory has none, so every column of the board shows a card. */
@@ -53,6 +54,7 @@ export function sampleTaskList(serverId: string, now: number): FlowTaskList {
     status: "ready",
     tasks,
     waitingKnown: true,
+    moreFinished: false,
     message: null,
     updatedAt: null,
     retry: () => undefined,

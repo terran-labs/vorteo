@@ -21,6 +21,7 @@ export const flowChat: FlowChatWords = {
   proposed: "代理提出了修改后的流程",
   saved: "代理已将此流程保存为版本 {{version}}",
   savedNotListed: "它在 Host 上。此页面暂时还不能自动显示 Host 上的版本。",
+  draftKept: "您未保存的更改仍在此页面上。打开此版本会替换它们，撤销可以恢复。",
   sameAsPage: "它与此页面上的流程相同。",
   added: "新增：{{names}}。",
   changed: "修改：{{names}}。",

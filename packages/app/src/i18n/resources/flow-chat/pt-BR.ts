@@ -25,6 +25,8 @@ export const flowChat: FlowChatWords = {
   saved: "O agente salvou este fluxo como versão {{version}}",
   savedNotListed:
     "Está no Host. Esta página ainda não consegue mostrar sozinha as versões do Host.",
+  draftKept:
+    "Suas alterações não salvas continuam nesta página. Abrir esta versão as substitui, e Desfazer as traz de volta.",
   sameAsPage: "É igual ao fluxo desta página.",
   added: "Adiciona {{names}}.",
   changed: "Altera {{names}}.",

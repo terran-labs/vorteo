@@ -19,7 +19,8 @@ import {
 import { graphSchema, type GraphItem, type SavedGraph } from "./engine";
 import { flowStorage, type KeyedStorage } from "./flow-storage";
 import { deviceFlowStore } from "./flow-store";
-import { FlowTooLargeError, formatProblems } from "./problems";
+import { hostFlowStore, type SavedGraphClient } from "./host-store";
+import { FlowTooLargeError, formatProblems, sameFlow } from "./problems";
 import { turnsByName } from "./shared-storage";
 import { FACTORY_ONE_ISSUE, STARTER_FLOWS } from "./starters";
 
@@ -182,7 +183,12 @@ function browser(stored: Record<string, string> = {}, space = { room: Infinity }
     store: deviceFlowStore(storage, lock, "host"),
     stored: flowStorage(storage, lock, "host"),
   });
-  return { held, tab };
+  /** The same browser once the Host keeps the versions. */
+  const hostTab = (client: SavedGraphClient) => {
+    const drafts = flowStorage(storage, lock, "host", "host");
+    return { store: hostFlowStore(() => client, drafts), stored: drafts };
+  };
+  return { held, tab, hostTab };
 }
 
 function flowNamed(id: string, version = 1, name = id): SavedGraph {
@@ -483,5 +489,150 @@ describe("flows on this device", () => {
     expect(await stored.startFlow(flowNamed("a"))).toBe(true);
     expect((await stored.readChat("a")).threadId).toBeNull();
     expect(await stored.writeChatThread("a", uid, "thread")).toBe(false);
+  });
+});
+
+/** A Host's saved graphs, with the answers its daemon gives. A string is a flow it cannot read. */
+function hostWith(saved: Record<string, SavedGraph[] | string>) {
+  const graphs = new Map(Object.entries(saved));
+  const versionsOf = (id: string) => {
+    const found = graphs.get(id) ?? [];
+    return typeof found === "string" ? [] : found;
+  };
+  const damageOf = (id: string) => {
+    const found = graphs.get(id);
+    return typeof found === "string" ? found : null;
+  };
+  const answer = { requestId: "", code: null as string | null, error: null as string | null };
+  const client: SavedGraphClient = {
+    listGraphs: async () => ({
+      ...answer,
+      graphs: [...graphs.keys()].map((graphId) => {
+        const newest = versionsOf(graphId).at(-1);
+        return newest
+          ? { graphId, version: newest.version, name: newest.name }
+          : { graphId, version: 0, damage: damageOf(graphId) ?? undefined };
+      }),
+    }),
+    getGraph: async (graphId, version) => {
+      const damage = damageOf(graphId);
+      const versions = versionsOf(graphId);
+      const wanted = version ?? versions.at(-1)?.version;
+      return {
+        ...answer,
+        ...(damage === null ? {} : { code: "failed", error: damage }),
+        graphId,
+        graph: versions.find((graph) => graph.version === wanted) ?? null,
+        versions: versions.map((graph) => graph.version),
+      };
+    },
+    checkGraph: async () => ({ ...answer, problems: [] }),
+    saveGraph: async (draft, basedOn) => {
+      const graph = draft as SavedGraph;
+      const versions = versionsOf(graph.id);
+      const newest = versions.at(-1)?.version ?? null;
+      const refused = { ...answer, graph: null, problems: [] };
+      if (basedOn !== null && !versions.some(({ version }) => version === basedOn)) {
+        return { ...refused, code: "refused", error: "never had it" };
+      }
+      if (newest !== null && newest !== basedOn) {
+        return { ...refused, code: "newer_version", error: "newer", newestVersion: newest };
+      }
+      const next = { ...graph, version: (newest ?? 0) + 1 };
+      graphs.set(graph.id, [...versions, next]);
+      return { ...answer, graph: next, problems: [] };
+    },
+  };
+  return client;
+}
+
+describe("flows the Host keeps", () => {
+  const ownVersions = {
+    "graph-flows:host:version:mine:1": JSON.stringify(flowNamed("mine", 1, "First")),
+    "graph-flows:host:version:mine:2": JSON.stringify(flowNamed("mine", 2, "Second")),
+  };
+
+  it.each([
+    ["saved on the Host", {}, null, { version: 1, name: "Second" }],
+    [
+      "discarded for the Host's",
+      { mine: [flowNamed("mine", 1, "Theirs")] },
+      1,
+      { version: 1, name: "Theirs" },
+    ],
+  ])(
+    "shows a version saved only here as a draft until it is %s",
+    async (_name, saved, newest, shown) => {
+      const { held, hostTab, tab } = browser(ownVersions);
+      const { store, stored } = hostTab(hostWith(saved));
+      const row = async () => (await store.list()).find(({ id }) => id === "mine");
+      expect(await row()).toMatchObject({ version: newest, hasDraft: true });
+      const { draft } = await store.open("mine");
+      expect(draft).toMatchObject({ basedOn: null, graph: { name: "Second" } });
+      if (draft && newest === null) await store.save(draft.graph, draft.basedOn);
+      await stored.writeDraft("mine", null, draft?.stamp ?? null);
+      expect(await row()).toMatchObject({ ...shown, hasDraft: false });
+      expect(await store.open("mine")).toMatchObject({ newest: shown, draft: null });
+      // Still here for an app that does not know of the Host's, and a later one is work again.
+      for (const [key, value] of Object.entries(ownVersions)) expect(held.get(key)).toBe(value);
+      await tab().store.save(flowNamed("mine", 2, "Third"), 2);
+      expect((await store.open("mine")).draft).toMatchObject({ graph: { name: "Third" } });
+    },
+  );
+
+  it("brings no version back whose draft was discarded while the old entry had no room", async () => {
+    const legacy = {
+      mine: {
+        versions: [flowNamed("mine")],
+        draft: { basedOn: 1, graph: flowNamed("mine", 1, "Changed") },
+      },
+    };
+    const entry: [string, string] = ["graph-flows:host", JSON.stringify(legacy)];
+    // Room for the note that the draft is gone, and for no part of the old entry.
+    const space = { room: lengthOf(entry) + 200 };
+    const { held, hostTab } = browser(Object.fromEntries([entry]), space);
+    const { store, stored } = hostTab(hostWith({ mine: [flowNamed("mine", 1, "Theirs")] }));
+    const { draft } = await store.open("mine");
+    expect(draft).toMatchObject({ graph: { name: "Changed" } });
+    await stored.writeDraft("mine", null, draft?.stamp ?? null);
+    for (const room of [space.room, Infinity]) {
+      space.room = room;
+      expect(await store.open("mine")).toMatchObject({ newest: { name: "Theirs" }, draft: null });
+    }
+    expect(held.get(entry[0])).toBe(entry[1]);
+  });
+
+  const mine = flowNamed("flow", 1, "Mine");
+  const [first, theirs] = [flowNamed("flow", 1, "First"), flowNamed("flow", 2, "Theirs")];
+  it.each<[string, SavedGraph[], number | null, object]>([
+    ["over a newer version", [first, theirs], 1, { kind: "newer-version", version: 2 }],
+    [
+      "again after its answer was lost",
+      [first, { ...mine, version: 2 }],
+      1,
+      { kind: "saved", graph: { version: 2 } },
+    ],
+    ["from a version the Host lost", [first], 5, { kind: "newer-version", version: 1 }],
+    ["of a flow the Host lost", [], 5, { kind: "saved", graph: { version: 1, name: "Mine" } }],
+  ])("answers a save %s", async (_name, saved, basedOn, result) => {
+    const client = hostWith(saved.length ? { flow: saved } : {});
+    const { store } = browser().hostTab(client);
+    expect(await store.save(mine, basedOn)).toMatchObject(result);
+  });
+
+  it("opens a draft of a flow that the Host cannot read, and says why without one", async () => {
+    const { store, stored } = browser().hostTab(hostWith({ flow: "It is broken." }));
+    expect(await store.list()).toContainEqual(
+      expect.objectContaining({ id: "flow", version: 0, damage: "It is broken." }),
+    );
+    await expect(store.open("flow")).rejects.toThrow("It is broken.");
+    await stored.writeDraft("flow", { basedOn: null, graph: mine }, null);
+    expect(await store.open("flow")).toMatchObject({ newest: null, draft: { graph: mine } });
+  });
+
+  it("tells flows apart by what they say, not by their version or the order of their fields", () => {
+    const { name, ...rest } = first;
+    expect(sameFlow(first, { ...rest, version: 7, name })).toBe(true);
+    expect(sameFlow(first, mine)).toBe(false);
   });
 });

@@ -23,6 +23,8 @@ export const flowChat: FlowChatWords = {
   proposed: "에이전트가 바뀐 플로를 제안합니다",
   saved: "에이전트가 이 플로를 버전 {{version}}(으)로 저장했습니다",
   savedNotListed: "Host에 있습니다. 이 페이지는 아직 Host의 버전을 스스로 보여 주지 못합니다.",
+  draftKept:
+    "저장하지 않은 변경 사항은 이 페이지에 그대로 있습니다. 이 버전을 열면 바뀌지만 실행 취소로 되돌릴 수 있습니다.",
   sameAsPage: "이 페이지의 플로와 같습니다.",
   added: "추가: {{names}}.",
   changed: "변경: {{names}}.",

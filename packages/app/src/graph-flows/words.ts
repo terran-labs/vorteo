@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import type { AgentProfile } from "@/agent-profiles";
 import { normalOutcomes, type GraphItem, type GraphStep } from "./model/engine";
+import { NewerFlowError } from "./model/host-store";
 import { FlowTooLargeError, type FlowProblem } from "./model/problems";
 
 const FIELD_WORDS = new Map(
@@ -33,9 +34,15 @@ export function problemWords(problem: FlowProblem, t: TFunction): string {
   return t(`graphFlows.problems.${FIELD_WORDS.get(problem.field ?? "") ?? "format"}`);
 }
 
-/** Why something could not be stored on this device. */
+/** Why a flow could not be read. */
+export function notReadWords(error: Error, t: TFunction): string {
+  return error instanceof NewerFlowError ? t("graphFlows.notes.newerFormat") : error.message;
+}
+
+/** Why something could not be stored, on this device or on the Host. */
 export function notStoredWords(error: unknown, t: TFunction): string {
   if (error instanceof FlowTooLargeError) return t("graphFlows.problems.size");
+  if (error instanceof NewerFlowError) return t("graphFlows.notes.newerFormat");
   const name = error instanceof Error ? error.name : "";
   const reason = error instanceof Error ? error.message : String(error);
   // Browsers name it QuotaExceededError; a phone's database says it is full.

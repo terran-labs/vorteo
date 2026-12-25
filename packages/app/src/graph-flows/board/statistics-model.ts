@@ -72,11 +72,24 @@ export function countFinishedPerDay(
       if (issue !== null) first.set(issue, Math.min(day, first.get(issue) ?? day));
     }
   }
+  return countDays(first.values(), now);
+}
+
+/** How many of these moments fall on each of the last days, oldest first, ending today. */
+export function countPerDay(times: readonly number[], now: number): number[] {
+  return countDays(times.map(dayNumber), now);
+}
+
+function countDays(days: Iterable<number>, now: number): number[] {
   const perDay = Array.from({ length: STATISTICS_DAYS }, () => 0);
   const today = dayNumber(now);
-  for (const day of first.values()) {
+  for (const day of days) {
     const index = STATISTICS_DAYS - 1 - (today - day);
     if (index >= 0 && index < STATISTICS_DAYS) perDay[index]! += 1;
   }
   return perDay;
+}
+
+export function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0);
 }

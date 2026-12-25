@@ -139,7 +139,15 @@ export function useFactoryTasks(input: TaskSource): {
   const updatedAt = reads?.queue?.fetchedAt ?? null;
   const listed = listStatus({ message, loading, read: reads !== null });
   const list = useMemo<FlowTaskList>(
-    () => ({ status: listed, tasks, waitingKnown, message, updatedAt, retry }),
+    () => ({
+      status: listed,
+      tasks,
+      waitingKnown,
+      moreFinished: false,
+      message,
+      updatedAt,
+      retry,
+    }),
     [listed, message, retry, tasks, updatedAt, waitingKnown],
   );
   return { list, reads, state, availability };

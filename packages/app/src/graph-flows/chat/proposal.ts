@@ -1,13 +1,9 @@
+import { MAX_GRAPH_CHARACTERS } from "@getpaseo/protocol/saved-graph";
 import { graphSchema, type SavedGraph } from "@/graph-flows/model/engine";
+import { readFlow } from "@/graph-flows/model/problems";
 import { flowSteps } from "@/graph-flows/model/steps";
 import { isAgentToolCallItem, type StreamItem } from "@/types/stream";
-
-/**
- * A reply is untrusted text. These limits are far above any real flow, and below what overflows
- * the stack of a browser that reads one: a Repeat is two levels of nesting, a Choose four.
- */
-export const MAX_FLOW_CHARACTERS = 200_000;
-export const MAX_FLOW_NESTING = 64;
+import type { ChatFlow } from "./brief";
 
 /**
  * The mark an agent puts a proposed flow in: `<!-- flow {…} -->`, on one line. The thread view
@@ -22,7 +18,7 @@ export function markFlow(graph: SavedGraph): string {
 /** Where a thread last wrote a whole flow, before anything reads the JSON. */
 export interface FlowSource {
   text: string;
-  /** Set when the agent saved the flow on the Host. */
+  /** Set when the thread shows that the agent saved the flow on the Host. */
   savedVersion: number | null;
 }
 
@@ -66,32 +62,15 @@ function flowInReply(text: string): string | null {
   return fenced && parseFlow(fenced, 1) ? fenced : null;
 }
 
-/** Counted from the text, since a parser that recurses is what the limit protects. */
-function nestsTooDeep(json: string): boolean {
-  let depth = 0;
-  let quoted = false;
-  for (let index = 0; index < json.length; index += 1) {
-    const character = json[index];
-    if (quoted) {
-      if (character === "\\") index += 1;
-      else if (character === '"') quoted = false;
-    } else if (character === '"') quoted = true;
-    else if (character === "{" || character === "[") {
-      depth += 1;
-      if (depth > MAX_FLOW_NESTING) return true;
-    } else if (character === "}" || character === "]") depth -= 1;
-  }
-  return false;
-}
-
-/** An agent writes no version, or a guess: the Host numbers versions itself. */
+/**
+ * An agent writes no version, or a guess: the Host numbers versions itself. The text is measured
+ * before it is parsed, since the flow no longer shows its blank space or the version it came with.
+ */
 function parseFlow(text: string, version: number): SavedGraph | null {
-  if (text.length > MAX_FLOW_CHARACTERS || nestsTooDeep(text)) return null;
+  if (text.length > MAX_GRAPH_CHARACTERS) return null;
   try {
     const json: unknown = JSON.parse(text);
-    if (typeof json !== "object" || json === null) return null;
-    const parsed = graphSchema.safeParse({ ...json, version });
-    return parsed.success ? parsed.data : null;
+    return typeof json === "object" && json !== null ? readFlow({ ...json, version }) : null;
   } catch {
     return null;
   }
@@ -161,6 +140,19 @@ export function readProposal(source: FlowSource, flowId: string): FlowProposal |
 export function flowContent(graph: SavedGraph): string {
   const parsed = graphSchema.safeParse(graph);
   return JSON.stringify({ ...(parsed.success ? parsed.data : graph), version: 0 });
+}
+
+/**
+ * Whether a flow from the thread is news to the page. That the agent saved it is only what the
+ * thread says, so it counts while the Host itself reports that version as the newest.
+ */
+export function isNews(graph: SavedGraph, savedVersion: number | null, page: ChatFlow): boolean {
+  const differs = flowContent(graph) !== flowContent(page.graph);
+  if (savedVersion === null) return differs;
+  if (!page.onHost) return true;
+  if (savedVersion !== page.version) return false;
+  // What differs from a version the page has already is the owner's own change to it.
+  return !differs || (page.basedOn ?? 0) < savedVersion;
 }
 
 export interface FlowChange {

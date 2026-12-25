@@ -11,7 +11,7 @@ export interface FlowThread {
  * A first message, kept until the next one. It names the thread before the Host makes it, and the
  * Host makes a thread with one id only once, so sending again under that id cannot start a second.
  */
-const attemptSchema = z.object({
+const currentAttempt = z.object({
   threadId: z.uuid(),
   /** Every wording sent under this id. The Host took one of them. */
   texts: z.array(z.string()),
@@ -19,7 +19,15 @@ const attemptSchema = z.object({
   /** Its thread is known and was made the flow's chat. */
   settled: z.boolean(),
 });
-type Attempt = z.infer<typeof attemptSchema>;
+type Attempt = z.infer<typeof currentAttempt>;
+
+// COMPAT(flowChatAttemptText): the page of 2026-12-24 kept one wording and only open attempts;
+// remove after 2027-01-24.
+const attemptSchema = currentAttempt.or(
+  z
+    .object({ threadId: z.uuid(), text: z.string(), at: z.number() })
+    .transform(({ text, ...rest }): Attempt => ({ ...rest, texts: [text], settled: false })),
+);
 
 /** What a chat's decisions rest on. */
 export interface ChatPlace {

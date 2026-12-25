@@ -1,13 +1,13 @@
 import { placeOf, type FlowPath } from "./draft";
-import { graphSchema, type SavedGraph } from "./engine";
+import { graphSchema, whyGraphTooLarge, type SavedGraph } from "./engine";
 
-/** The shape the daemon's own checks will answer in. */
+/** What stands in the way of a save, found here or by the Host's own checks. */
 export interface FlowProblem {
   /** The place of the item, path or side it belongs to; null for the flow itself. */
   place: string | null;
   /** The field at fault. */
   field?: string;
-  /** Why, in the daemon's words. Absent for a format problem, which the screen words by field. */
+  /** Why, in the Host's words. Absent for a format problem, which the screen words by field. */
   reason?: string;
 }
 
@@ -28,19 +28,9 @@ function fieldOf(path: FlowPath): string {
   return String(path.findLast((part) => typeof part === "string") ?? "");
 }
 
-/** The Host refuses a flow above these too. The nesting counts every list and object. */
-const MAX_FLOW_CHARACTERS = 200_000;
-const MAX_FLOW_NESTING = 64;
-
-/** Whether JSON is more than a flow may be. Counted level by level, so no depth is too much for it. */
+/** The Host refuses it too, and it could not be read again. */
 export function isTooLarge(json: unknown): boolean {
-  const holds = (value: unknown): value is object => typeof value === "object" && value !== null;
-  let level = [json].filter(holds);
-  for (let nesting = 1; level.length; nesting += 1) {
-    if (nesting > MAX_FLOW_NESTING) return true;
-    level = level.flatMap((each) => Object.values(each).filter(holds));
-  }
-  return (JSON.stringify(json)?.length ?? 0) > MAX_FLOW_CHARACTERS;
+  return whyGraphTooLarge(json) !== null;
 }
 
 export class FlowTooLargeError extends Error {
@@ -85,4 +75,19 @@ export function readDraft(json: unknown): SavedGraph | null {
   return result.error.issues.every((issue) => FIELD_ONLY.has(issue.code))
     ? (json as SavedGraph)
     : null;
+}
+
+/** A flow's content as text, the same whoever wrote it: in the format's order, defaults filled in. */
+const contents = new WeakMap<SavedGraph, string>();
+function contentOf(graph: SavedGraph): string {
+  const known = contents.get(graph);
+  if (known !== undefined) return known;
+  const content = JSON.stringify({ ...(readFlow(graph) ?? graph), version: 0 });
+  contents.set(graph, content);
+  return content;
+}
+
+/** Whether two flows say the same. Their version numbers, which a save gives, do not count. */
+export function sameFlow(a: SavedGraph, b: SavedGraph): boolean {
+  return a === b || contentOf(a) === contentOf(b);
 }

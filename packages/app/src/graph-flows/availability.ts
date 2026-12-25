@@ -2,6 +2,7 @@
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { DaemonServerInfo } from "@/stores/session-store";
+import type { Keeper } from "./model/flow-store";
 
 /**
  * Whether this checkout shows the flow screens before its Host advertises graph runs. The
@@ -25,24 +26,23 @@ function switchedOnHere(): boolean {
   }
 }
 
-/** The protocol's feature type gains `graphRuns` with the daemon that advertises it. */
-function advertisesGraphRuns(info: DaemonServerInfo): boolean {
-  const features: object = info.features ?? {};
-  return "graphRuns" in features && features.graphRuns === true;
-}
-
 export type GraphFlowsAvailability = "available" | "unavailable" | "unknown";
+
+function infoOf(serverId: string | null | undefined) {
+  return (state: { sessions: Record<string, { serverInfo: DaemonServerInfo | null }> }) =>
+    state.sessions[serverId?.trim() ?? ""]?.serverInfo ?? null;
+}
 
 /** Unknown until the Host has said what it supports. */
 export function useGraphFlowsAvailability(
   serverId: string | null | undefined,
 ): GraphFlowsAvailability {
   const advertised = useSessionStore((state): GraphFlowsAvailability => {
-    const info = state.sessions[serverId?.trim() ?? ""]?.serverInfo;
+    const info = infoOf(serverId)(state);
     if (!info) return "unknown";
-    return advertisesGraphRuns(info) ? "available" : "unavailable";
+    return info.features?.graphRuns === true ? "available" : "unavailable";
   });
-  return switchedOnHere() ? "available" : advertised;
+  return advertised === "unavailable" && switchedOnHere() ? "available" : advertised;
 }
 
 /** Links to the flow screens and the task board show only when this is true. */
@@ -50,15 +50,26 @@ export function useGraphFlowsAvailable(serverId: string | null | undefined): boo
   return useGraphFlowsAvailability(serverId) === "available";
 }
 
+/**
+ * Who keeps the saved flows of a Host: the Host itself, or this device for one that cannot. Null
+ * until the Host has said so. What it said last holds while it is disconnected.
+ */
+export function useFlowKeeper(serverId: string): Keeper | null {
+  return useSessionStore((state) => {
+    const info = infoOf(serverId)(state);
+    // COMPAT(savedGraphs): added 2026-12-24; retain gate through 2027-06-24.
+    if (!info) return null;
+    return info.features?.savedGraphs === true ? "host" : "device";
+  });
+}
+
 /** The Host whose flows the app's navigation opens, or null while none runs graphs. */
 export function useGraphFlowsServerId(): string | null {
   const hosts = useHosts();
-  const advertised = useSessionStore((state) => {
-    const host = hosts.find(({ serverId }) => {
-      const info = state.sessions[serverId]?.serverInfo;
-      return info ? advertisesGraphRuns(info) : false;
-    });
-    return host?.serverId ?? null;
-  });
+  const advertised = useSessionStore(
+    (state) =>
+      hosts.find(({ serverId }) => infoOf(serverId)(state)?.features?.graphRuns === true)
+        ?.serverId ?? null,
+  );
   return advertised ?? (switchedOnHere() ? (hosts[0]?.serverId ?? null) : null);
 }

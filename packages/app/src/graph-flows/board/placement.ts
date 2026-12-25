@@ -1,4 +1,4 @@
-import type { FlowTask, TaskPlace } from "./tasks";
+import type { FlowTask, FlowTaskList, TaskPlace } from "./tasks";
 
 /** One step of a flow, as the board needs it: an id that is stable within the flow and a name. */
 export interface FlowStep {
@@ -16,6 +16,8 @@ export interface BoardColumn {
   tasks: FlowTask[];
   /** False when there may be tasks nobody has read, so their number is unknown. */
   known: boolean;
+  /** Older tasks belong here too and are not shown. */
+  more: boolean;
 }
 
 const PLAN = { step: "Plan" };
@@ -51,12 +53,16 @@ export function placeFactoryStage(stage: string): TaskPlace | null {
 
 /**
  * The board of a flow: what needs you, what waits, one column per step, what is finished. A task
- * at a step this flow does not have gets a column of its own, so no task ever disappears.
+ * at a step this flow does not have, or whose step nobody knows, gets a column of its own, so no
+ * task ever disappears.
  */
 export function boardColumns(
   steps: readonly FlowStep[],
-  tasks: readonly FlowTask[],
-  waitingKnown: boolean,
+  {
+    tasks,
+    waitingKnown,
+    moreFinished,
+  }: Pick<FlowTaskList, "tasks" | "waitingKnown" | "moreFinished">,
 ): BoardColumn[] {
   const fixed = (kind: "needs-input" | "waiting" | "finished"): BoardColumn => ({
     id: kind,
@@ -64,6 +70,7 @@ export function boardColumns(
     name: null,
     tasks: tasks.filter((task) => task.at === kind),
     known: kind !== "waiting" || waitingKnown,
+    more: kind === "finished" && moreFinished,
   });
   const byStep = new Map<string, BoardColumn>();
   const stepColumns = steps.map(({ id, name }): BoardColumn => {
@@ -73,6 +80,7 @@ export function boardColumns(
       name,
       tasks: [],
       known: true,
+      more: false,
     };
     if (!byStep.has(name)) byStep.set(name, column);
     return column;
@@ -83,11 +91,15 @@ export function boardColumns(
     name: null,
     tasks: [],
     known: true,
+    more: false,
   };
-  for (const task of tasks) {
-    if (typeof task.at === "string") continue;
-    (byStep.get(task.at.step) ?? elsewhere).tasks.push(task);
-  }
+  const columnOf = (at: TaskPlace): BoardColumn | null => {
+    if (at === "unknown") return elsewhere;
+    if (typeof at === "string") return null;
+    const exact = stepColumns.find(({ id, name }) => id === `step:${at.place}` && name === at.step);
+    return exact ?? byStep.get(at.step) ?? elsewhere;
+  };
+  for (const task of tasks) columnOf(task.at)?.tasks.push(task);
   return [
     fixed("needs-input"),
     fixed("waiting"),

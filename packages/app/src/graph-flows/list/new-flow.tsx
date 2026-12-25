@@ -10,7 +10,7 @@ import { useToast } from "@/contexts/toast-api-context";
 import { GRAPH_FORMAT_VERSION, type SavedGraph } from "../model/engine";
 import { newFlowId, startFlow, type FlowSummary } from "../model/flow-store";
 import { flowRoute } from "../routes";
-import { useFlowStore, useRefreshFlows } from "../use-flows";
+import { useFlowHome, useFlowStore, useRefreshFlows } from "../use-flows";
 import { notStoredWords } from "../words";
 
 const EMPTY = "";
@@ -41,6 +41,7 @@ export function NewFlowSheet({
 }) {
   const { t } = useTranslation();
   const toast = useToast();
+  const home = useFlowHome(serverId);
   const store = useFlowStore(serverId);
   const refresh = useRefreshFlows(serverId);
   const [name, setName] = useState("");
@@ -50,7 +51,7 @@ export function NewFlowSheet({
     () => [
       { id: "empty", value: EMPTY, label: t("graphFlows.newFlow.empty") },
       ...flows
-        .filter((flow) => flow.version !== null)
+        .filter((flow) => !flow.damage)
         .map((flow) => ({
           id: flow.id,
           value: flow.id,
@@ -69,9 +70,14 @@ export function NewFlowSheet({
     try {
       const title = name.trim();
       const id = newFlowId(title);
-      const copied = source === EMPTY ? null : await store.get(source);
-      const graph = copied ? { ...copied, id, name: title, version: 1 } : emptyFlow(id, title);
-      await startFlow(serverId, graph);
+      let graph = emptyFlow(id, title);
+      if (source !== EMPTY) {
+        const { newest, draft } = await store.open(source);
+        const copied = newest ?? draft?.graph;
+        if (!copied) throw new Error(t("graphFlows.missing"));
+        graph = { ...copied, id, name: title, version: 1 };
+      }
+      await startFlow(home, graph);
       refresh();
       onClose();
       setName("");
@@ -82,7 +88,7 @@ export function NewFlowSheet({
     } finally {
       setCreating(false);
     }
-  }, [name, onClose, refresh, serverId, source, store, t, toast]);
+  }, [home, name, onClose, refresh, serverId, source, store, t, toast]);
   const submit = useCallback(() => void create(), [create]);
   const footer = useMemo(
     () => (

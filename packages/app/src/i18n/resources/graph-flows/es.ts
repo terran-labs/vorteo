@@ -3,11 +3,11 @@ import type { GraphFlowsWords } from "./en";
 export const graphFlows: GraphFlowsWords = {
   title: "Grafos",
   intro: "Un flujo es una lista de pasos: quién hace cada uno y qué pasa después.",
-  device: "Guardado en este dispositivo. Guardar en el Host llega con la próxima instalación.",
-  rulesLater: "La comprobación de reglas llega con la próxima instalación.",
+  device: "Guardado solo en este dispositivo. Este Host no guarda ni comprueba flujos.",
+  host: "Guardado en el Host. Los cambios sin guardar se quedan en este dispositivo.",
   unchecked: "El Host aún no lo ha comprobado",
   loading: "Cargando flujos…",
-  missing: "Este flujo no está en este dispositivo.",
+  missing: "Este flujo no existe.",
   back: "Todos los flujos",
   version: "Versión {{version}}",
   newest: "Versión {{version}}, la más reciente",
@@ -40,11 +40,17 @@ export const graphFlows: GraphFlowsWords = {
   notes: {
     saved: "Versión {{version}} guardada",
     discarded: "Tus cambios se han quitado. Deshacer los recupera.",
-    newer: "La versión {{version}} se guardó después de que empezaras. Tus cambios siguen aquí.",
+    newer:
+      "La versión {{version}} es ahora la más reciente y tus cambios no partieron de ella. Siguen aquí.",
+    newerFormat:
+      "Una versión más nueva de Vorteo guardó este flujo. Actualiza esta aplicación para abrirlo.",
+    notOpened: "La versión {{version}} es más reciente, pero no se pudo abrir: {{reason}}",
+    noSuchVersion: "Este flujo no tiene versión {{version}}.",
     proposed: "Los cambios del chat están marcados. Deshacer recupera tu flujo.",
     readOnly: "Estás viendo la versión {{version}}. No se puede cambiar.",
     storageFull: "No se guardó: el almacenamiento de este navegador está lleno.",
-    notKept: "No se guardó en este dispositivo: {{reason}}",
+    notKept: "No se guardó: {{reason}}",
+    onlyHere: "Este flujo solo está en este dispositivo hasta que lo guardes.",
     copyFirst:
       "Copia el flujo como JSON antes de salir. Con el próximo cambio se intentará de nuevo.",
     chatOff:

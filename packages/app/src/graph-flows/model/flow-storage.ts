@@ -12,7 +12,11 @@ export interface KeyedStorage {
 /** Runs work while nobody else holds the same name. Work may take a lock of another name. */
 export type Lock = <Result>(name: string, work: () => Promise<Result>) => Promise<Result>;
 
+/** Who keeps the saved versions, and so whose numbers they have. Drafts are always kept here. */
+export type Keeper = "device" | "host";
+
 export interface FlowDraft {
+  /** The version it was started from; null when the keeper has none of that number. */
   basedOn: number | null;
   graph: SavedGraph;
 }
@@ -49,9 +53,18 @@ export interface FlowChat {
   threadId: string | null;
 }
 
+interface HeldDraft extends StoredDraft {
+  /** Whose version `basedOn` is. Absent for this device's own. */
+  keeper?: Keeper;
+  /** The newest of this device's own versions that this draft, or one before it, took up. */
+  upTo?: number;
+}
+
 type Entry =
   | { kind: "version"; id: string; graph: SavedGraph }
-  | { kind: "draft"; id: string; draft: StoredDraft }
+  | { kind: "draft"; id: string; draft: HeldDraft }
+  /** What is left of a draft that was saved or discarded, where something must not come back. */
+  | { kind: "settled"; id: string; upTo: number }
   | { kind: "unreadable"; id: string | null; version: number | null; raw: string };
 
 type Fields = Record<string, unknown>;
@@ -88,16 +101,29 @@ function readVersion(id: string, version: number, raw: string): Entry {
     : { kind: "unreadable", id, version, raw };
 }
 
-function draftOf(value: unknown, stamp: unknown): StoredDraft | null {
+function upToOf(value: unknown): number {
+  return isFields(value) && typeof value.upTo === "number" ? value.upTo : 0;
+}
+
+function draftOf(value: unknown, stamp: unknown): HeldDraft | null {
   if (!isFields(value) || typeof stamp !== "string") return null;
   const { basedOn } = value;
   const graph = readDraft(value.graph);
-  return graph && (basedOn === null || typeof basedOn === "number")
-    ? { basedOn, graph, stamp }
-    : null;
+  if (!graph || !(basedOn === null || typeof basedOn === "number")) return null;
+  const upTo = upToOf(value);
+  return {
+    basedOn,
+    graph,
+    stamp,
+    ...(value.keeper === "host" ? { keeper: "host" } : {}),
+    ...(upTo ? { upTo } : {}),
+  };
 }
 
-function readStoredDraft(raw: string): StoredDraft | null {
+/** The stamp of one of this device's own versions, where it stands in for a draft. */
+const OWN_VERSION = "version:";
+
+function readStoredDraft(raw: string): HeldDraft | null {
   const value = parse(raw);
   return draftOf(value, isFields(value) ? value.stamp : null);
 }
@@ -144,6 +170,11 @@ function textOf(value: unknown): string | null {
   }
 }
 
+function draftIn(entries: readonly Entry[], id: string): HeldDraft | null {
+  const found = entries.find((entry) => entry.kind === "draft" && entry.id === id);
+  return found?.kind === "draft" ? found.draft : null;
+}
+
 /**
  * What the one entry of before held, as the entries of now, each with the text to store. Where a
  * part cannot be written out by itself, the whole entry stands in for it.
@@ -180,11 +211,18 @@ function partsOf(raw: string): { entry: Entry; text: string }[] {
 }
 
 /**
- * The flows of one Host on this device, an entry for each version and each draft. Each is read by
+ * The flows of one Host on this device, an entry for each version and each draft. Where the Host
+ * keeps the versions, the newest of this device's own shows as a draft until it is saved there or
+ * discarded. The entries of both keepers live side by side, so nothing is moved. Each is read by
  * itself, so one that cannot be read takes no other with it. Reading never removes or replaces
  * anything, and a write that would replace something unreadable keeps a copy of it first.
  */
-export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string) {
+export function flowStorage(
+  storage: KeyedStorage,
+  lock: Lock,
+  serverId: string,
+  keeper: Keeper = "device",
+) {
   /** Until 2026-12-24 this key held all flows in one entry. It is split up once and left alone. */
   const root = `graph-flows:${serverId}`;
   const splitKey = `${root}:split`;
@@ -196,7 +234,8 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
     const [kind, id = "", version = ""] = key.slice(root.length + 1).split(":");
     if (kind === "version") return readVersion(id, Number(version), raw);
     if (kind === "rescue") return readRescued(raw);
-    if (kind !== "draft" || isDiscarded(raw)) return null;
+    if (kind !== "draft") return null;
+    if (isDiscarded(raw)) return { kind: "settled", id, upTo: upToOf(parse(raw)) };
     const draft = readStoredDraft(raw);
     return draft?.graph.id === id
       ? { kind: "draft", id, draft }
@@ -215,6 +254,13 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
     if (entry.kind === "version") return versionKey(entry.id, entry.graph.version);
     return entry.kind === "draft" ? draftKey(entry.id) : null;
   };
+
+  /** A draft as the keeper's versions see it. A number of the other keeper means nothing there. */
+  const seen = ({ basedOn, graph, stamp, keeper: of = "device" }: HeldDraft): StoredDraft => ({
+    basedOn: of === keeper ? basedOn : null,
+    graph,
+    stamp,
+  });
 
   /** Stores a part of the old entry where nothing is yet. Answers with it when there is no room. */
   const storePart = async ({ entry, text }: { entry: Entry; text: string }) => {
@@ -274,29 +320,64 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
 
   const flows = async (): Promise<StoredFlow[]> => {
     const found = new Map<string, StoredFlow>();
+    const settled = new Map<string, number>();
     for (const entry of await entries()) {
       if (entry.id === null) continue;
+      if (entry.kind === "settled") {
+        settled.set(entry.id, entry.upTo);
+        continue;
+      }
       const flow = found.get(entry.id) ?? { id: entry.id, versions: [], numbers: [], draft: null };
       if (entry.kind === "version") {
         flow.versions.push(entry.graph);
         flow.numbers.push(entry.graph.version);
-      } else if (entry.kind === "draft") flow.draft = entry.draft;
+      } else if (entry.kind === "draft") flow.draft = seen(entry.draft);
       else if (entry.version !== null) flow.numbers.push(entry.version);
       found.set(entry.id, flow);
     }
-    for (const flow of found.values()) flow.versions.sort((a, b) => a.version - b.version);
+    for (const flow of found.values()) {
+      flow.versions.sort((a, b) => a.version - b.version);
+      const own = keeper === "host" ? flow.versions.at(-1) : undefined;
+      // Saved here before the Host kept flows, and not taken up since: work the Host has not got.
+      if (own && !flow.draft && own.version > (settled.get(flow.id) ?? 0)) {
+        flow.draft = { basedOn: null, graph: own, stamp: `${OWN_VERSION}${own.version}` };
+      }
+    }
     return [...found.values()];
   };
 
+  /** Which of this device's own versions a write takes up, by the draft held and the one it saw. */
+  const takenUp = (raw: string | null, held: HeldDraft | null, mine: string | null): number => {
+    const before = raw === null ? 0 : upToOf(parse(raw));
+    if (keeper === "device") return before;
+    if (held) return Math.max(before, held.keeper === "host" ? 0 : (held.basedOn ?? 0));
+    return Math.max(
+      before,
+      mine?.startsWith(OWN_VERSION) ? Number(mine.slice(OWN_VERSION.length)) : 0,
+    );
+  };
+
   /** Puts a draft, or its absence, in place of the one held and of the old entry's. */
-  const putDraft = async (id: string, draft: FlowDraft | null): Promise<string | null> => {
+  const putDraft = async (
+    id: string,
+    draft: FlowDraft | null,
+    upTo = 0,
+  ): Promise<string | null> => {
     // It could not be read again.
     if (draft && isTooLarge(draft.graph)) throw new FlowTooLargeError();
     const stamp = draft && newId();
-    const put = (instead?: string) =>
-      draft || instead
-        ? storage.setItem(draftKey(id), JSON.stringify({ ...draft, stamp, instead }))
-        : storage.removeItem(draftKey(id));
+    const put = (instead?: string) => {
+      if (!draft && !instead && !upTo) return storage.removeItem(draftKey(id));
+      const kept = {
+        ...draft,
+        stamp,
+        ...(draft && keeper === "host" ? { keeper } : {}),
+        ...(upTo ? { upTo } : {}),
+        // Without a draft it is always there, empty if need be: it tells a settled draft apart.
+        instead: draft ? instead : (instead ?? ""),
+      };
+      return storage.setItem(draftKey(id), JSON.stringify(kept));
+    };
     if ((await storage.getItem(root)) === null) await put();
     else {
       // In turn with a split, which may be about to store the old draft here.
@@ -350,12 +431,15 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
     /** Writes or removes a draft, unless another writer than `mine` has changed it since. */
     writeDraft(id: string, draft: FlowDraft | null, mine: string | null): Promise<DraftWrite> {
       return lock(`${root}:${id}`, async () => {
-        await splitOldEntry();
+        const left = await splitOldEntry();
         const raw = await storage.getItem(draftKey(id));
-        const held = raw === null ? null : readStoredDraft(raw);
-        if (held && held.stamp !== mine) return { kind: "elsewhere", draft: held };
-        if (raw !== null && !held && !isDiscarded(raw)) await rescue(id, null, raw);
-        return { kind: "written", stamp: await putDraft(id, draft) };
+        const own = raw === null ? null : readStoredDraft(raw);
+        if (raw !== null && !own && !isDiscarded(raw)) await rescue(id, null, raw);
+        // Without room to split the old entry, the draft in it is still the one that is read.
+        const held = own ?? draftIn(left, id);
+        if (held && held.stamp !== mine) return { kind: "elsewhere", draft: seen(held) };
+        const upTo = takenUp(raw, held, mine);
+        return { kind: "written", stamp: await putDraft(id, draft, upTo) };
       });
     },
     /**

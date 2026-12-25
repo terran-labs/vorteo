@@ -4,6 +4,8 @@ import {
   readFlowDraft,
   writeFlowDraft,
   type FlowDraft,
+  type FlowHome,
+  type OpenFlow,
   type StoredDraft,
 } from "../model/flow-store";
 import { watchOtherTabs } from "../model/shared-storage";
@@ -21,8 +23,8 @@ export interface DraftKeeper {
 
 /** Keeps the draft on screen on this device, without writing over another tab's changes. */
 export function useStoredDraft(
-  serverId: string,
-  opened: StoredDraft | null,
+  home: FlowHome,
+  opened: OpenFlow["draft"],
   graph: SavedGraph,
 ): DraftKeeper {
   const { id } = graph;
@@ -47,7 +49,7 @@ export function useStoredDraft(
     (draft: FlowDraft | null) => {
       const store = async () => {
         try {
-          const written = await writeFlowDraft(serverId, id, draft, stamp.current);
+          const written = await writeFlowDraft(home, id, draft, stamp.current);
           if (written.kind === "written") stamp.current = written.stamp;
           else found(written.draft);
           setNotKept(null);
@@ -61,17 +63,17 @@ export function useStoredDraft(
       last.current = stored;
       return stored;
     },
-    [found, id, serverId],
+    [found, home, id],
   );
 
   useEffect(
     () =>
-      watchOtherTabs(serverId, () => {
+      watchOtherTabs(home.serverId, () => {
         // After this tab's own writes, or its own stamp would look like another's.
-        const look = async () => found(await readFlowDraft(serverId, id));
+        const look = async () => found(await readFlowDraft(home, id));
         last.current = last.current.then(look).catch(() => undefined);
       }),
-    [found, id, serverId],
+    [found, home, id],
   );
 
   const settle = useCallback(() => {
