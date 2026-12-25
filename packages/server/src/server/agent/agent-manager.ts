@@ -12893,16 +12893,22 @@ export class AgentManager {
     });
   }
 
-  /** Changes every sub-thread whose stop `starterAgentId` was told of and has not handled. */
+  /**
+   * Changes every sub-thread whose stop `starterAgentId` was told of and has not handled. Called as
+   * its turn ends, and only what it was told by then counts: the writes below take time, and its
+   * next turn can be told of another stop meanwhile.
+   */
   private async changeStopsToldTo(starterAgentId: string, patch: StopFactsPatch): Promise<void> {
     const registry = this.registry;
     if (!registry) return;
+    const endedAt = new Date(this.now()).toISOString();
     const startedHere = (record: StoredAgentRecord): boolean =>
       getParentAgentIdFromLabels(record.labels) === starterAgentId;
     const waiting = (record: StoredAgentRecord): boolean =>
       startedHere(record) &&
       record.stopSeenByParentId === starterAgentId &&
-      Boolean(record.stopSeenByParentAt) &&
+      record.stopSeenByParentAt !== undefined &&
+      record.stopSeenByParentAt <= endedAt &&
       !record.stopHandledByParentAt;
     for (const record of await registry.list()) {
       // The list does not show a told mark that is still being written. The change itself waits
