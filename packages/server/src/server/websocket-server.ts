@@ -63,6 +63,11 @@ import type {
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
 import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
 import { assertQuestionReviewDelivered } from "./agent/questions/escalation.js";
+import {
+  loadQuestionReminderSetting,
+  reminderThreadsLine,
+  remindWaitingQuestions,
+} from "./agent/questions/reminder.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -662,6 +667,8 @@ const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 export const WS_SHUTDOWN_CLOSE_TIMEOUT_MS = 1_000;
 const WS_PROTOCOL_VERSION = 1;
 const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
+/** How often stored questions are checked for the 30-minute reminder. */
+const QUESTION_REMINDER_CHECK_MS = 60_000;
 const OWNER_SESSION_ADMISSION: SessionAdmission = {
   principalId: "owner",
   permissions: OWNER_PERMISSIONS,
@@ -816,6 +823,9 @@ export class VoiceAssistantWebSocketServer {
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
+  private questionReminderInterval: ReturnType<typeof setInterval> | null = null;
+  private questionReminderPass: Promise<void> | null = null;
+  private questionReminderUnreadable = false;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
   private eventLoopDelayMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
   private unsubscribeSpeechReadiness: (() => void) | null = null;
@@ -1277,6 +1287,7 @@ export class VoiceAssistantWebSocketServer {
     this.subscribeCapabilityAvailability();
     this.startRuntimeMetricsInterval();
     this.startApplicationSocketLeaseInterval();
+    this.startQuestionReminderInterval();
 
     this.logger.info("WebSocket server initialized on /ws");
   }
@@ -1825,6 +1836,10 @@ export class VoiceAssistantWebSocketServer {
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
       this.applicationSocketLeaseInterval = null;
+    }
+    if (this.questionReminderInterval) {
+      clearInterval(this.questionReminderInterval);
+      this.questionReminderInterval = null;
     }
     this.applicationSocketLease.clear();
     this.flushRuntimeMetrics({ final: true });
@@ -4243,6 +4258,79 @@ export class VoiceAssistantWebSocketServer {
       },
       { topic: params.question.id.replaceAll("-", "") },
     );
+  }
+
+  private startQuestionReminderInterval(): void {
+    // Without browser push there is nowhere to send a reminder, and nothing is marked reminded.
+    if (!this.webPush) return;
+    const interval = setInterval(() => {
+      // One pass at a time: a slow pass is not joined by the next tick.
+      this.questionReminderPass ??= this.remindOwnerOfWaitingQuestions()
+        .catch((err) => {
+          this.logger.warn({ err }, "Failed to check for questions that need a reminder");
+        })
+        .finally(() => {
+          this.questionReminderPass = null;
+        });
+    }, QUESTION_REMINDER_CHECK_MS);
+    this.questionReminderInterval = interval;
+    (interval as unknown as { unref?: () => void }).unref?.();
+  }
+
+  /** Sends the owner the one reminder for each stored question that has waited long enough. */
+  private remindOwnerOfWaitingQuestions(): Promise<void> {
+    return remindWaitingQuestions({
+      setting: () =>
+        loadQuestionReminderSetting(this.paseoHome, Date.now(), (message) => {
+          if (!this.questionReminderUnreadable) this.logger.warn(message);
+          this.questionReminderUnreadable = true;
+        }),
+      records: () => this.agentStorage.list(),
+      threadOnScreen: (agentId) => this.isThreadOnOwnerScreen(agentId),
+      claim: (agentId, questionId, now, since) =>
+        this.agentStorage.claimQuestionReminder(agentId, questionId, now, since),
+      send: async ({ agentId, threadTitle, question }) => {
+        await this.webPush?.send(
+          {
+            title: clipNotificationText(threadTitle ?? "Vorteo question", 120),
+            body: clipNotificationText(question.question, 300),
+            // Its own tag, so a device still showing the first notice alerts again; the app
+            // closes every notice whose tag starts with "question:" once the question is seen.
+            tag: `question:${question.id}:reminder`,
+            data: { serverId: this.serverId, agentId, questionId: question.id },
+          },
+          // The first notice's topic: a device that never received it gets the reminder only.
+          { topic: question.id.replaceAll("-", "") },
+        );
+      },
+      sendTogether: async (reminders) => {
+        const longestWaiting = reminders[0]!;
+        // Its own tag and topic, like a single reminder's: a device still showing an earlier
+        // combined notice alerts again, and one that was offline gets both. The app clears it,
+        // because the tag starts with "question:".
+        const tag = `question:reminders:${longestWaiting.question.id}`;
+        await this.webPush?.send(
+          {
+            title: `${reminders.length} questions are waiting`,
+            body: clipNotificationText(reminderThreadsLine(reminders), 300),
+            tag,
+            // A tap opens All open questions on the one that has waited longest.
+            data: {
+              serverId: this.serverId,
+              agentId: longestWaiting.agentId,
+              questionId: longestWaiting.question.id,
+            },
+          },
+          { topic: pushTopicFor(tag) },
+        );
+      },
+      now: () => Date.now(),
+      warn: (err, agentId) => {
+        this.logger.warn({ err, agentId }, "Failed to remind the owner of a waiting question");
+      },
+      // Closing clears the timer; a pass still running then stops before its next question.
+      stopped: () => this.questionReminderInterval === null,
+    });
   }
 
   private async broadcastAgentAttention(params: {

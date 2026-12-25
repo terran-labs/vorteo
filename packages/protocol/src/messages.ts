@@ -526,6 +526,10 @@ export const MutableDaemonConfigSchema = z
     // Whether Vorteo answers Claude Code's removal prompt in Bypass mode when nothing in the
     // command deletes. Stored beside config.json, never in it.
     bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(questionReminder): added 2026-12-24; one browser notification for a question that has
+    // waited 30 minutes for the owner. Daemons that can remind always report the key, on unless
+    // switched off; absent means the daemon cannot remind. Stored beside config.json, never in it.
+    questionReminder: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -603,6 +607,7 @@ export const MutableDaemonConfigPatchSchema = z
     usage: z.object({ enabled: z.boolean() }).optional(),
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
+    questionReminder: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())

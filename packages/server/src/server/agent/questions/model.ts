@@ -944,6 +944,47 @@ export function reopenUndeliveredAnswer(
   return replaceQuestion(questions, withOwnerWindow(reopened, now));
 }
 
+/** How long a question waits for the owner before the Host reminds them, once. */
+export const QUESTION_REMINDER_AFTER_MS = 30 * 60_000;
+
+/**
+ * Whether the owner is due the one reminder for this question: it is open, it is theirs, it
+ * reached them at or after `since` (when reminders were last switched on) and it has waited
+ * `QUESTION_REMINDER_AFTER_MS` since then without a reminder. A question a supervisor is still
+ * reviewing has not reached the owner; its wait starts when it is passed up. Once the thread was
+ * told that the default time passed it may go on without the owner, so nothing waits. The time
+ * alone is not enough: a stopped or paused thread is not told, and still waits for the owner. A
+ * question the owner postponed is not due until they bring it back.
+ */
+export function ownerReminderDue(question: AgentQuestion, now: number, since: string): boolean {
+  if (question.status !== "open" || question.audience === "supervisor") return false;
+  if (question.ownerRemindedAt || question.postponedAt) return false;
+  if (question.defaultNoticeDeliveredAt) return false;
+  const reachedAt = reachedOwnerAt(question);
+  return reachedAt >= Date.parse(since) && now - reachedAt >= QUESTION_REMINDER_AFTER_MS;
+}
+
+/**
+ * When a question last reached the owner: when it reopened because its unread answer was deleted,
+ * when a supervisor passed it up, otherwise when asked.
+ */
+export function reachedOwnerAt(question: AgentQuestion): number {
+  const reached = Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
+  return question.reopenedAt ? Math.max(reached, Date.parse(question.reopenedAt)) : reached;
+}
+
+/** Marks a due question as reminded; the same list when it is not due. */
+export function markOwnerReminded(
+  questions: AgentQuestion[],
+  questionId: string,
+  now: number,
+  since: string,
+): AgentQuestion[] {
+  const question = questions.find((entry) => entry.id === questionId);
+  if (!question || !ownerReminderDue(question, now, since)) return questions;
+  return replaceQuestion(questions, { ...question, ownerRemindedAt: new Date(now).toISOString() });
+}
+
 /** One default time of one question. A question given a new time gets a new notice. */
 export interface DefaultNotice {
   questionId: string;

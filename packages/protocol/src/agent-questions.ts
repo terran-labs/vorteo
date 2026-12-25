@@ -233,6 +233,10 @@ export const AgentQuestionSchema = z.object({
   reviewerAssignedAt: z.string().datetime().optional(),
   escalationTrail: z.array(QuestionEscalationHopSchema).max(20).optional(),
   escalatedToOwnerAt: z.string().datetime().optional(),
+  // COMPAT(questionReminder): added 2026-12-24; when the Host sent its one reminder that this
+  // question is still waiting for the owner. Absent on questions never reminded and from older
+  // daemons; older clients ignore it.
+  ownerRemindedAt: z.string().datetime().optional(),
   answeredByRole: QuestionAnswerRoleSchema.optional(),
   answeredByTitle: z.string().max(200).optional(),
   // COMPAT(agentQuestionReopen): added December 2026; when the Host last reopened this question
