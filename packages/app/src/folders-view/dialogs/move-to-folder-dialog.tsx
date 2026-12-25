@@ -131,8 +131,11 @@ function MovePicker({
   }, []);
 
   const header = useMemo(
-    () => ({ title: t("sidebar.folders.dialogs.moveTitle", { name: title }) }),
-    [t, title],
+    () => ({
+      title: t("sidebar.folders.dialogs.moveTitle", { name: title }),
+      closeBusy: pending,
+    }),
+    [pending, t, title],
   );
   const footer = useMemo(
     () => (

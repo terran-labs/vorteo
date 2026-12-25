@@ -80,6 +80,11 @@ export interface SheetHeader {
   /** How far through a multi-step sheet the owner is, from 0 to 1, drawn as a thin bar. */
   progress?: number;
   /**
+   * The sheet refuses to close for now, while a save runs. A full-screen sheet has no other way
+   * out to try, so its Close button shows as busy until the sheet can close again.
+   */
+  closeBusy?: boolean;
+  /**
    * "compact" keeps the whole header to one row for sheets whose body needs the height: the
    * subtitle sits beside the title, `inline` content fills the middle, and search folds into an
    * icon that swaps the title for the field while it is open.
@@ -90,6 +95,7 @@ export interface SheetHeader {
 }
 
 const SCROLL_CONTENT_GROW = { flexGrow: 1 };
+const BUSY_BUTTON_STATE = { busy: true, disabled: true };
 const ABSOLUTE_FILL_STYLE = { ...StyleSheet.absoluteFill };
 const NATIVE_DIALOG_SNAP_POINTS = ["100%"];
 
@@ -240,6 +246,9 @@ const styles = StyleSheet.create((theme) => ({
   fullScreenHeaderButton: {
     minWidth: 44,
     minHeight: 44,
+  },
+  busyHeaderButton: {
+    opacity: theme.opacity[50],
   },
   // Without a header the close button floats over the card's top-right corner.
   floatingClose: {
@@ -453,11 +462,14 @@ export function SheetHeaderIconButton({
   icon: Icon,
   accessibilityLabel,
   onPress,
+  busy = false,
   testID,
 }: {
   icon: LucideIcon;
   accessibilityLabel: string;
   onPress: () => void;
+  /** Dims the button and ignores presses until its action is possible again. */
+  busy?: boolean;
   testID?: string;
 }) {
   const { theme } = useUnistyles();
@@ -466,7 +478,14 @@ export function SheetHeaderIconButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      style={fullScreen ? [styles.closeButton, styles.fullScreenHeaderButton] : styles.closeButton}
+      accessibilityState={busy ? BUSY_BUTTON_STATE : undefined}
+      aria-busy={busy || undefined}
+      disabled={busy}
+      style={[
+        styles.closeButton,
+        fullScreen && styles.fullScreenHeaderButton,
+        busy && styles.busyHeaderButton,
+      ]}
       onPress={onPress}
       testID={testID}
     >
@@ -474,6 +493,20 @@ export function SheetHeaderIconButton({
         <Icon size={16} color={pressed ? theme.colors.foreground : theme.colors.foregroundMuted} />
       )}
     </Pressable>
+  );
+}
+
+/** A sheet header's Close button. Drawers and desktop cards never show it as busy. */
+function SheetCloseButton({ header, onClose }: { header: SheetHeader; onClose: () => void }) {
+  const { t } = useTranslation();
+  const fullScreen = useIsInsideFullScreenSheet();
+  return (
+    <SheetHeaderIconButton
+      icon={X}
+      accessibilityLabel={t("common.actions.close")}
+      onPress={onClose}
+      busy={fullScreen && header.closeBusy === true}
+    />
   );
 }
 
@@ -608,13 +641,7 @@ function CompactSheetHeaderView({
           </>
         )}
         {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
-        {showCloseButton ? (
-          <SheetHeaderIconButton
-            icon={X}
-            accessibilityLabel={t("common.actions.close")}
-            onPress={onClose}
-          />
-        ) : null}
+        {showCloseButton ? <SheetCloseButton header={header} onClose={onClose} /> : null}
       </View>
     </View>
   );
@@ -681,13 +708,7 @@ function DefaultSheetHeaderView({
           )}
         </View>
         {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
-        {showCloseButton ? (
-          <SheetHeaderIconButton
-            icon={X}
-            accessibilityLabel={t("common.actions.close")}
-            onPress={onClose}
-          />
-        ) : null}
+        {showCloseButton ? <SheetCloseButton header={header} onClose={onClose} /> : null}
       </View>
       {header.progress === undefined ? null : (
         <View style={styles.progressTrack} testID="sheet-header-progress">

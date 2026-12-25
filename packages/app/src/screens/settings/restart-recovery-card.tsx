@@ -134,8 +134,8 @@ function ResumePromptSheet({
   const { t } = useTranslation();
   const [draft, setDraft] = useState(initialPrompt);
   const header = useMemo<SheetHeader>(
-    () => ({ title: t("settings.host.agents.resumeOnStartup.prompt") }),
-    [t],
+    () => ({ title: t("settings.host.agents.resumeOnStartup.prompt"), closeBusy: isSaving }),
+    [isSaving, t],
   );
   const canSave = draft !== initialPrompt && draft.trim().length > 0 && !isSaving;
 
