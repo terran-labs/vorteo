@@ -4966,7 +4966,7 @@ describe("ScheduleService", () => {
     expect(afterCatchUp.runs[0]?.status).toBe("succeeded");
     expect(Date.parse(afterCatchUp.nextRunAt!)).toBeGreaterThan(now.getTime());
 
-    // pause, resume, and config updates clear stale account_quota_exhausted quotaState.
+    // pause, resume, re-creation and config updates clear stale account_quota_exhausted quotaState.
     quotaAllowed = false;
     now = new Date(afterCatchUp.nextRunAt!);
     await restarted.tick();
@@ -4977,6 +4977,20 @@ describe("ScheduleService", () => {
     expect(paused.quotaState).toBeUndefined();
     const resumed = await restarted.resume(created.id);
     expect(resumed.quotaState).toBeUndefined();
+
+    // So does creating it again under its name.
+    now = new Date(resumed.nextRunAt!);
+    await restarted.tick();
+    expect((await restarted.inspect(created.id)).quotaState?.state).toBe("held");
+    const recreated = await restarted.createOrReplace({
+      name: created.name,
+      prompt: created.prompt,
+      cadence: created.cadence,
+      runOnCreate: false,
+      target: created.target,
+    });
+    expect(recreated.id).toBe(created.id);
+    expect(recreated.quotaState).toBeUndefined();
 
     // Update clears stale quotaState on a new-agent target too.
     const newAgentSched = await restarted.create({

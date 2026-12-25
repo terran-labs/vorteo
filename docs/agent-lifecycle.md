@@ -271,8 +271,8 @@ without changing activity timestamps or the review cooldown. Older records acqui
 when their native goal is next observed.
 
 A manual Stop also pauses the heartbeats a thread set for itself. A due one is held with the
-reason `thread_stopped` instead of starting a turn. It uses up no runs, and once the thread has had
-another turn and is idle, the missed ones go out as one. Its expiry date still counts while it
+reason `thread_stopped` instead of starting a turn. It uses up no runs, and once the
+Stop has ended and the thread is idle, the missed ones go out as one. Its expiry date still counts while it
 waits. The Host knows a heartbeat is the thread's own from `createdByAgentId`, recorded by
 `create_heartbeat`, `vorteo heartbeat create` and `vorteo schedule create --target self`. Everything
 else keeps running: schedules that start new threads, schedules someone else set on the thread

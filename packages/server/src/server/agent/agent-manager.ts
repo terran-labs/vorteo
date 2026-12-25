@@ -2170,7 +2170,7 @@ export class AgentManager {
     return Boolean(stored && this.accountOrderStoredReservationCheck?.(stored));
   }
 
-  /** Whether the owner stopped this thread and it has not had a turn since. */
+  /** Whether a manual Stop of this thread still holds. */
   isManuallyStopped(record: StoredAgentRecord): boolean {
     return Boolean(this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt);
   }

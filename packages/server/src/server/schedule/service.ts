@@ -655,7 +655,7 @@ export class ScheduleService {
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
         const runOnCreate = input.runOnCreate ?? cadence.type === "every";
         const nextRunAt = runOnCreate ? now : computeNextRunAt(cadence, now);
-        return {
+        return clearAdmissionHold({
           ...current,
           name,
           prompt,
@@ -668,7 +668,7 @@ export class ScheduleService {
           expiresAt: input.expiresAt ?? null,
           maxRuns: normalizeMaxRuns(input.maxRuns),
           updatedAt: now.toISOString(),
-        };
+        });
       },
     });
   }
@@ -1577,7 +1577,7 @@ export class ScheduleService {
   }
 
   /**
-   * A Stop pauses what the thread set for itself, using up nothing, until the thread's next turn.
+   * A Stop pauses what the thread set for itself, using up nothing, until the Stop ends.
    * A schedule anyone else set on the thread still runs.
    */
   private async holdForStoppedThread(schedule: StoredSchedule, now: Date): Promise<boolean> {
