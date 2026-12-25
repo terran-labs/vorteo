@@ -286,13 +286,14 @@ function mergeSummaryQuestions(
   if (!existingQuestions) return incomingQuestions;
   const incomingList = incomingQuestions ?? [];
   const incomingIds = new Set(incomingList.map((question) => question.id));
-  const preservedClosed = existingQuestions.filter(
-    (question) =>
-      question.status !== "open" &&
-      !incomingIds.has(question.id) &&
-      // Omitted by a Host that lists waiting answers: this one was delivered, or never will be.
-      !(listsWaitingAnswers && question.status === "answered" && !question.answerDeliveredAt),
-  );
+  const preservedClosed = existingQuestions
+    .filter((question) => question.status !== "open" && !incomingIds.has(question.id))
+    .map((question) => {
+      // Omitted by a Host that lists waiting answers: this one no longer waits. The row stays.
+      if (!listsWaitingAnswers || !question.answerDelivery) return question;
+      const { answerDelivery: _waited, ...settled } = question;
+      return settled;
+    });
   if (preservedClosed.length === 0) return incomingQuestions;
   return [...incomingList, ...preservedClosed];
 }
