@@ -89,8 +89,11 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
   const pending = useRef<{ graph: SavedGraph; write(): void } | null>(null);
   /** What the device holds: the flow as it was opened, saved or last stored. */
   const kept = useRef<FlowDraft>({ basedOn, graph: current });
+  /** The last change that went to the device, stored or still on its way there. */
+  const sent = useRef<FlowDraft | null>(null);
   const keep = useCallback(async () => {
     const draft = { basedOn, graph: current };
+    sent.current = draft;
     if (await writeDraft(changed ? draft : null)) kept.current = draft;
   }, [basedOn, changed, current, writeDraft]);
   useEffect(() => {
@@ -150,13 +153,20 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     [],
   );
   const save = useCallback(async () => {
+    const sentBefore = sent.current;
     // A save can be refused or fail, so until it is done the delayed draft stays on its way.
     const result = await store.save(current, basedOn);
     if (result.kind === "saved") {
       // It would land after the write that clears the draft. A change made meanwhile still counts.
       if (pending.current?.graph === current) pending.current = null;
-      await writeDraft(null);
-      kept.current = { basedOn: result.graph.version, graph: result.graph };
+      const { version } = result.graph;
+      const later = sent.current === sentBefore ? null : sent.current;
+      // One sent while saving, as when the page was left, is now a draft of the new version.
+      const draft =
+        later && later.graph !== current ? { basedOn: version, graph: later.graph } : null;
+      if (await writeDraft(draft)) {
+        kept.current = draft ?? { basedOn: version, graph: result.graph };
+      }
       setState((before) => ({
         ...before,
         // What was typed while saving stays; it is then a draft of the new version.
@@ -164,7 +174,7 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
           before.history.graph === current
             ? { ...before.history, graph: result.graph, tag: null }
             : before.history,
-        basedOn: result.graph.version,
+        basedOn: version,
         saved: result.graph,
       }));
       refresh();

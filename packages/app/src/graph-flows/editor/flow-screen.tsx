@@ -34,7 +34,7 @@ import {
   useOpenFlow,
   type OpenFlow,
 } from "../use-flows";
-import { itemTitle, notStoredWords } from "../words";
+import { itemTitle, notStoredWords, problemWords } from "../words";
 import { FlowDiagram } from "./diagram";
 import {
   FlowChat,
@@ -314,7 +314,11 @@ function FlowActions({
         toast.show(t("graphFlows.notes.saved", { version: result.graph.version }));
       } else if (result.kind === "newer-version") {
         toast.error(t("graphFlows.notes.newer", { version: result.version }));
-      } else toast.error(t("graphFlows.notes.cannotSave"));
+      } else {
+        // Nothing is marked for a problem of the flow as a whole.
+        const whole = result.problems.find(({ place }) => place === null);
+        toast.error(whole ? problemWords(whole, t) : t("graphFlows.notes.cannotSave"));
+      }
     } catch (error) {
       toast.error(notStoredWords(error, t));
     } finally {

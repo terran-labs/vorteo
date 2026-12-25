@@ -102,6 +102,20 @@ function readStoredDraft(raw: string): StoredDraft | null {
   return draftOf(value, isFields(value) ? value.stamp : null);
 }
 
+/**
+ * A draft's key can say which draft of the old entry was discarded or replaced there, by its
+ * fingerprint. Without it, that one would come back as long as the old entry is not split up whole.
+ */
+function tookPlaceOf(held: string, oldDraft: string): boolean {
+  const value = parse(held);
+  return isFields(value) && value.instead === fingerprint(oldDraft);
+}
+
+function isDiscarded(held: string): boolean {
+  const value = parse(held);
+  return isFields(value) && typeof value.instead === "string" && value.graph === undefined;
+}
+
 function readRescued(raw: string): Entry {
   const value = parse(raw);
   if (!isFields(value) || typeof value.raw !== "string") {
@@ -182,7 +196,7 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
     const [kind, id = "", version = ""] = key.slice(root.length + 1).split(":");
     if (kind === "version") return readVersion(id, Number(version), raw);
     if (kind === "rescue") return readRescued(raw);
-    if (kind !== "draft") return null;
+    if (kind !== "draft" || isDiscarded(raw)) return null;
     const draft = readStoredDraft(raw);
     return draft?.graph.id === id
       ? { kind: "draft", id, draft }
@@ -206,8 +220,8 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
   const storePart = async ({ entry, text }: { entry: Entry; text: string }) => {
     const key = keyOf(entry);
     const held = key === null ? null : await storage.getItem(key);
-    if (held === text) return null;
-    if (key !== null && held === null) {
+    if (held === text || (held !== null && tookPlaceOf(held, text))) return null;
+    if (key !== null && (held === null || isDiscarded(held))) {
       return storage.setItem(key, text).then(
         () => null,
         () => entry,
@@ -274,11 +288,25 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
     return [...found.values()];
   };
 
-  const putDraft = async (id: string, draft: FlowDraft): Promise<string> => {
+  /** Puts a draft, or its absence, in place of the one held and of the old entry's. */
+  const putDraft = async (id: string, draft: FlowDraft | null): Promise<string | null> => {
     // It could not be read again.
-    if (isTooLarge(draft.graph)) throw new FlowTooLargeError();
-    const stamp = newId();
-    await storage.setItem(draftKey(id), JSON.stringify({ ...draft, stamp }));
+    if (draft && isTooLarge(draft.graph)) throw new FlowTooLargeError();
+    const stamp = draft && newId();
+    const put = (instead?: string) =>
+      draft || instead
+        ? storage.setItem(draftKey(id), JSON.stringify({ ...draft, stamp, instead }))
+        : storage.removeItem(draftKey(id));
+    if ((await storage.getItem(root)) === null) await put();
+    else {
+      // In turn with a split, which may be about to store the old draft here.
+      await lock(root, async () => {
+        const old = partsOf((await storage.getItem(root)) ?? "{}").find(
+          ({ entry }) => entry.kind === "draft" && entry.id === id,
+        );
+        await put(old && fingerprint(old.text));
+      });
+    }
     return stamp;
   };
 
@@ -306,8 +334,8 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
           : [],
       );
     },
-    /** Adds a version. `next` sees the flow as it is stored now, and says no with a null graph. */
-    addVersion<Answer extends { graph: SavedGraph | null }>(
+    /** Adds a version. `next` sees the flow as it is stored now, and says no without a graph. */
+    addVersion<Answer extends { kind: string; graph?: SavedGraph }>(
       id: string,
       next: (stored: StoredFlow) => Answer,
     ): Promise<Answer> {
@@ -326,11 +354,7 @@ export function flowStorage(storage: KeyedStorage, lock: Lock, serverId: string)
         const raw = await storage.getItem(draftKey(id));
         const held = raw === null ? null : readStoredDraft(raw);
         if (held && held.stamp !== mine) return { kind: "elsewhere", draft: held };
-        if (raw !== null && !held) await rescue(id, null, raw);
-        if (!draft) {
-          await storage.removeItem(draftKey(id));
-          return { kind: "written", stamp: null };
-        }
+        if (raw !== null && !held && !isDiscarded(raw)) await rescue(id, null, raw);
         return { kind: "written", stamp: await putDraft(id, draft) };
       });
     },

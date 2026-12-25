@@ -153,11 +153,16 @@ describe("flow draft", () => {
   });
 });
 
+/** What an entry takes up; nothing without a value. */
+function lengthOf([key, value]: readonly [string, string | undefined]): number {
+  return value === undefined ? 0 : key.length + value.length;
+}
+
 /**
  * One browser's storage, with the lock of a browser that has none of its own. Every call takes a
- * turn, so two tabs' calls fall between each other. A full one takes nothing new.
+ * turn, so two tabs' calls fall between each other. The room is in characters, keys included.
  */
-function browser(stored: Record<string, string> = {}, isFull = () => false) {
+function browser(stored: Record<string, string> = {}, space = { room: Infinity }) {
   const held = new Map(Object.entries(stored));
   const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const storage: KeyedStorage = {
@@ -165,7 +170,9 @@ function browser(stored: Record<string, string> = {}, isFull = () => false) {
     getItem: (key) => turn().then(() => held.get(key) ?? null),
     setItem: async (key, value) => {
       await turn();
-      if (isFull()) throw new Error("full");
+      const grown = key.length + value.length - lengthOf([key, held.get(key)]);
+      const taken = [...held].reduce((sum, entry) => sum + lengthOf(entry), 0);
+      if (grown > 0 && taken + grown > space.room) throw new Error("full");
       held.set(key, value);
     },
     removeItem: (key) => turn().then(() => void held.delete(key)),
@@ -321,9 +328,9 @@ describe("flows on this device", () => {
   });
 
   it("reads the old entry while a full storage has no room to split it", async () => {
-    let full = true;
+    const space = { room: 0 };
     const entry = old({ mixed: { versions: [flowNamed("mixed"), bad], draft } });
-    const { held, tab } = browser(entry, () => full);
+    const { held, tab } = browser(entry, space);
     const read = async () => {
       const { stored } = tab();
       const { versions, draft: opened } = await stored.flow("mixed");
@@ -331,9 +338,55 @@ describe("flows on this device", () => {
     };
     const before = await read();
     expect(before).toMatchObject([[1], draft, [{ flowId: "mixed", version: 2 }]]);
+    // Nor is there room to note that the draft is gone, so discarding it fails rather than lies.
+    const { stored } = tab();
+    const stamp = (await stored.flow("mixed")).draft?.stamp ?? null;
+    await expect(stored.writeDraft("mixed", null, stamp)).rejects.toThrow("full");
     expect([...held.keys()]).toEqual(Object.keys(entry));
-    full = false;
+    space.room = Infinity;
     expect(await read()).toEqual(before);
+  });
+
+  const end: GraphItem = { kind: "end", name: "Done" };
+  it.each([
+    ["discarded", null, null],
+    ["replaced", { basedOn: 1, graph: { ...flowNamed("mixed", 1, "New"), items: [end] } }, "New"],
+  ])("a draft %s before the split is whole stays so", async (_name, next, name) => {
+    const entry = old({ mixed: { versions: [flowNamed("mixed")], draft } });
+    const whole = browser(entry);
+    await whole.tab().stored.flows();
+    // Room for both parts of the old entry, but not for the note that it is split.
+    whole.held.delete("graph-flows:host:split");
+    const space = { room: [...whole.held].reduce((sum, each) => sum + lengthOf(each), 0) };
+    const { held, tab } = browser(entry, space);
+    const opened = (await tab().stored.flow("mixed")).draft;
+    expect(opened).toMatchObject(draft);
+    expect(held.has("graph-flows:host:split")).toBe(false);
+    const written = await tab().stored.writeDraft("mixed", next, opened?.stamp ?? null);
+    expect(written.kind).toBe("written");
+    for (const room of [space.room, Infinity]) {
+      space.room = room;
+      expect((await tab().stored.flow("mixed")).draft?.graph.name ?? null).toBe(name);
+      expect(await tab().stored.unreadable()).toEqual([]);
+    }
+    expect(held.has("graph-flows:host:split")).toBe(true);
+  });
+
+  it("refuses a version that only its longer number makes too large", async () => {
+    const { held, tab } = browser();
+    const { store, stored } = tab();
+    const [step] = FACTORY_ONE_ISSUE.items;
+    const filled = (brief: string) =>
+      ({ ...flowNamed("large", 9), items: [{ ...step, brief }] }) as SavedGraph;
+    const exact = filled("x".repeat(200_000 - JSON.stringify(filled("")).length));
+    expect(JSON.stringify(exact)).toHaveLength(200_000);
+    held.set("graph-flows:host:version:large:9", JSON.stringify(exact));
+    expect(await store.save(exact, 9)).toEqual({
+      kind: "problems",
+      problems: [{ place: null, field: "size" }],
+    });
+    expect(await store.versions("large")).toEqual([9]);
+    expect(await stored.unreadable()).toEqual([]);
   });
 
   it("refuses a flow it could not read again", async () => {

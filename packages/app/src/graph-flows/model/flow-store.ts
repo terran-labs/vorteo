@@ -71,17 +71,19 @@ export function deviceFlowStore(storage: KeyedStorage, lock: Lock, serverId: str
     versions: async (id) => (await versionsFor(id)).map((graph) => graph.version),
     check: async (graph) => formatProblems(graph),
     async save(graph, basedOn) {
-      const problems = formatProblems(graph);
-      if (problems.length) return { kind: "problems", problems };
+      const unfinished = formatProblems(graph);
+      if (unfinished.length) return { kind: "problems", problems: unfinished };
       const format = graphSchema.parse(graph);
-      const { graph: saved, newest } = await stored.addVersion(graph.id, (flow) => {
+      return stored.addVersion(graph.id, (flow): SaveResult => {
         const versions = versionsOf(flow);
         const last = versions.at(-1)?.version ?? null;
-        if (last !== null && last !== basedOn) return { graph: null, newest: last };
+        if (last !== null && last !== basedOn) return { kind: "newer-version", version: last };
         const version = Math.max(0, last ?? 0, ...flow.numbers) + 1;
-        return { graph: { ...format, version }, newest: version };
+        const next = { ...format, version };
+        // As it will be stored: a longer number alone can make it too large to be read again.
+        const problems = formatProblems(next);
+        return problems.length ? { kind: "problems", problems } : { kind: "saved", graph: next };
       });
-      return saved ? { kind: "saved", graph: saved } : { kind: "newer-version", version: newest };
     },
   };
 }

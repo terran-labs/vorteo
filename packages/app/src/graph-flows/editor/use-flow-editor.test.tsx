@@ -50,6 +50,27 @@ describe("leaving the page just after a change and a Save", () => {
     );
   });
 
+  it("keeps what was typed while the Save was still on its way", async () => {
+    const { page, saved, store, stored } = await changedFlow("later");
+    const write = AsyncStorage.setItem.bind(AsyncStorage);
+    let open = () => undefined as void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    vi.spyOn(AsyncStorage, "setItem").mockImplementationOnce(async (key, value) => {
+      await gate;
+      await write(key, value);
+    });
+    const save = page.result.current.save();
+    act(() => page.result.current.change({ ...saved, name: "Mine, newer" }));
+    page.unmount();
+    open();
+    expect(await save).toMatchObject({ kind: "saved", graph: { version: 2, name: "Mine" } });
+    expect(await store.versions("later")).toEqual([1, 2]);
+    // A draft of the version just saved, so nothing says that somebody else saved meanwhile.
+    expect(await stored()).toMatchObject({ basedOn: 2, graph: { name: "Mine, newer" } });
+  });
+
   it("leaves no draft behind when the Save succeeds after the page is gone", async () => {
     const { page, store, stored } = await changedFlow("saved");
     const save = page.result.current.save();
