@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/builtin-plugins",
-  "version": "26.12.2600",
+  "version": "26.12.2601",
   "private": true,
   "type": "module",
   "scripts": {

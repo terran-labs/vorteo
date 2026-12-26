@@ -44,6 +44,7 @@ import {
 import type { SupportingCardUpdate } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
+import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import type { TodoEntry } from "@/types/stream";
@@ -295,6 +296,7 @@ function QuestionsExpandAction({ onPress }: { onPress: () => void }) {
   const buttonStyle = useMemo(
     () => [
       styles.expandButton,
+      styles.expandButtonHover,
       docked && !touch && styles.expandButtonDocked,
       touch && styles.expandButtonTouch,
     ],
@@ -302,7 +304,7 @@ function QuestionsExpandAction({ onPress }: { onPress: () => void }) {
   );
   const button = (
     <Button
-      variant="secondary"
+      variant="ghost"
       size={touch ? "md" : "sm"}
       leftIcon={Maximize2}
       onPress={onPress}
@@ -617,8 +619,8 @@ function OpenQuestionsContent({
               icon={hasUnanswered || postponedCount > 0 ? HEADING_ICON : ANSWERED_ICON}
               title="Questions"
               expanded={bodyVisible}
-              onPress={toggle}
-              fixed={!hasUnanswered}
+              onPress={hasUnanswered ? toggle : openModal}
+              actionOnly={!hasUnanswered}
               count={triage}
               testID="open-questions-toggle"
             />
@@ -1317,6 +1319,10 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.shape.panelRadius,
     flexShrink: 0,
   },
+  expandButtonHover: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+    color: theme.colors.foreground,
+  }),
   expandButtonDocked: {
     height: DOCKED_CARD_ACTION_SIZE,
     minHeight: DOCKED_CARD_ACTION_SIZE,

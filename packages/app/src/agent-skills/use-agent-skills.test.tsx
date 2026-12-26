@@ -20,16 +20,22 @@ vi.mock("@/execution-installation/settings", () => ({
     installation: shared.enabled
       ? {
           installationId: "installation",
-          environments: [
-            { serverId: "host", kind: "host" },
-            { serverId: "dev", kind: "container" },
-          ],
+          environments: [{ serverId: "host", kind: "host" }],
         }
       : null,
     data: shared.enabled
       ? { revision: 7, settings: { skills: { selection: shared.selection } } }
       : undefined,
     save: shared.save,
+  }),
+}));
+// The app shows the Host alone; the descriptor still names the retired container.
+vi.mock("@/execution-installation/policy", () => ({
+  readExecutionInstallation: () => ({
+    environments: [
+      { serverId: "host", kind: "host" },
+      { serverId: "dev", kind: "container" },
+    ],
   }),
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn(async () => false) }));
@@ -82,25 +88,16 @@ describe("host agent skills", () => {
       ops: [{ kind: "delete", name: "old" }],
       confirmationRequired: { removals: ["old"] },
     };
+    const sources: Record<string, object> = {
+      host: { ...status, available: ["host-skill"] },
+      dev: { ...status, available: ["dev-skill"] },
+    };
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        async () =>
-          new Response(
-            JSON.stringify({
-              sources: {
-                host: { ...status, available: ["host-skill"] },
-                dev: { ...status, available: ["dev-skill"] },
-              },
-            }),
-            { status: 200 },
-          ),
-      ),
+      vi.fn(async () => new Response(JSON.stringify({ sources }), { status: 200 })),
     );
     const { result } = renderHook(() => useAgentSkills("host"), { wrapper });
-    await waitFor(() =>
-      expect(result.current.status?.available).toEqual(["dev-skill", "host-skill"]),
-    );
+    await waitFor(() => expect(result.current.status?.available).toEqual(["host-skill"]));
     expect(result.current.connected).toBe(true);
     const selection = { mode: "custom" as const, skills: ["dev-skill"] };
     await act(async () => {
@@ -125,6 +122,15 @@ describe("host agent skills", () => {
     });
     // A refetch already in flight may briefly report the previous selection.
     await waitFor(() => expect(result.current.status?.selection).toEqual(selection));
+
+    // This tab's descriptor still names a container that has since been retired.
+    delete sources.dev;
+    await act(async () => {
+      await result.current.saveSelection(selection, ["Host: old"]);
+    });
+    expect(shared.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ confirmedSkillRemovals: { host: ["old"] } }),
+    );
   });
 
   it("shows locked shared skills as a state, without reading or reporting an error", async () => {

@@ -17,7 +17,11 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import { settingsStyles } from "@/styles/settings";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
-import { InstallationSystemDetails, RestartRequest } from "@/execution-installation/panel";
+import {
+  InstallationSystemDetails,
+  RestartRequest,
+  RetiredContainerRequest,
+} from "@/execution-installation/panel";
 import { InstallationConnectionCheck } from "@/execution-installation/connection-check-wrapper";
 import { VORTON_BUILD_COMMIT } from "@/vorton-updates/use-update";
 import { SystemView } from "./system-view";
@@ -52,15 +56,14 @@ function RestartMenu({
   const host = useHosts().find((entry) => entry.serverId === serverId);
   const namedHost = useMemo(() => (host ? { ...host, label } : null), [host, label]);
   const header = useMemo(() => ({ title: `Restart ${label}` }), [label]);
-  const jobs = adapter.state?.unlocked
-    ? currentSystemRestarts(adapter.state).filter(
-        (job) => job.target === target && job.status !== "failed",
-      )
-    : [];
+  const current = adapter.state?.unlocked ? currentSystemRestarts(adapter.state) : [];
+  const jobs = current.filter((job) => job.target === target && job.status !== "failed");
+  // A retired container has no card of its own, so what it left behind is cleared here.
+  const retired = current.filter((job) => job.target === "container-daemon");
   const linkedJob = adapter.state?.jobs.find(
     (job) => job.id === requestId && job.target === target,
   );
-  const linkedActiveId = jobs.find((job) => job.id === requestId)?.id;
+  const linkedActiveId = [...jobs, ...retired].find((job) => job.id === requestId)?.id;
   const linkedFinishedId = linkedJob && !linkedActiveId ? linkedJob.id : null;
   useEffect(() => {
     if (linkedActiveId) setVisible(true);
@@ -68,7 +71,7 @@ function RestartMenu({
   }, [linkedActiveId, linkedFinishedId]);
   // A Health row's Fix for a restart waiting on the owner opens this sheet, where it is approved.
   // Consumed on delivery: with no restart to show, nothing opens now or later.
-  const hasJobs = jobs.length > 0;
+  const hasJobs = jobs.length + retired.length > 0;
   const reveal = useCallback(
     (card: string) => {
       if (card === "restarts" && hasJobs) setVisible(true);
@@ -115,6 +118,16 @@ function RestartMenu({
         {adapter.model && adapter.state?.unlocked
           ? jobs.map((job) => (
               <RestartRequest key={job.id} job={job} model={adapter.model!} busy={adapter.busy} />
+            ))
+          : null}
+        {adapter.model
+          ? retired.map((job) => (
+              <RetiredContainerRequest
+                key={job.id}
+                job={job}
+                model={adapter.model!}
+                busy={adapter.busy}
+              />
             ))
           : null}
         <SettingsStatusLine message={adapter.state?.notice} />
@@ -305,7 +318,7 @@ export function SystemPane({
               restartMenu: (
                 <RestartMenu
                   adapter={adapter}
-                  requestId={linkedTarget === "host" ? restartRequestId : null}
+                  requestId={restartRequestId}
                   target="host"
                   serverId={adapter.hostId}
                   label="Host"

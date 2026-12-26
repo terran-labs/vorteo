@@ -104,6 +104,7 @@ vi.mock("@/execution-installation/panel", () => ({
     target: string;
   }) => <span>Service queue and requests{requestId ? `: ${target} ${requestId}` : ""}</span>,
   RestartRequest: ({ job }: { job: { id: string } }) => <span>Review {job.id}</span>,
+  RetiredContainerRequest: ({ job }: { job: { id: string } }) => <span>Clear {job.id}</span>,
 }));
 vi.mock("@/execution-installation/connection-check-wrapper", () => ({
   InstallationConnectionCheck: () => <span>Connection check</span>,
@@ -172,15 +173,17 @@ it.each(["rejected", "missing"])(
     expect(screen.queryByText("Service queue and requests: host linked")).toBeNull();
   },
 );
-it("never treats an obsolete container restart as a Host approval", () => {
+it("offers to clear an obsolete container restart, never to approve it", () => {
   mocks.jobs = [
     { id: "linked-dev", target: "container-daemon", status: "pending", createdAt: "2026-11-06" },
   ];
   const { rerender } = render(<SystemPane restartRequestId="linked-dev" />);
+  expect(screen.getByText("Clear linked-dev")).toBeTruthy();
   expect(screen.queryByText("Review linked-dev")).toBeNull();
   expect(screen.queryByText("Service queue and requests: container-daemon linked-dev")).toBeNull();
   mocks.jobs = [{ ...mocks.jobs[0]!, status: "rejected" }];
   rerender(<SystemPane restartRequestId="linked-dev" />);
+  expect(screen.queryByText("Clear linked-dev")).toBeNull();
   expect(screen.queryByText("Review linked-dev")).toBeNull();
   expect(screen.queryByText("Service queue and requests: container-daemon linked-dev")).toBeNull();
 });

@@ -89,11 +89,12 @@ export async function typeIntoFocusedComposer(page: Page, text: string): Promise
  * action that queues.
  */
 export async function sendDraftToQueue(page: Page): Promise<void> {
-  const queuesByDefault = await page
-    .getByRole("button", { name: "Queue message", exact: true })
-    .filter({ visible: true })
-    .count();
-  await composerInput(page).press(queuesByDefault > 0 ? "Enter" : "Control+Enter");
+  const submit = (name: string | RegExp) =>
+    page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+  const queue = submit("Queue message");
+  // The button offers no action until the draft and the running turn have reached it.
+  await expect(queue.or(submit(/^Send and (steer|interrupt)$/)).first()).toBeVisible();
+  await composerInput(page).press((await queue.count()) > 0 ? "Enter" : "Control+Enter");
 }
 
 /** Long-press the Send button: the composer takes the draft while the pointer is still down. */

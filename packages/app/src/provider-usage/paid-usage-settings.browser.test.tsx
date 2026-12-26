@@ -72,6 +72,7 @@ const fixture = vi.hoisted(() => ({
   },
   client: null as unknown,
   readings: [] as unknown[],
+  catalog: undefined as unknown[] | undefined,
   detection: [] as import("@/screens/settings/shared-providers-model").ProviderDetectionSource[],
   refresh: vi.fn(async (_providers?: string[]) => undefined),
   detectionListeners: new Set<() => void>(),
@@ -138,15 +139,25 @@ vi.mock("@/runtime/host-features", () => ({
   hostSupportsFeature: () => false,
   selectHostFeature: () => false,
 }));
-vi.mock("@/hooks/use-providers-snapshot", () => ({
-  useProvidersSnapshot: () => ({ entries: undefined, refresh: fixture.refresh }),
-  fetchProvidersSnapshot: vi.fn(),
-  prefetchProvidersSnapshot: vi.fn(),
-  refreshAndApplyProvidersSnapshot: vi.fn(),
-  providersSnapshotQueryKey: (serverId: string) => ["providers", serverId],
-  providersSnapshotQueryRoot: () => ["providers"],
-  selectorOpenRefetchDecision: () => "refetch-stale",
-}));
+vi.mock("@/hooks/use-providers-snapshot", async () => {
+  const { useSyncExternalStore } = await import("react");
+  function subscribe(listener: () => void) {
+    fixture.detectionListeners.add(listener);
+    return () => fixture.detectionListeners.delete(listener);
+  }
+  return {
+    useProvidersSnapshot: () => ({
+      entries: useSyncExternalStore(subscribe, () => fixture.catalog),
+      refresh: fixture.refresh,
+    }),
+    fetchProvidersSnapshot: vi.fn(),
+    prefetchProvidersSnapshot: vi.fn(),
+    refreshAndApplyProvidersSnapshot: vi.fn(),
+    providersSnapshotQueryKey: (serverId: string) => ["providers", serverId],
+    providersSnapshotQueryRoot: () => ["providers"],
+    selectorOpenRefetchDecision: () => "refetch-stale",
+  };
+});
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: null, isLoading: false, patchConfig: vi.fn() }),
 }));
@@ -678,6 +689,45 @@ test("a Host that runs Grok's own login shows its link and code, then the card c
     fixture.refresh.mockReset();
     fixture.detection = [];
     useSessionStore.setState({ sessions });
+    vi.unstubAllGlobals();
+  }
+}, 60000);
+
+test("an account's menu stays open while the Host catches up with switching it on", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("fetch", fakeOwnerRoutes(fetch));
+  await i18n.changeLanguage("en");
+  settings = { ...BASE, providerDefinitions: [GOOGLE_1] };
+  coordinatorKnowsPaidUsage = true;
+  // Switched on in the shared settings, while the Host still has it off.
+  fixture.catalog = [{ provider: "antigravity-1", status: "unavailable", enabled: false }];
+  fixture.detection = [
+    {
+      serverId: "demo-host",
+      kind: "host",
+      entries: [{ provider: "antigravity-1", status: "ready" }],
+    },
+  ];
+  await page.viewport(1280, 844);
+  const unmount = await mount();
+  try {
+    await page.getByTestId("provider-family-open-antigravity").click();
+    const status = page.getByTestId(`provider-connection-status-${GOOGLE_1.id}`);
+    await expect.element(status).toHaveTextContent("Checking");
+    await page.getByTestId(`provider-connection-menu-${GOOGLE_1.id}`).click();
+    const rename = page.getByTestId(`provider-connection-rename-${GOOGLE_1.id}`);
+    await expect.element(rename).toBeVisible();
+
+    fixture.catalog = [{ provider: "antigravity-1", status: "ready", enabled: true }];
+    act(() => {
+      for (const listener of fixture.detectionListeners) listener();
+    });
+    await expect.element(status).toHaveTextContent("Ready");
+    await expect.element(rename).toBeVisible();
+  } finally {
+    unmount();
+    fixture.catalog = undefined;
+    fixture.detection = [];
     vi.unstubAllGlobals();
   }
 }, 60000);

@@ -148,6 +148,7 @@ import { SourceUpgradesCard } from "./source-upgrades-card";
 import { CoordinatorSettingsCard } from "./coordinator-settings-card";
 import {
   InstallationPanelModel,
+  restartOwnerDetail,
   restartRequestSummary,
   restartForceDeadline,
   restartBlockingReason,
@@ -986,6 +987,7 @@ function WaitingItems({
           key={job.id}
           label={restartTargetLabel(job)}
           job={job}
+          detail={restartOwnerDetail(job)}
           status={restartStatus(job).label}
         />
       ))}
@@ -1454,10 +1456,12 @@ const DECIDED_STATUS: Record<string, string> = {
 function DecidedLine({
   label,
   job,
+  detail = job.detail,
   status,
 }: {
   label: string;
   job: { id: string; status: string; detail?: string };
+  detail?: string;
   /** Overrides the plain status word, such as a restart's own status label. */
   status?: string;
 }) {
@@ -1467,7 +1471,7 @@ function DecidedLine({
       <Text style={settingsStyles.rowTitle}>
         {`${label}: ${status ?? DECIDED_STATUS[job.status] ?? job.status}`}
       </Text>
-      {finished && job.detail ? <Text style={styles.text}>{job.detail}</Text> : null}
+      {finished && detail ? <Text style={styles.text}>{detail}</Text> : null}
     </View>
   );
 }
@@ -1747,7 +1751,7 @@ export function DaemonAutomationControl({
           Your earlier Host-only permission still applies. System services need their own.
         </Text>
       ) : null}
-      <CardStatus message={error ?? state.notice} error={Boolean(error)} />
+      <CardStatus message={error ?? state.notice} error={Boolean(error) || state.noticeFailed} />
       <View style={settingsStyles.rowBorder}>
         <RequestReadiness status={state.maintenanceStatus} />
       </View>
@@ -1882,6 +1886,7 @@ export function RestartRequest({
 }) {
   const status = restartBadge(job, historical, dismissed);
   const summary = restartRepairGuidance(job) ?? restartRequestSummary(job);
+  const detail = restartOwnerDetail(job);
   const source = Boolean(job.update || job.sourceBatch);
   useEffect(() => {
     if (!linked || !isWeb) return;
@@ -1910,15 +1915,66 @@ export function RestartRequest({
             ? " The approved update is being built and installed."
             : null}
         </Text>
-        {job.detail && job.detail !== summary ? (
+        {detail && detail !== summary ? (
           <Text selectable style={job.status === "failed" ? styles.error : styles.text}>
-            {job.detail}
+            {detail}
           </Text>
         ) : null}
         <RestartDismiss job={job} model={model} busy={busy} dismissible={dismissible} />
         <RestartDetails job={job} />
         {showActions ? (
           <RestartActions job={job} model={model} busy={busy} historical={historical} />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * A restart request still recorded for a retired container. The app no longer restarts that
+ * container, so the owner can only clear the request, never approve it.
+ */
+export function RetiredContainerRequest({
+  job,
+  model,
+  busy,
+}: {
+  job: RestartJob;
+  model: InstallationPanelModel;
+  busy: boolean;
+}) {
+  const cancellable =
+    job.status === "pending" || (job.status === "approved" && Boolean(job.whenIdle));
+  // "Approval needed" would ask for the one thing this card cannot do.
+  const status =
+    job.status === "pending"
+      ? { label: "Left over", variant: "warning" as const }
+      : restartStatus(job);
+  const cancel = useCallback(() => {
+    void model.decide(job, job.status === "pending" ? "reject" : "cancel");
+  }, [job, model]);
+  return (
+    <View style={settingsStyles.rowBorder} testID={`retired-container-request-${job.id}`}>
+      <View style={styles.cardBody}>
+        <View style={styles.requestHeader}>
+          <Text style={settingsStyles.rowTitle}>{restartTargetLabel(job)}</Text>
+          <StatusBadge {...status} />
+        </View>
+        <Text style={styles.text}>
+          {`This app no longer restarts the container, so the request can't be approved here. ${job.reason}`}
+        </Text>
+        <RestartDismiss
+          job={job}
+          model={model}
+          busy={busy}
+          dismissible={job.status === "failed" && Boolean(model.getState().healthDismissals)}
+        />
+        {cancellable ? (
+          <ActionFooter style={styles.actions}>
+            <Button variant="outline" disabled={busy} onPress={cancel}>
+              Cancel request
+            </Button>
+          </ActionFooter>
         ) : null}
       </View>
     </View>

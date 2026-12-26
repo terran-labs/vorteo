@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { shallow, useShallow } from "zustand/shallow";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { PinnedRows } from "@/folders-view/list/pinned-rows";
+import { useFoldersOutsideFilter } from "@/folders-view/state/folder-sidebar-provider";
 import { treeFolderIdForSpace, type TreeFolder } from "@/folders-view/model/tree-wire";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { usePinnedSidebarThreads, type PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
@@ -27,17 +28,18 @@ function usePinnedSidebarFolders(): TreeFolder[] {
       treeArchived: state.treeArchived,
     })),
   );
+  const outsideFilter = useFoldersOutsideFilter();
   return useMemo(() => {
     if (!treeFolders || !treePinned) return [];
     const items: TreeFolder[] = [];
     for (const folder of Object.values(treeFolders)) {
       if (treePinned[folder.id] !== true) continue;
-      if (treeArchived?.[folder.id]) continue;
+      if (treeArchived?.[folder.id] || outsideFilter.has(folder.id)) continue;
       items.push(folder);
     }
     items.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     return items;
-  }, [treeArchived, treeFolders, treePinned]);
+  }, [outsideFilter, treeArchived, treeFolders, treePinned]);
 }
 
 /**

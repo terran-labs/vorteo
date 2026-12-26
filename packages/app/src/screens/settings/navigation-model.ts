@@ -37,6 +37,31 @@ export function sectionForPath(pathname: string): SettingsSectionId {
   return resolveSettingsTarget(slug).section;
 }
 
+/** `/settings/<section>` and deeper, as opposed to the settings list at `/settings`. */
+const SECTION_ADDRESS = /^\/settings\/[^/]+/;
+
+/**
+ * The address to show while `section` is being read, or null to leave the current one. An
+ * address that already opens the section keeps its precision, such as /settings/connections
+ * landing on the Connections pane. A restart link opens System whatever section it names, so
+ * its request moves to the System address, and a reload opens the same request again.
+ */
+export function addressForActiveSection(
+  current: { pathname: string; search: string },
+  section: SettingsSectionId,
+): string | null {
+  // Only a section address belongs to this page. A compact section page that is opening or being
+  // popped can report its top section while the address is still the settings list's; rewriting
+  // it then leaves Back on the list under a section address.
+  if (!SECTION_ADDRESS.test(current.pathname)) return null;
+  if (sectionForPath(current.pathname) === section) return null;
+  const route = buildSettingsSectionRoute(section);
+  const restart = section === "system" ? new URLSearchParams(current.search).get("restart") : null;
+  return restart
+    ? `${route}?${new URLSearchParams({ installation: "1", restart }).toString()}`
+    : route;
+}
+
 /** `/settings/<section>`, with `?setting=` to land on one row. */
 export function settingsLink(section: SettingsSectionId, settingId?: string): Href {
   const path = buildSettingsSectionRoute(section);

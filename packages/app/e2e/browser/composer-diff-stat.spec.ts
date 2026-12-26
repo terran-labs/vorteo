@@ -189,6 +189,8 @@ async function tapFirstAddedDiffLine(
 async function openReviewDiff(page: Page, workspace: Awaited<ReturnType<typeof seedChangedAgent>>) {
   await page.setViewportSize({ width: 1400, height: 900 });
   await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
+  // The linked thread comes to the front once it has loaded, over a diff chosen before then.
+  await expectAgentTabActive(page, workspace.agentId);
   // The diff counter sits in the supporting cards' toolbar, which shows only while they are open.
   await ensureExplorerSidebar(page);
   await expect(composerChangesPill(page)).toBeVisible({ timeout: 30000 });

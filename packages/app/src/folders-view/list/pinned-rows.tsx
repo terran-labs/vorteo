@@ -149,7 +149,7 @@ function PinnedFolderLine({ row, onPress, ...line }: PinnedFolderLineProps) {
       depth={0}
       state={row.state}
       threadCount={row.threadCount}
-      summary={null}
+      summary={row.summary}
       wantsYou={row.wantsYou}
       placeKey={row.placeKey}
       placeName={row.placeName}

@@ -187,7 +187,8 @@ test("daemon starts with an ignored proxy and writes one redacted warning to dae
       worker.kill("SIGTERM");
       await exited;
     }
-    await rm(home, { recursive: true, force: true });
+    // A helper the Host started a moment ago can outlive it by up to two seconds and write here.
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);
 

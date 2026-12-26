@@ -39,6 +39,8 @@ interface FolderTreeDropInput<T extends FolderViewThread> {
   rows: readonly FolderListRow<T>[];
   /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
   tree: FolderTree<T>;
+  /** The tree with the folders a project filter hides, which moves are placed in. */
+  everyFolder: FolderTree<T>;
   /** The focused folder the list's top level stands for, or null for the top. */
   topFolderId: string | null;
   actions: Pick<FolderSidebarActions, "moveThread" | "moveFolder">;
@@ -116,12 +118,13 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
       onDrop: (activeKey, placement) => {
         const dragged = byKey.get(activeKey);
         if (!dragged) return;
-        const { tree, topFolderId, actions, onRefused, onMoved } = latest.current;
+        const { tree, everyFolder, topFolderId, actions, onRefused, onMoved } = latest.current;
         const drop = planFolderDrop({
           dragged,
           placement,
           parents: tree.parents,
           entries: (folderId) => folderTreeEntries(tree, folderId),
+          everyEntry: (folderId) => folderTreeEntries(everyFolder, folderId),
           topFolderId,
           threadsStay:
             !tree.sorted || useSidebarSyncStatus.getState().threadSpotSupport !== "unsupported",
@@ -133,7 +136,7 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
           hostOnline: sidebarQueueCanSend,
           watchHostAnswer: waitForSidebarSynced,
           parentOf: liveFolderParent,
-          entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
+          entries: (folderId) => folderTreeEntries(latest.current.everyFolder, folderId),
           spots: () => readTreeState(useSidebarFolderStore.getState()).treeSpots,
           restoreSpots: (treeSpots) => commitSidebarPatch({ treeSpots }),
           placeOf: liveMovePlace,

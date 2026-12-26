@@ -1570,6 +1570,10 @@ else if (command === "stalled-process") {
       }
       if (!stopped) await handle.daemon.stop();
       await Promise.all([run, peerRun]);
+      // A real Host has exited by now. Here the released peer still saves its finished turn, and
+      // that write must not land in the folder while it is being removed.
+      await handle.daemon.agentManager.flush();
+      await handle.daemon.agentStorage.flush();
       await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
       await rm(handle.staticDir, { recursive: true, force: true });
     }

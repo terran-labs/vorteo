@@ -1,5 +1,47 @@
 # Vorteo changelog
 
+## 26.12.2601 - 2026-12-26
+
+### Maintenance
+
+- The Claude sign-in browser test waits until every Connect button for the account has gone, in the provider list and in the usage card, instead of failing while both are still shown.
+- Six browser tests no longer depend on timing or on the computer that runs them. The startup screen test holds back the app's scripts on the development server too, the phone menu test taps outside the menu's real box, and the review recipients test waits for the linked thread before it opens the diff. The add project and model search tests wait for their lists, and each test for clearing finished sub-agents uses its own workspace.
+- Two browser tests no longer depend on timing. The Claude sign-in test waits for both Connect buttons to go. The reconnecting test still allows no alert beside the connection toast, except the message queue's own notice inside its card, which appears only when the connection drops during a queue request.
+- The test that stops the Host while an agent hangs waits for that agent's last save before it deletes its folder. The save could land during the deletion and fail the whole server test run on Linux.
+- The release rules say how to treat the Windows server tests, which report for information only, and Mac test jobs that GitHub cancels without a machine.
+- The packaged installation tests follow the current app: one Host, with the old Dev container retired.
+- The project rules now say that an old Dev container that never had an account does not hold up syncing for it.
+- The test that starts a real Host with a proxy it can't use retries the deletion of its folder. A provider helper that the Host had just started could still write there for a moment after the Host stopped.
+- Three more browser tests no longer depend on timing. The review feedback test waits for the linked thread before it opens the diff, the test that queues a message waits until the send button offers an action, and the phone cards test waits for the message queue before it compares their order.
+- The test for repeating Find in a file moves the pointer off the button it pressed, so a late tooltip no longer takes the Escape meant for Find.
+- Command center browser tests use the open thread's action by its new name, New thread in a tab.
+- Browser tests that open a file through Search files wait for the search to apply before clicking.
+
+### Fixes
+
+- A shared skill being added or updated in Settings keeps its details and its review when settings lock before it is saved. The form is hidden while settings are locked and comes back after unlocking.
+- When owner access expires while Choose skills is open, the window stays open with your unsaved choices and says why a save was refused. It used to close and lose them.
+- An older restart link still opens its request after the page is reloaded.
+- When a restart or update decision is refused, such as one for a request that changed meanwhile, the reason shows at once and stays in the Restart Host window. It used to disappear before it could be read.
+- A profile saved with a model's short or older name now shows the model's real name and its effort choices in the profile editor, and the model can't be added a second time under its full name.
+- Finished restarts no longer show an internal line about the replacement process. Anything useful, such as whether terminals were kept, still appears.
+- Adding an account no longer leaves an old Dev container unfinished. Settings kept saying an account was not available in every environment, and nothing in the app could clear it.
+- A saved project filter now also hides the folders outside it, which used to stay in the list and look empty.
+- A reviewed coordinator renewal no longer refuses a healthy Host on computers with more than about 16 GB of memory, where the Host's worker starts with a larger memory limit.
+- An account's menu no longer closes by itself when it is opened right after the account is switched on.
+- A restart request left over from a retired container can be cleared. It counted under Questions and System but opened nothing; it now opens in the Host's Restart sheet with a Cancel request button.
+- Removing a shared skill no longer stops a retired container from receiving later shared settings. The confirmation names the container's copy when the container is reachable and one is removed too.
+
+### Improvements
+
+- The Expand button on the Questions card shows its background only under the pointer.
+- The usage charts in Quotas and in the sidebar footer always show the week. They used to switch to the 5-hour limit for some accounts. A tight or spent 5-hour limit still shows as a badge beside the account.
+- With no question waiting, pressing the Questions tile or its heading opens the full view on the postponed or answered questions. It used to do nothing.
+
+### Features
+
+- Folder rows show the last activity or the lines changed, whichever is chosen under Show in the sidebar's display menu. The folder list had shown no changed lines, and the last activity only on closed folders in some themes.
+
 ## 26.12.2600 - 2026-12-26
 
 ### Live tweaks

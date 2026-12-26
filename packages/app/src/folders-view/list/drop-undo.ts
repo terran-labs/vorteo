@@ -8,7 +8,7 @@ type Spots = TreeState["treeSpots"];
 
 /** What taking a drop back needs from the app, beside what the drop itself needs. */
 export interface DropUndoPorts extends FolderDropPorts {
-  /** A container's entries as drawn now (`folderTreeEntries`). */
+  /** A container's entries now, also those a project filter hides (`folderTreeEntries`). */
   entries: (folderId: string | null) => readonly string[];
   spots: () => Spots;
   restoreSpots: (spots: NonNullable<TreePatch["treeSpots"]>) => void;
