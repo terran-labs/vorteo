@@ -7,7 +7,8 @@ import {
 
 /**
  * How Factory takes one issue from its plan to its merge, as a saved graph. Practice mode follows
- * real issues through it. Nothing can run it: no doer exists yet for its action steps.
+ * real issues through it. Nothing runs it: `graph-live/` can do its action steps, and is not yet
+ * connected to any run.
  */
 
 /** The built-in actions the graph names. Known, so that the graph can be saved. */
@@ -19,7 +20,7 @@ export const FACTORY_ACTIONS = [
   "factory-sensitive-files",
   "factory-existing-tests",
 ] as const;
-type FactoryAction = (typeof FACTORY_ACTIONS)[number];
+export type FactoryAction = (typeof FACTORY_ACTIONS)[number];
 
 export type OneIssueStep =
   | "Plan"

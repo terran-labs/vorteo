@@ -60,6 +60,14 @@ export function activeIssueHold(
   return hold;
 }
 
+/** Factory leaves an issue alone while a hold on it lasts or a question about it is open. */
+export function isOnHold(ledger: IssueJudgmentLedger, issue: number, now: Date): boolean {
+  if (activeIssueHold(ledger, issue, now)) return true;
+  return ledger.escalations.some(
+    (entry) => entry.answeredAt === null && entry.blocksIssues.includes(issue),
+  );
+}
+
 export function judgmentReceipt(operationId: string): string {
   return `issue-judgment:${operationId}`;
 }

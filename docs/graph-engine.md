@@ -266,7 +266,7 @@ Two more things to settle when it is built, because such a command must never be
 | Practice log    | `runs/practice/log.ts`                | What was seen and concluded, one line per entry                                  |
 | Report          | `runs/practice/report.ts`             | Counts matches in a row, and which ways the matched issues went                  |
 
-- **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No doer exists for an action, so starting a run is refused and names the steps.
+- **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No run has a doer for an action, so starting one is refused and names the steps. See [Factory's own steps](#factorys-own-steps).
 - **One Repeat holds every reason to go back** from Build to Merge. A Repeat inside another counts afresh when the outer one starts again, while Factory counts send-backs over the whole life of an issue. "Sent back too often" is therefore an outcome that Factory reports.
 - **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
 - **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
@@ -326,6 +326,33 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 - **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.
 - **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared. That is written into the log as soon as everything seen before it is, so a restart does not hide it. What was missed before the issue was claimed does not matter. When the log cannot be written, it is tried again the next time anything is seen or a report is asked for. Two things are not known after a restart: what was still waiting when the daemon stopped, and what could not be written until then.
 - **200 issues are kept for each project.** Those with the oldest results make room. The last difference that speaks against a graph always stays, or the matches before it would count again.
+
+## Factory's own steps
+
+**Status: built and tested with made-up issues, and connected to nothing.** `factory/lean/graph-live/` can do the six action steps of `factory-one-issue`. No run uses it, Factory works as before, and `start_graph_run` still refuses the graph.
+
+| Step                | What it asks Factory                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Clear to build      | The plan is the one handed on, touches no protected file, was judged if it must be, and overlaps no build                 |
+| Checks              | A Reviewer may read the commit                                                                                            |
+| Checks after review | Every check of the commit passed, with the owner's own commands and the heavy checks                                      |
+| Sensitive files     | Which changed files the owner's `sensitivePaths` cover                                                                    |
+| Existing tests      | Which existing tests the pull request edits, removes or renames, by the same rule as practice mode                        |
+| Merge               | Factory's merge gate evaluates and merges. The step says "merged" only for a merge that the gate confirmed for its commit |
+
+- **No rule is written twice.** The rules that were private to Factory's runtime are now functions that both use (`plan-rules.ts`, `pull-checks.ts`), and the merge gate is passed in.
+- **Every step after Build is about one commit:** the one that last passed "Checks". The doer reads it from the run's record, where only the doer writes it, so nothing an agent says moves it. When the pull request stands at another commit, the step is "out of date".
+- **A step waits where Factory would wait:** while the issue is on hold or blocked, a check is at work, another issue builds the same files or GitHub's merge queue has it. It looks again every minute. After an hour without any answer from GitHub or Factory the step has failed.
+- **A merge the gate refuses is never "merged".** The step fails with the gate's own words, or waits while GitHub is not done. After a restart it asks the gate to confirm a merge that is already there and never makes it twice. Stop prevents a merge that was not yet handed to the gate, and lets one that was come to its end.
+
+What the live path still needs:
+
+- **"Clear" reserves nothing.** Whoever starts the build must write Factory's go, and check for overlap again in the same change.
+- **The gate believes only Factory's record.** The plan, its approval, the review, the security review and the acceptance must be written there, as Factory's own passes do.
+- **"Sensitive files" and "Existing tests" have no "out of date"** in version 1 of the graph. A commit that arrives just then asks you. A second version should send both back to Build.
+- **A merge conflict asks you.** The gate refuses it, the step fails, and version 1 has no way back to Build from there.
+- **A clean rebase is "out of date".** Factory carries the approvals over to the new commit; the graph builds and reviews again.
+- **One of the owner's commands that failed looks like one still at work**, as it does to Factory's passes, so the step waits. Give the step a time limit, or let the runtime tell the two apart.
 
 ## Drills
 
@@ -535,7 +562,7 @@ Planned. Estimates are the author's, not measured.
 | 3         | A whole saved graph runs, including questions, Stop and Pause      | 50–70 hours |
 | 4         | Cleanup at 24 hours                                                | 6–10 hours  |
 | 5         | Factory's issue path on graphs in practice mode                    | 40–60 hours |
-| 6         | Factory's issue path live on graphs                                | 20–30 hours |
+| 6         | Factory's issue path live on graphs. Its own steps are built       | 20–30 hours |
 | 7         | Vorteo's delivery graph                                            | 30–45 hours |
 | 8         | Releases on the engine                                             | 40–60 hours |
 

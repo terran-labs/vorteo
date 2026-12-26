@@ -1,3 +1,4 @@
+import { isReviewable } from "./pull-checks.js";
 import type {
   AdmissionFacts,
   GitHubFacts,
@@ -17,6 +18,14 @@ export interface IssueLedger extends LeanLedger {
   localVerdicts?: Record<string, Verdict>;
 }
 
+/** The pull request of a claim: the one from the claim's own branch. */
+export function pullOf(
+  facts: Pick<GitHubFacts, "pulls">,
+  lease: Pick<Lease, "branch"> | undefined,
+): PullFacts | undefined {
+  return lease && facts.pulls.find((item) => item.sameRepo && item.branch === lease.branch);
+}
+
 function stage(
   issue: AdmissionFacts,
   facts: GitHubFacts,
@@ -25,7 +34,7 @@ function stage(
 ): IssueStage | null {
   const lease = facts.leases.find((item) => item.issue === issue.number && !item.released);
   if (!lease && !issue.labels.includes("factory:ready")) return null;
-  const pull = lease && facts.pulls.find((item) => item.sameRepo && item.branch === lease.branch);
+  const pull = pullOf(facts, lease);
   if (lease && lease.installation !== here && (!pull || pull.foreignReviewHead !== pull.head))
     return { kind: "foreign", installation: lease.installation };
   if (!issue.trust.trusted)
@@ -68,7 +77,7 @@ function pullStage(
   const pr: PullRef = { number: pull.number, headSha: pull.head, checks: pull.checks };
   if (pull.checks === "failing")
     return { kind: "repair", lease, pr, findings: "Required checks failed.", lead };
-  if (pull.checks !== "passing" && !pull.reviewEligible) return { kind: "checks", lease, pr };
+  if (!isReviewable(pull)) return { kind: "checks", lease, pr };
   const verdict = ledger.localVerdicts?.[issue.number];
   if (
     verdict?.sha !== pr.headSha ||
