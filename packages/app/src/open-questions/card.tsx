@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useConversationHighlight, useConversationTargetStore } from "./conversation-target";
-import { Text, View } from "react-native";
+import { type LayoutChangeEvent, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { CardColumnContext } from "@/agent-stream/columns/card-column";
@@ -48,7 +48,7 @@ import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import { formatTimeAgo } from "@/utils/time";
 import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
-import { AnsweredMediaStrip } from "./answer-media-strip";
+import { AnsweredMediaStrip, AnsweredOptionMediaStrip } from "./answer-media-strip";
 import {
   AnswerProgressSpinner,
   AnswersOnTheirWay,
@@ -201,8 +201,11 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
   useEffect(() => {
-    const result = nextQuestionDisclosureTransition(disclosureTrackerRef.current, {
-      threadKey: questionDisclosureThreadKey(serverId, agentId),
+    const threadKey = questionDisclosureThreadKey(serverId, agentId);
+    const previousTracker = disclosureTrackerRef.current;
+    const isArrival = !previousTracker || previousTracker.threadKey !== threadKey;
+    const result = nextQuestionDisclosureTransition(previousTracker, {
+      threadKey,
       openCount: activeOpenCount,
       ready: supported && agent !== undefined,
     });
@@ -211,6 +214,7 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       collapseThreadOpenQuestions();
       const highlight = useConversationTargetStore.getState().highlight;
       const keepsPostponedHighlight =
+        isArrival &&
         highlight?.kind === "question" &&
         highlight.serverId === serverId &&
         highlight.agentId === agentId &&
@@ -402,9 +406,14 @@ function OpenQuestionsContent({
     setModalOpen(true);
   }, [focusedCardId]);
   const closeModal = useCallback(() => {
+    if (modalFocusedKey) {
+      useConversationTargetStore
+        .getState()
+        .clearQuestionHighlight(serverId, agentId, modalFocusedKey);
+    }
     setModalOpen(false);
     setModalFocusedKey(null);
-  }, []);
+  }, [agentId, modalFocusedKey, serverId]);
   const [showAnswered, setShowAnswered] = useState(false);
   const toggleAnswered = useCallback(() => setShowAnswered((value) => !value), []);
   const lastCollapseNonceRef = useRef(autoCollapseNonce);
@@ -597,6 +606,7 @@ function OpenQuestionsContent({
         entries={modalEntries}
         answered={allAnswered}
         answeredOrigins={lent.origins}
+        postponedOpen={!hasUnanswered && postponedCount > 0}
         answeredOpen={!hasUnanswered && postponedCount === 0}
         sendingScope={scope}
         initialFocusedKey={modalFocusedKey}
@@ -1073,6 +1083,9 @@ export function AnsweredQuestions({
   origins,
   visible,
   onToggle,
+  activeQuestionId,
+  onRegisterRow,
+  onLayoutRow,
 }: {
   serverId?: string;
   answered: readonly AgentQuestion[];
@@ -1080,6 +1093,9 @@ export function AnsweredQuestions({
   origins?: ReadonlyMap<string, string>;
   visible: boolean;
   onToggle: () => void;
+  activeQuestionId?: string | null;
+  onRegisterRow?: (questionId: string, node: View | null) => void;
+  onLayoutRow?: (questionId: string, y: number, height: number) => void;
 }) {
   const heldCount = useHeldAnswerCount(serverId, answered);
   return (
@@ -1098,12 +1114,16 @@ export function AnsweredQuestions({
           : `Answered (${answered.length})`}
       </Button>
       {visible
-        ? answered.map((question) => (
+        ? answered.map((question, index) => (
             <AnsweredQuestionRow
               key={question.id}
               serverId={serverId}
               question={question}
               origin={origins?.get(question.id)}
+              active={activeQuestionId === question.id}
+              deferPreviews={index >= 6}
+              onRegisterRow={onRegisterRow}
+              onLayoutRow={onLayoutRow}
             />
           ))
         : null}
@@ -1115,11 +1135,19 @@ function AnsweredQuestionRow({
   serverId,
   question,
   origin,
+  active = false,
+  deferPreviews = false,
+  onRegisterRow,
+  onLayoutRow,
 }: {
   serverId?: string;
   question: AgentQuestion;
   /** The asking thread's title, for an answer lent by a thread beneath. */
   origin?: string;
+  active?: boolean;
+  deferPreviews?: boolean;
+  onRegisterRow?: (questionId: string, node: View | null) => void;
+  onLayoutRow?: (questionId: string, y: number, height: number) => void;
 }) {
   const progress = useAnswerProgress(question);
   const whereabouts = useAnswerWhereabouts(serverId, question);
@@ -1128,9 +1156,27 @@ function AnsweredQuestionRow({
     ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
     : null;
   const meta = progress ?? answeredText;
+  const setNode = useCallback(
+    (node: View | null) => onRegisterRow?.(question.id, node),
+    [onRegisterRow, question.id],
+  );
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { y, height } = event.nativeEvent.layout;
+      onLayoutRow?.(question.id, y, height);
+    },
+    [onLayoutRow, question.id],
+  );
   return (
     <View
-      style={[styles.question, taskCardStyles.proseInset]}
+      ref={setNode}
+      onLayout={handleLayout}
+      style={[
+        styles.question,
+        taskCardStyles.proseInset,
+        styles.answeredRow,
+        active && styles.answeredRowActive,
+      ]}
       testID={`answered-question-${question.id}`}
     >
       {origin ? (
@@ -1145,6 +1191,12 @@ function AnsweredQuestionRow({
         <Text style={styles.label}>{supervisor ? `Answered by ${supervisor}: ` : "Answer: "}</Text>
         <LinkedText>{question.answer}</LinkedText>
       </Text>
+      <AnsweredOptionMediaStrip
+        question={question}
+        serverId={serverId}
+        deferPreviews={deferPreviews}
+        testIDPrefix={`answered-question-option-media-${question.id}`}
+      />
       <AnsweredMediaStrip
         media={question.answerMedia}
         serverId={serverId}
@@ -1211,6 +1263,13 @@ const styles = StyleSheet.create((theme) => ({
   wrappingTaskText: { flexShrink: 1 },
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
+  answeredRow: {
+    width: "100%",
+    borderRadius: theme.borderRadius.md,
+  },
+  answeredRowActive: {
+    backgroundColor: theme.colors.surface1,
+  },
   triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },
   triageHeaderRow: {
     flexDirection: "row",

@@ -694,7 +694,11 @@ function GlobalOpenQuestionsModal({
     onClose();
     onBeforeNavigate?.();
   }, [onBeforeNavigate, onClose]);
-  const { entries, overlay } = useGlobalQuestionList(threads, approvals, beforeModalNavigate);
+  const { entries, count, postponed, overlay } = useGlobalQuestionList(
+    threads,
+    approvals,
+    beforeModalNavigate,
+  );
   const openFullPage = useCallback(() => {
     beforeModalNavigate();
     router.navigate("/questions");
@@ -709,6 +713,7 @@ function GlobalOpenQuestionsModal({
       onClose={onClose}
       title="All open questions"
       entries={entries}
+      postponedOpen={count === 0 && postponed > 0}
       leadingContent={overlay}
       initialFocusedKey={initialFocusedKey}
       headerActions={headerActions}

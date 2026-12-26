@@ -4,7 +4,7 @@ import { create } from "zustand";
  * Tracks which open questions are currently visible inline in a thread's conversation stream.
  * Used ONLY by the bottom-docked ("inline") OpenQuestionsCard to avoid showing the exact same
  * question twice back-to-back above and below the stream tail. Sidebar cards (left & right)
- * ignore this store and always show every open question.
+ * ignore this store and show every waiting (non-postponed) open question.
  */
 interface InlineQuestionVisibilityState {
   byThread: Record<string, ReadonlySet<string>>;

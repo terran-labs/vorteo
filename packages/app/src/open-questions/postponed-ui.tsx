@@ -12,7 +12,6 @@ import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
 
 const ThemedPostpone = withUnistyles(CalendarClock);
-const ThemedBringBack = withUnistyles(Undo2);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const QUESTION_ROW_HOVER_GROUP = "question-row";
@@ -51,13 +50,11 @@ export function PostponeButton({
   );
 }
 
-/** The same press as an icon on a sidebar row, beside the row's own buttons. */
+/** Postpone as an icon on a sidebar row, beside the row's own buttons. */
 export function PostponeIconButton({
-  postponed,
   title,
   onPress,
 }: {
-  postponed: boolean;
   /** The question, for a screen reader. */
   title: string;
   onPress: () => void;
@@ -71,8 +68,7 @@ export function PostponeIconButton({
     [onPress],
   );
   const style = useMemo(() => [styles.iconButton, actionSize], [actionSize]);
-  const label = toggleLabel(postponed);
-  const Icon = postponed ? ThemedBringBack : ThemedPostpone;
+  const label = toggleLabel(false);
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
@@ -81,9 +77,9 @@ export function PostponeIconButton({
           style={style}
           accessibilityRole="button"
           accessibilityLabel={`${label}: ${title}`}
-          testID={postponed ? "global-question-bring-back" : "global-question-postpone"}
+          testID="global-question-postpone"
         >
-          <Icon size={14} uniProps={mutedIcon} />
+          <ThemedPostpone size={14} uniProps={mutedIcon} />
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
@@ -111,7 +107,7 @@ export function PostponableRow({
   const action =
     onPostpone && !touch ? (
       <View style={yieldsSpace ? styles.revealYielding : styles.reveal}>
-        <PostponeIconButton postponed={false} title={title} onPress={onPostpone} />
+        <PostponeIconButton title={title} onPress={onPostpone} />
       </View>
     ) : null;
   return <View style={styles.hoverRow}>{row(action)}</View>;
@@ -141,6 +137,50 @@ export function PostponedCount({ count }: { count: number }) {
   );
 }
 
+/** A collapsible section in a Questions list or rail, folded each time it appears. */
+export function QuestionsRailSection({
+  title,
+  count,
+  accessibilityLabel,
+  open = false,
+  sectionTestID,
+  toggleTestID,
+  children,
+}: {
+  title: string;
+  count: number;
+  accessibilityLabel: string;
+  /** Unfolds it, such as while a search matches something inside. */
+  open?: boolean;
+  sectionTestID?: string;
+  toggleTestID?: string;
+  children: ReactNode;
+}) {
+  const touch = useVortonTouch();
+  const [unfolded, setUnfolded] = useState(false);
+  const toggle = useCallback(() => setUnfolded((value) => !value), []);
+  if (count === 0) return null;
+  const expanded = unfolded || open;
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  return (
+    <View testID={sectionTestID}>
+      <PressHighlight
+        onPress={toggle}
+        style={[styles.header, touch ? styles.headerTouch : styles.headerDesktop]}
+        accessibilityRole="button"
+        aria-expanded={expanded}
+        accessibilityLabel={accessibilityLabel}
+        testID={toggleTestID}
+      >
+        <Chevron size={14} uniProps={mutedIcon} />
+        <Text style={styles.headerText}>{title}</Text>
+        <Text style={styles.countText}>{String(count)}</Text>
+      </PressHighlight>
+      {expanded ? children : null}
+    </View>
+  );
+}
+
 /** The Postponed accordion at the foot of a Questions list. Folded each time it appears. */
 export function PostponedSection({
   count,
@@ -152,62 +192,17 @@ export function PostponedSection({
   open?: boolean;
   children: ReactNode;
 }) {
-  const touch = useVortonTouch();
-  const [unfolded, setUnfolded] = useState(false);
-  const toggle = useCallback(() => setUnfolded((value) => !value), []);
-  if (count === 0) return null;
-  const expanded = unfolded || open;
-  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
   return (
-    <View testID="questions-postponed-section">
-      <PressHighlight
-        onPress={toggle}
-        style={[styles.header, touch ? styles.headerTouch : styles.headerDesktop]}
-        accessibilityRole="button"
-        aria-expanded={expanded}
-        accessibilityLabel={postponedCountLabel(count)}
-        testID="questions-postponed-toggle"
-      >
-        <Chevron size={14} uniProps={mutedIcon} />
-        <Text style={styles.headerText}>{i18n.t("sidebar.questions.postponed")}</Text>
-        <Text style={styles.countText}>{String(count)}</Text>
-      </PressHighlight>
-      {expanded ? children : null}
-    </View>
-  );
-}
-
-/** One postponed member in the sidebar: the row opens its card, the button brings it back. */
-export function PostponedRow({
-  memberKey,
-  title,
-  onOpen,
-  onBringBack,
-}: {
-  memberKey: string;
-  title: string;
-  onOpen: (key: string) => void;
-  onBringBack: () => void;
-}) {
-  const touch = useVortonTouch();
-  const open = useCallback(() => onOpen(memberKey), [memberKey, onOpen]);
-  return (
-    <View
-      style={[styles.row, touch ? styles.headerTouch : styles.headerDesktop]}
-      testID="global-postponed-row"
+    <QuestionsRailSection
+      title={i18n.t("sidebar.questions.postponed")}
+      count={count}
+      accessibilityLabel={postponedCountLabel(count)}
+      open={open}
+      sectionTestID="questions-postponed-section"
+      toggleTestID="questions-postponed-toggle"
     >
-      <PressHighlight
-        onPress={open}
-        style={styles.rowMain}
-        accessibilityRole="button"
-        accessibilityLabel={title}
-      >
-        <Text style={styles.rowText} numberOfLines={1}>
-          {title}
-        </Text>
-      </PressHighlight>
-      <PostponeIconButton postponed title={title} onPress={onBringBack} />
-    </View>
+      {children}
+    </QuestionsRailSection>
   );
 }
 
@@ -246,21 +241,4 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    marginHorizontal: theme.spacing[2],
-    paddingRight: theme.spacing[2],
-    borderRadius: theme.borderRadius.lg,
-    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
-  },
-  rowMain: {
-    flex: 1,
-    minWidth: 0,
-    alignSelf: "stretch",
-    justifyContent: "center",
-    paddingLeft: theme.spacing[2],
-  },
-  rowText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));

@@ -1,6 +1,6 @@
-import type { QuestionAnswerMedia } from "@getpaseo/protocol/agent-questions";
-import { Image as ImageIcon, X } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import type { AgentQuestion, QuestionAnswerMedia } from "@getpaseo/protocol/agent-questions";
+import { AudioLines, Check, Image as ImageIcon, Play, X } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -11,16 +11,31 @@ import {
 import type { AttachmentMetadata } from "@/attachments/types";
 import { AttachmentLightbox } from "@/components/attachment-lightbox";
 import { AttachmentFrame } from "@/components/attachment-pill";
+import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { usePreviewsHttpBase } from "@/previews/use-previews";
+import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
-import { questionMediaUrl } from "./media-gallery";
+import {
+  collectQuestionGallerySlides,
+  QuestionMediaGalleryModal,
+  questionMediaSource,
+  questionMediaUrl,
+  type QuestionGallerySlide,
+} from "./media-gallery";
 
 const THUMBNAIL_SIZE = 48;
+const OPTION_THUMB_WIDTH = 112;
+const OPTION_THUMB_HEIGHT = 68;
 const ThemedX = withUnistyles(X);
 const ThemedImageIcon = withUnistyles(ImageIcon);
+const ThemedCheck = withUnistyles(Check);
+const ThemedPlay = withUnistyles(Play);
+const ThemedAudioLines = withUnistyles(AudioLines);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const onAccentIcon = (theme: Theme) => ({ color: theme.colors.surface0 });
 
 function DraftMediaChip({
   attachment,
@@ -215,6 +230,274 @@ export function AnsweredMediaStrip({
   );
 }
 
+function OptionThumbVisual({
+  isAudio,
+  isVideo,
+  source,
+  loadImage,
+  imageError,
+  onError,
+  testID,
+}: {
+  isAudio: boolean;
+  isVideo: boolean;
+  source: { uri: string } | null;
+  loadImage: boolean;
+  imageError: boolean;
+  onError: () => void;
+  testID: string;
+}) {
+  if (isAudio || isVideo) {
+    return (
+      <View style={styles.optionThumbClip}>
+        {isAudio ? (
+          <ThemedAudioLines size={18} uniProps={mutedIcon} />
+        ) : (
+          <ThemedPlay size={18} uniProps={mutedIcon} />
+        )}
+        <Text style={styles.optionThumbClipLabel}>{isAudio ? "Audio" : "Video"}</Text>
+      </View>
+    );
+  }
+  if (!loadImage) {
+    return (
+      <View style={styles.optionThumbClip}>
+        <ThemedImageIcon size={16} uniProps={mutedIcon} />
+      </View>
+    );
+  }
+  if (source && !imageError) {
+    return (
+      <Image
+        source={source}
+        style={styles.optionThumbImage}
+        resizeMode="cover"
+        onError={onError}
+        accessibilityIgnoresInvertColors
+      />
+    );
+  }
+  return (
+    <View style={styles.optionThumbClip} testID={`${testID}-unavailable`}>
+      <ThemedImageIcon size={16} uniProps={mutedIcon} />
+      <Text style={styles.optionThumbClipLabel}>Unavailable</Text>
+    </View>
+  );
+}
+
+function AnsweredOptionMediaTile({
+  slide,
+  index,
+  chosen,
+  httpBase,
+  loadImage,
+  onOpen,
+  testID,
+}: {
+  slide: QuestionGallerySlide;
+  index: number;
+  chosen: boolean;
+  httpBase: string | null;
+  loadImage: boolean;
+  onOpen: (index: number) => void;
+  testID: string;
+}) {
+  const source = useMemo(
+    () => questionMediaSource(httpBase, slide.mediaId),
+    [httpBase, slide.mediaId],
+  );
+  const [imageError, setImageError] = useState(false);
+  const sourceUri = source?.uri ?? null;
+  useEffect(() => {
+    setImageError(false);
+  }, [sourceUri]);
+  const handleImageError = useCallback(() => setImageError(true), []);
+  const mime = slide.mimeType ?? "";
+  const isAudio = mime.startsWith("audio/");
+  const isVideo = mime.startsWith("video/");
+  const unavailable = !isAudio && !isVideo && (imageError || !source);
+  const handlePress = useCallback(() => onOpen(index), [index, onOpen]);
+  const label = unavailable
+    ? `${slide.optionLabel} preview unavailable`
+    : `Open ${slide.optionLabel}${chosen ? " (chosen)" : ""}${
+        slide.caption ? `, ${slide.caption}` : ""
+      }`;
+  return (
+    <PressHighlight
+      onPress={handlePress}
+      disabled={unavailable}
+      style={[
+        styles.optionThumbCard,
+        !unavailable && styles.optionThumbCardHoverable,
+        chosen && styles.optionThumbCardChosen,
+        unavailable && styles.buttonDisabled,
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      testID={testID}
+    >
+      <View style={styles.optionThumbFrame}>
+        <OptionThumbVisual
+          isAudio={isAudio}
+          isVideo={isVideo}
+          source={source}
+          loadImage={loadImage}
+          imageError={imageError}
+          onError={handleImageError}
+          testID={testID}
+        />
+        {chosen ? (
+          <View
+            style={styles.optionChosenBadge}
+            aria-hidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <ThemedCheck size={10} uniProps={onAccentIcon} />
+          </View>
+        ) : null}
+      </View>
+      <View style={styles.optionThumbCaption}>
+        <Text
+          style={[styles.optionThumbLabel, chosen && styles.optionThumbLabelChosen]}
+          numberOfLines={1}
+        >
+          {slide.optionLabel}
+        </Text>
+      </View>
+    </PressHighlight>
+  );
+}
+
+/** Observes when a strip approaches the viewport on web so off-screen answered rows do not fetch full images. */
+function useNearViewport(enabled: boolean): {
+  nearViewport: boolean;
+  setContainerNode: (node: View | null) => void;
+} {
+  const canObserve = enabled && isWeb && typeof IntersectionObserver !== "undefined";
+  const [nearViewport, setNearViewport] = useState(!canObserve);
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const setContainerNode = useCallback(
+    (node: View | null) => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      if (!canObserve || nearViewport || !node) return;
+      const element = node as unknown as Element;
+      if (typeof element.getBoundingClientRect !== "function") {
+        setNearViewport(true);
+        return;
+      }
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setNearViewport(true);
+            observer.disconnect();
+          }
+        },
+        { rootMargin: "300px 0px" },
+      );
+      observer.observe(element);
+      observerRef.current = observer;
+    },
+    [canObserve, nearViewport],
+  );
+  useEffect(() => () => observerRef.current?.disconnect(), []);
+  return { nearViewport, setContainerNode };
+}
+
+/**
+ * Thumbnail strip of every original option preview image/clip attached to an answered question so
+ * the owner can revisit and inspect visuals after answering. Clicking any tile opens the full
+ * read-only `QuestionMediaGalleryModal` at that slide. On web, images wait until the row nears the
+ * viewport; on native, deeper rows (`deferPreviews`) wait behind a lightweight reveal button.
+ */
+export function AnsweredOptionMediaStrip({
+  question,
+  serverId,
+  deferPreviews = false,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  serverId?: string;
+  /** On native, defers mounting full-size images for rows further down long answered lists. */
+  deferPreviews?: boolean;
+  testIDPrefix: string;
+}) {
+  const slides = useMemo(() => collectQuestionGallerySlides(question), [question]);
+  const httpBase = usePreviewsHttpBase(serverId ?? "");
+  const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
+  const [revealed, setRevealed] = useState(!deferPreviews || isWeb);
+  const revealPreviews = useCallback(() => setRevealed(true), []);
+  const closeGallery = useCallback(() => setGalleryIndex(null), []);
+  const chosenOptionIds = useMemo(
+    () => new Set(question.answerOptionIds ?? []),
+    [question.answerOptionIds],
+  );
+  const hasAnySource = useMemo(
+    () => slides.some((slide) => questionMediaSource(httpBase, slide.mediaId) !== null),
+    [httpBase, slides],
+  );
+  const { nearViewport, setContainerNode } = useNearViewport(slides.length > 0 && hasAnySource);
+
+  if (slides.length === 0) return null;
+
+  if (!hasAnySource) {
+    return (
+      <View style={styles.fallbackChip} testID={`${testIDPrefix}-fallback`}>
+        <ThemedImageIcon size={14} uniProps={mutedIcon} />
+        <Text style={styles.fallbackText}>
+          {slides.length === 1 ? "1 original preview" : `${slides.length} original previews`}
+        </Text>
+      </View>
+    );
+  }
+
+  if (!revealed) {
+    return (
+      <View style={styles.fallbackChip} testID={`${testIDPrefix}-deferred`}>
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={ImageIcon}
+          onPress={revealPreviews}
+          testID={`${testIDPrefix}-reveal`}
+        >
+          {slides.length === 1 ? "Show 1 preview" : `Show ${slides.length} previews`}
+        </Button>
+      </View>
+    );
+  }
+
+  return (
+    <>
+      <View ref={setContainerNode} style={styles.optionMediaStrip} testID={`${testIDPrefix}-strip`}>
+        {slides.map((slide, index) => (
+          <AnsweredOptionMediaTile
+            key={slide.key}
+            slide={slide}
+            index={index}
+            chosen={chosenOptionIds.has(slide.optionId)}
+            httpBase={httpBase}
+            loadImage={nearViewport}
+            onOpen={setGalleryIndex}
+            testID={`${testIDPrefix}-item-${index}`}
+          />
+        ))}
+      </View>
+      {galleryIndex !== null ? (
+        <QuestionMediaGalleryModal
+          question={question}
+          slides={slides}
+          initialIndex={galleryIndex}
+          httpBase={httpBase}
+          canAnswer={false}
+          selectedOptionIds={question.answerOptionIds}
+          onClose={closeGallery}
+        />
+      ) : null}
+    </>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   strip: {
     flexDirection: "row",
@@ -263,5 +546,70 @@ const styles = StyleSheet.create((theme) => ({
   fallbackText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  optionMediaStrip: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "flex-start",
+    gap: theme.spacing[2],
+    paddingTop: theme.spacing[1],
+  },
+  optionThumbCard: {
+    width: OPTION_THUMB_WIDTH,
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.colors.surface2,
+    overflow: "hidden",
+  },
+  optionThumbCardHoverable: hoverStyle({
+    borderColor: theme.colors.foregroundMuted,
+  }),
+  optionThumbCardChosen: {
+    borderColor: theme.colors.accent,
+  },
+  optionThumbFrame: {
+    position: "relative",
+    width: "100%",
+    height: OPTION_THUMB_HEIGHT,
+    backgroundColor: theme.colors.surface1,
+  },
+  optionThumbImage: {
+    width: "100%",
+    height: "100%",
+  },
+  optionThumbClip: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  optionThumbClipLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: 11,
+    fontWeight: theme.fontWeight.medium,
+  },
+  optionChosenBadge: {
+    position: "absolute",
+    top: 4,
+    right: 4,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: theme.colors.accent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  optionThumbCaption: {
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: 4,
+  },
+  optionThumbLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: 11,
+    fontWeight: theme.fontWeight.medium,
+  },
+  optionThumbLabelChosen: {
+    color: theme.colors.foreground,
   },
 }));

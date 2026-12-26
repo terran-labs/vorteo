@@ -28,7 +28,7 @@ import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
 import { formatTimeAgo } from "@/utils/time";
-import { AnsweredMediaStrip } from "./answer-media-strip";
+import { AnsweredMediaStrip, AnsweredOptionMediaStrip } from "./answer-media-strip";
 import {
   AnswerProgressSpinner,
   AnswerWhereaboutsNote,
@@ -439,6 +439,11 @@ function InlineAnsweredQuestion({
         {supervisor ? `Answered by ${supervisor}: ` : "Answer: "}
         <LinkedText>{question.answer ?? ""}</LinkedText>
       </Text>
+      <AnsweredOptionMediaStrip
+        question={question}
+        serverId={serverId}
+        testIDPrefix={`inline-answered-option-media-${question.id}`}
+      />
       <AnsweredMediaStrip
         media={question.answerMedia}
         serverId={serverId}
