@@ -26,6 +26,7 @@ export function FolderTidyMaintenanceNotice() {
             stamp: "tidy",
             tag: i18n.t("sidebar.questions.prompts.tidyTag"),
             line: i18n.t("sidebar.questions.prompts.tidy", { count }),
+            detail: i18n.t("sidebar.questions.prompts.tidyDetail", { count }),
             openLabel: TIDY_NOW,
             onOpen: handleTidy,
             dismissLabel: TIDY_NOT_NOW,

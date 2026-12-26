@@ -29,8 +29,8 @@ export const CARD_TRIAGE_TONE_PRIORITY: readonly CardTriageTone[] = [
   "quiet",
 ];
 
-/** Maximum number of triage pills shown inside a minimized tile (< 190px). */
-export const COMPACT_TRIAGE_MAX_PILLS = 2;
+/** Maximum number of triage pills shown inside a minimized tile (< 190px): single primary actionable count. */
+export const COMPACT_TRIAGE_MAX_PILLS = 1;
 
 export interface CardTriagePill {
   tone: CardTriageTone;
@@ -65,15 +65,16 @@ export const DISCLOSURE_TITLE_AND_CHROME_RESERVE = 108;
 
 /**
  * Selects the pills visible for the current disclosure layout.
- * Compact tiles (< 190px) keep at most the top 2 highest-priority pills so failures and
- * needs-input requests are never hidden behind a lone spinner.
+ * Compact tiles (< 190px) keep only the single highest-priority actionable pill so narrow tiles
+ * stay on one clean horizontal line and never wrap vertically.
  */
 export function selectVisibleTriagePills(
   pills: readonly CardTriagePill[],
   compact: boolean,
+  maxCompact = COMPACT_TRIAGE_MAX_PILLS,
 ): CardTriagePill[] {
   const ordered = [...pills].sort((left, right) => toneRank(left.tone) - toneRank(right.tone));
-  return compact ? ordered.slice(0, COMPACT_TRIAGE_MAX_PILLS) : ordered;
+  return compact ? ordered.slice(0, maxCompact) : ordered;
 }
 
 /** Deterministic width estimate for one pill so narrow headers compress without layout oscillation. */
@@ -101,10 +102,12 @@ export function fitTriageStrip(
   summary: CardHeaderSummary,
   {
     compact,
+    maxCompact = COMPACT_TRIAGE_MAX_PILLS,
     availableWidth,
     disclosureWidth,
   }: {
     compact: boolean;
+    maxCompact?: number;
     availableWidth?: number;
     disclosureWidth?: number;
   },
@@ -113,7 +116,7 @@ export function fitTriageStrip(
   showSuffix: boolean;
   densePills: boolean;
 } {
-  const ordered = selectVisibleTriagePills(summary.pills, compact);
+  const ordered = selectVisibleTriagePills(summary.pills, compact, maxCompact);
   if (ordered.length === 0) return { pills: [], showSuffix: false, densePills: false };
   if (compact) return { pills: ordered, showSuffix: false, densePills: true };
 
@@ -172,16 +175,17 @@ export function CardTriageStrip({
   testID,
 }: CardTriageStripProps): ReactElement | null {
   const layout = useContext(CompactCountBadgeContext);
-  // Only minimized tiles (< 190px, `layout.narrow`) clamp to the top 2 urgent pills and drop the
-  // suffix; wider collapsed rows (>= 190px) keep full parity with expanded headers while still
-  // compressing progressively if a narrow rail leaves less room.
+  // Minimized tiles (< 190px, `layout.narrow`) show only the single highest-priority actionable
+  // count on one horizontal line; wider headers keep full parity while compressing progressively.
   const compact = compactProp ?? layout.narrow;
+  const plain = layout.plain === true;
   const {
     pills: visible,
     showSuffix,
     densePills,
   } = fitTriageStrip(summary, {
     compact,
+    maxCompact: plain ? COMPACT_TRIAGE_MAX_PILLS : 2,
     availableWidth: compactProp === undefined ? layout.availableWidth : undefined,
     disclosureWidth: compactProp === undefined ? layout.disclosureWidth : undefined,
   });
@@ -189,7 +193,12 @@ export function CardTriageStrip({
 
   return (
     <View
-      style={[styles.strip, densePills && styles.denseStrip, compact && styles.compactStrip]}
+      style={[
+        styles.strip,
+        densePills && styles.denseStrip,
+        plain && styles.plainStrip,
+        compact && (plain ? styles.compactStrip : styles.compactStripDocked),
+      ]}
       accessibilityLabel={summary.accessibilityLabel}
       testID={testID}
     >
@@ -201,8 +210,8 @@ export function CardTriageStrip({
             key={`${pill.tone}:${pill.testID ?? index}`}
             style={[
               styles.pill,
-              pillToneStyle(pill.tone),
-              (compact || densePills) && styles.compactPill,
+              plain ? styles.plainPill : pillToneStyle(pill.tone),
+              (compact || densePills) && (plain ? styles.compactPlainPill : styles.compactPill),
               isQuietCompact && styles.compactQuietPill,
             ]}
             testID={pill.testID}
@@ -211,7 +220,7 @@ export function CardTriageStrip({
             <Text
               style={[
                 styles.label,
-                labelToneStyle(pill.tone),
+                labelToneStyle(pill.tone, plain),
                 (compact || densePills) && styles.compactLabel,
               ]}
               accessibilityLabel={pill.accessibilityLabel}
@@ -243,14 +252,14 @@ function pillToneStyle(tone: CardTriageTone) {
   }
 }
 
-function labelToneStyle(tone: CardTriageTone) {
+function labelToneStyle(tone: CardTriageTone, plain = false) {
   switch (tone) {
     case "needs_input":
       return styles.labelNeedsInput;
     case "failed":
       return styles.labelFailed;
     case "attention":
-      return styles.labelAttention;
+      return plain ? styles.labelMuted : styles.labelAttention;
     default:
       return styles.labelMuted;
   }
@@ -269,7 +278,17 @@ const styles = StyleSheet.create((theme) => ({
   denseStrip: {
     gap: 3,
   },
+  plainStrip: {
+    gap: 8,
+  },
   compactStrip: {
+    maxWidth: "100%",
+    flexShrink: 1,
+    gap: 4,
+    justifyContent: "center",
+    flexWrap: "nowrap",
+  },
+  compactStripDocked: {
     maxWidth: "100%",
     flexShrink: 1,
     gap: 3,
@@ -286,6 +305,17 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[0.5],
     justifyContent: "center",
     flexShrink: 0,
+  },
+  plainPill: {
+    minWidth: 0,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    backgroundColor: "transparent",
+    gap: 4,
+  },
+  compactPlainPill: {
+    minWidth: 0,
+    flexShrink: 1,
   },
   compactPill: {
     minWidth: 0,

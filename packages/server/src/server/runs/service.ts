@@ -5,14 +5,34 @@ import path from "node:path";
 import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import type { GraphStatistics, GraphSummary } from "@getpaseo/protocol/graphs";
 
-import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
+import {
+  GRAPH_RUN_LABEL,
+  GRAPH_TICKET_LABEL,
+  stepKey,
+  stepOfKey,
+  ticketOfLabel,
+} from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
-import { createRunDriver, stopsOwed, type PauseVerdict, type RunDriver } from "./engine/driver.js";
-import type { SavedGraph } from "./graph/schema.js";
-import { createGraphStore, type GraphStore, type SaveVerdict } from "./graph/store.js";
+import {
+  createRunDriver,
+  stopsOwed,
+  type PauseVerdict,
+  type RunDriver,
+  type StepToStart,
+} from "./engine/driver.js";
+import type { GraphStep, SavedGraph } from "./graph/schema.js";
+import {
+  createGraphStore,
+  GraphFileDamagedError,
+  GraphNotFoundError,
+  type GraphStore,
+  type SaveVerdict,
+} from "./graph/store.js";
 import {
   isPaused,
   plannedFileSchema,
+  threadOfLink,
+  whenGoneOnFor,
   whyTooManyPlannedFiles,
   type Move,
   type PressedBy,
@@ -30,6 +50,8 @@ import {
   type RunRecordStore,
 } from "./record/store.js";
 import {
+  borrowingSteps,
+  changeSteps,
   commandSteps,
   createRunPorts,
   stepsWithoutDoer,
@@ -38,6 +60,12 @@ import {
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
 import { createRunClock, type RunClock } from "./ports/run-clock.js";
+import {
+  createStepQueue,
+  placesAhead,
+  turnNeededBy,
+  type PlaceInQueue,
+} from "./ports/step-queue.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
 import { elapsedMs } from "./locks/elapsed-clock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
@@ -60,7 +88,7 @@ import {
  */
 
 /** What a run reports to: the calls a port makes when a step ends by itself. */
-export type RunReport = Pick<RunDriver, "finish" | "trouble" | "answer" | "stop">;
+export type RunReport = Pick<RunDriver, "finish" | "trouble" | "briefReceived" | "answer" | "stop">;
 
 /** What a port may ask about a run. */
 export interface RunFacts {
@@ -74,6 +102,10 @@ export interface RunFacts {
   schedule: RunClock["schedule"];
   /** Tells work that a timer led to when the run is paused. */
   whileGoing: RunClock["whileGoing"];
+  /** When a time limit that began then ends, leaving out the pauses the run's record tells of. */
+  limitEnd(runId: string, since: number, limitMs: number): Promise<number>;
+  /** Resolves once no other open step of any run has the turn this step needs. */
+  waitForTurn(start: StepToStart, signal: AbortSignal): Promise<void>;
 }
 
 export interface RunOutside {
@@ -81,6 +113,13 @@ export interface RunOutside {
   questions: RunQuestions;
   /** Left out, a run shows what its record says and no more. */
   live?: RunLive;
+  /**
+   * Whether the start of an agent's or an existing thread's step got as far as a thread or a brief
+   * that is still there. A daemon that stopped just then did not write down what the step is tied to.
+   */
+  hasBegun(runId: string, ticket: Ticket, step: GraphStep): Promise<boolean>;
+  /** Has every brief that the borrowed thread was given by now written down. */
+  noticeBriefs(agentId: string): Promise<void>;
   /** Stops watching and waiting, and reports nothing more. Called before the daemon shuts down. */
   close(): Promise<void>;
 }
@@ -140,6 +179,8 @@ export interface StartRunInput {
    * a shell as the daemon's user, so a run must not hand a thread more than it has.
    */
   callerRunsCommandsFreely: boolean;
+  /** Whether the caller may message other threads. A step by an existing thread does just that. */
+  callerMaySendMessages: boolean;
   /**
    * What the run works on, when only one run on one Host may. The run takes the lock before it
    * starts and gives it back when it ends.
@@ -165,7 +206,15 @@ export interface RunView {
   ended: string | null;
   paused: boolean;
   stopPressed: boolean;
-  atWork: { step: string; ticket: Ticket; link: StepLink | null }[];
+  atWork: {
+    step: string;
+    ticket: Ticket;
+    link: StepLink | null;
+    /** How many steps have or get the turn this one waits for before it does. */
+    waitsBehind: number;
+    /** The step's brief is in the queue of an existing thread, which has not taken it yet. */
+    isQueued: boolean;
+  }[];
   /** Places where the run waits for Your answer. */
   waitingForYou: { place: string; step: string | null }[];
   moves: number;
@@ -186,6 +235,8 @@ export interface StepThread {
 }
 
 export interface StepFinish {
+  /** The step's id as its brief gave it. Null when the caller named none. */
+  step: string | null;
   outcome: string;
   summary: string;
   values: StepResult["values"];
@@ -260,10 +311,27 @@ function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
   if (commands.length && !input.callerRunsCommandsFreely) {
     return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
   }
+  // Running any command without being asked is not enough here: a change command reaches outside
+  // the run's directory, and only the owner's approval of the graph itself may allow that.
+  const changes = changeSteps(graph);
+  if (changes.length) {
+    return `These steps run a change command, which needs the owner's approval of the graph. This Vorteo cannot ask for that yet: ${changes.join(", ")}.`;
+  }
+  const borrowing = borrowingSteps(graph);
+  if (borrowing.length && !input.callerMaySendMessages) {
+    return `An existing thread does these steps, and this thread may not send messages to other threads: ${borrowing.join(", ")}.`;
+  }
   const undoable = stepsWithoutDoer(graph);
   if (undoable.length) return `This Vorteo cannot yet do these steps: ${undoable.join(", ")}.`;
   return null;
 }
+
+const CANNOT_CARRY_ON = [
+  RunRecordDamagedError,
+  RunNotFoundError,
+  GraphNotFoundError,
+  GraphFileDamagedError,
+];
 
 /** How long a shutdown waits for a lock call that is under way. */
 const CLOSE_LOCKS_WITHIN_MS = 5_000;
@@ -312,6 +380,10 @@ function linkOf(moves: Move[], ticket: Ticket): StepLink | null {
   return null;
 }
 
+function isBriefed(moves: Move[], ticket: Ticket): boolean {
+  return moves.some((move) => move.move === "brief-received" && sameTicket(move.ticket, ticket));
+}
+
 function openQuestionPlaces(moves: Move[]): string[] {
   const open = new Set<string>();
   for (const move of moves) {
@@ -351,7 +423,11 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
   });
   const recordStore = createRunRecordStore({ home, now });
-  /** Every move goes through here, so whoever shows a run hears of each one. */
+  const queue = createStepQueue({
+    places: placesInQueue,
+    onProblem: (error) => onProblem({ kind: "run-failed", runId: "", error }),
+  });
+  /** Every move goes through here, so whoever shows a run or waits for a turn hears of each one. */
   const records: RunRecordStore = {
     ...recordStore,
     async create(start) {
@@ -361,9 +437,17 @@ export function createRunService(options: RunServiceOptions): RunService {
     async append(runId, body) {
       const move = await recordStore.append(runId, body);
       changed(runId);
+      if (move.move === "finished" || move.move === "stop-made") queue.recheck();
       return move;
     },
   };
+  /** Runs that ended with no step left to stop. They have no place in the queue again. */
+  const over = new Set<string>();
+  /**
+   * What `hasBegun` said of a start when this daemon first saw it. A start this daemon makes is not
+   * asked about again: the queue remembers who has the turn until the tie is written down.
+   */
+  const begunBefore = new Map<string, Promise<boolean>>();
   const clock = createRunClock({ schedule });
   let closed = false;
 
@@ -376,6 +460,7 @@ export function createRunService(options: RunServiceOptions): RunService {
   const report: RunReport = {
     finish: (...args) => built().finish(...args),
     trouble: (...args) => built().trouble(...args),
+    briefReceived: (...args) => built().briefReceived(...args),
     answer: (...args) => built().answer(...args),
     stop: (...args) => built().stop(...args),
   };
@@ -389,18 +474,24 @@ export function createRunService(options: RunServiceOptions): RunService {
     async threadOfStep(runId, stepName) {
       const { start, moves } = await records.read(runId);
       const graph = await graphs.load(start.graph.id, start.graph.version);
-      const threads = moves.flatMap((move) =>
-        move.move === "started" &&
-        move.link.kind === "thread" &&
-        stepAt(graph, move.ticket.place)?.name === stepName
-          ? [move.link.agentId]
-          : [],
+      const started = moves.findLast(
+        (move) => move.move === "started" && stepAt(graph, move.ticket.place)?.name === stepName,
       );
-      return threads.at(-1) ?? null;
+      return started?.move === "started" ? threadOfLink(started.link) : null;
     },
     shownDifferently: changed,
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,
+    async limitEnd(runId, since, limitMs) {
+      return whenGoneOnFor((await records.read(runId)).moves, since, limitMs);
+    },
+    async waitForTurn({ run, ticket, step }, signal) {
+      const turn = turnNeededBy(step);
+      if (!turn) return;
+      const key = stepKey(run.runId, ticket);
+      const request = { key, turn, isPaused: () => clock.isPaused(run.runId) };
+      await queue.waitForTurn(request, signal);
+    },
   };
   const outside = options.outside(report, records.stepDirectory, facts);
   const locks = createRunLocks({
@@ -448,7 +539,11 @@ export function createRunService(options: RunServiceOptions): RunService {
       const claim = claimOf(run);
       return !claim || (holding.has(run.runId) && locks.isSure(claim));
     },
-    onPauseChange: clock.setPaused,
+    onPauseChange(runId, paused) {
+      clock.setPaused(runId, paused);
+      // Others may go before a run that is paused, and one that goes on may have its turn.
+      queue.recheck();
+    },
   });
   const runs = driver;
 
@@ -503,6 +598,99 @@ export function createRunService(options: RunServiceOptions): RunService {
       // Not known is not held: nothing starts on a lock that may be somebody else's.
       return `The lock on this work could not be taken: ${messageOf(error)}`;
     }
+  }
+
+  /** Every open start of every run on this Host that needs a turn, as the records have it now. */
+  async function placesInQueue(): Promise<PlaceInQueue[]> {
+    const { runs: known } = await records.list();
+    const places = await Promise.all(known.filter((runId) => !over.has(runId)).map(placesOf));
+    return places.flat();
+  }
+
+  /** Null for a run that can never carry on. It is reported when the daemon starts. */
+  async function readKnown(runId: string): Promise<{ graph: SavedGraph; moves: Move[] } | null> {
+    try {
+      const { start, moves } = await records.read(runId);
+      return { graph: await graphs.load(start.graph.id, start.graph.version), moves };
+    } catch (error) {
+      if (CANNOT_CARRY_ON.some((kind) => error instanceof kind)) return null;
+      throw error;
+    }
+  }
+
+  async function placesOf(runId: string): Promise<PlaceInQueue[]> {
+    const found = await readKnown(runId);
+    // A turn that such a run kept would never be free again.
+    if (!found) return [];
+    const { graph, moves } = found;
+    const { open, ended } = decide(graph, moves);
+    // A thread whose stop is not made yet may still be at work.
+    const stopping = stopsOwed(moves).map(({ ticket }) => ticket);
+    if (ended !== null && !stopping.length) {
+      over.add(runId);
+      return [];
+    }
+    const places = [...(ended === null ? open : []), ...stopping].map(async (ticket) => {
+      const step = stepAt(graph, ticket.place);
+      const turn = step && turnNeededBy(step);
+      const start = moves.find(
+        (move) => move.move === "about-to-start" && sameTicket(move.ticket, ticket),
+      );
+      if (!turn || !start) return [];
+      const begun =
+        stopping.includes(ticket) ||
+        linkOf(moves, ticket) !== null ||
+        (await hadBegun(runId, ticket, step));
+      return [
+        { key: stepKey(runId, ticket), turn, since: start.at, begun, paused: isPaused(moves) },
+      ];
+    });
+    return (await Promise.all(places)).flat();
+  }
+
+  function hadBegun(runId: string, ticket: Ticket, step: GraphStep): Promise<boolean> {
+    const key = stepKey(runId, ticket);
+    const known = begunBefore.get(key);
+    if (known) return known;
+    const asked = outside.hasBegun(runId, ticket, step);
+    begunBefore.set(key, asked);
+    // Not known is neither yes nor no, so it is asked again. Nobody gets a turn meanwhile.
+    asked.catch(() => begunBefore.delete(key));
+    return asked;
+  }
+
+  /**
+   * The step a thread may finish. A thread made for a step finishes that one. Any other thread says
+   * which step it means: it may be lent to one run after another, and a call can come late.
+   */
+  async function stepToFinish(
+    { agentId, labels }: StepThread,
+    named: string | null,
+  ): Promise<{ runId: string; ticket: Ticket } | { refusal: string }> {
+    const runId = labels[GRAPH_RUN_LABEL];
+    const ticket = ticketOfLabel(labels[GRAPH_TICKET_LABEL]);
+    if (runId && ticket) {
+      const isOwn = named === null || named === stepKey(runId, ticket);
+      return isOwn ? { runId, ticket } : { refusal: "This thread was made for another step." };
+    }
+    if (named === null) {
+      return {
+        refusal:
+          "This thread was not made for a step. If a run asked it to do one, give the step id from that brief.",
+      };
+    }
+    const asked = stepOfKey(named);
+    if (!asked) return { refusal: `"${named}" is not a step id. Copy it from the brief.` };
+    await outside.noticeBriefs(agentId);
+    const found = await readKnown(asked.runId);
+    const doer = found && stepAt(found.graph, asked.ticket.place)?.doer;
+    if (!found || doer?.by !== "existing-thread" || doer.thread !== agentId) {
+      return { refusal: "No run asked this thread to do that step." };
+    }
+    if (isBriefed(found.moves, asked.ticket)) return asked;
+    return {
+      refusal: "Vorteo has not seen the brief of that step reach this thread yet. Try again soon.",
+    };
   }
 
   async function readRun(runId: string) {
@@ -753,15 +941,13 @@ export function createRunService(options: RunServiceOptions): RunService {
       const startedIt = record.start.startedBy.agentId === caller.agentId;
       // The record must know the thread. A label alone is not enough to look at a run.
       const doesAStep = record.moves.some(
-        (move) =>
-          move.move === "started" &&
-          move.link.kind === "thread" &&
-          move.link.agentId === caller.agentId,
+        (move) => move.move === "started" && threadOfLink(move.link) === caller.agentId,
       );
       if (!startedIt && !doesAStep) return null;
       const { start, moves } = record;
       const graph = await graphs.load(start.graph.id, start.graph.version);
       const { ended, open } = decide(graph, moves);
+      const places = open.length ? await placesInQueue() : [];
       return {
         runId,
         graph: start.graph,
@@ -769,11 +955,16 @@ export function createRunService(options: RunServiceOptions): RunService {
         ended,
         paused: isPaused(moves),
         stopPressed: moves.some((move) => move.move === "stop-pressed"),
-        atWork: open.map((ticket) => ({
-          step: stepAt(graph, ticket.place)?.name ?? ticket.place,
-          ticket,
-          link: linkOf(moves, ticket),
-        })),
+        atWork: open.map((ticket) => {
+          const link = linkOf(moves, ticket);
+          return {
+            step: stepAt(graph, ticket.place)?.name ?? ticket.place,
+            ticket,
+            link,
+            waitsBehind: link ? 0 : placesAhead(places, stepKey(runId, ticket)).length,
+            isQueued: link?.kind === "queue" && !isBriefed(moves, ticket),
+          };
+        }),
         waitingForYou: openQuestionPlaces(moves).map((place) => ({
           place,
           step: stepAt(graph, place)?.name ?? null,
@@ -841,16 +1032,14 @@ export function createRunService(options: RunServiceOptions): RunService {
 
     async finishStep(thread, finish) {
       if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      const runId = thread.labels[GRAPH_RUN_LABEL];
-      const ticket = ticketOfLabel(thread.labels[GRAPH_TICKET_LABEL]);
-      if (!runId || !ticket) {
-        return { kind: "refused", reason: "This thread is not doing a step of a run." };
-      }
+      const step = await stepToFinish(thread, finish.step);
+      if ("refusal" in step) return { kind: "refused", reason: step.refusal };
+      const { runId, ticket } = step;
       const record = await readRun(runId);
       if (!record) return { kind: "refused", reason: "The run of this step no longer exists." };
       // The labels are the daemon's own. The record must agree with them once it knows the thread.
       const link = linkOf(record.moves, ticket);
-      if (link && !(link.kind === "thread" && link.agentId === thread.agentId)) {
+      if (link && threadOfLink(link) !== thread.agentId) {
         return { kind: "refused", reason: "Another thread is doing this step." };
       }
       const verdict: FinishVerdict = await runs.finish(runId, {

@@ -1,8 +1,6 @@
 import { useSendToFactory } from "@/components/sidebar/use-send-to-factory";
 import { useMakeFactoryForeman } from "@/components/sidebar/use-make-factory-foreman";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
-import { useResponsiveSidebar } from "@/hooks/use-responsive-sidebar";
-import { useWorkspace } from "@/stores/session-store-hooks";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
 import { HostBadge } from "@/hosts/host-badge";
 import { useHostBadges } from "@/hosts/use-host-badges";
@@ -18,7 +16,6 @@ import { CARD_NO_SHADOW } from "@/styles/depth";
 import { floatingControlSurface } from "@/styles/floating-control";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
-  createContext,
   Fragment,
   useCallback,
   useContext,
@@ -123,7 +120,6 @@ import {
 } from "@/components/ui/horizontal-scroll-boundary";
 import { useSessionStore } from "@/stores/session-store";
 
-const TabletWorkspaceNameContext = createContext<string | null>(null);
 const DROPDOWN_WIDTH = 220;
 const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
 const PANE_SPLIT_ACTIONS_HORIZONTAL_PADDING = 2;
@@ -706,7 +702,6 @@ function useMiddleClickClose(onClose: () => void) {
 
 function TabHandleContent({
   presentation,
-  workspaceName,
   isHighlighted,
   hoverLift = false,
   showLabel,
@@ -716,7 +711,6 @@ function TabHandleContent({
   modifiedTestId,
 }: {
   presentation: WorkspaceTabPresentation;
-  workspaceName?: string | null;
   isHighlighted: boolean;
   /** The icon follows the tab's CSS hover through `currentColor` instead of `isHighlighted`. */
   hoverLift?: boolean;
@@ -747,11 +741,6 @@ function TabHandleContent({
       ) : null}
       {showLabel && presentation.titleState !== "loading" ? (
         <View style={styles.tabText}>
-          {workspaceName ? (
-            <Text testID="tablet-tab-workspace" style={styles.workspaceName} numberOfLines={1}>
-              {workspaceName}
-            </Text>
-          ) : null}
           <FadingSingleLineText style={tabLabelStyle}>{presentation.label}</FadingSingleLineText>
         </View>
       ) : null}
@@ -766,11 +755,6 @@ function TabHandleContent({
       ) : null}
     </View>
   );
-}
-
-function useSelectedWorkspaceName(active: boolean) {
-  const name = useContext(TabletWorkspaceNameContext);
-  return active ? name : null;
 }
 
 /**
@@ -845,7 +829,6 @@ function TabChip({
   const isCompact = useIsCompactFormFactor();
   // A docked frame's main tab row sits in the sidebar tone; the active tab takes the thread's.
   const dockedRail = useIsDockedChrome() && rail === "surface";
-  const workspaceName = useSelectedWorkspaceName(isActive);
   // Only the focused pane's selected tab receives the floating surface treatment.
   const isActiveFocused = isActive && isFocused;
   // Hover is browser-owned CSS on the tab's frame group, so it cannot stick when the tab strip
@@ -946,7 +929,6 @@ function TabChip({
               aria-selected={isActive}
             >
               <TabHandleContent
-                workspaceName={workspaceName}
                 presentation={presentation}
                 isHighlighted={isActiveFocused}
                 hoverLift={hoverLift}
@@ -1034,12 +1016,6 @@ function TabChip({
 }
 
 export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
-  const { sidebarCompact, viewportWidth } = useResponsiveSidebar();
-  const workspace = useWorkspace(props.normalizedServerId, props.normalizedWorkspaceId);
-  const workspaceName =
-    sidebarCompact && viewportWidth <= 1200 && props.host !== "explorer"
-      ? workspace?.title || workspace?.name || null
-      : null;
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
   );
@@ -1084,9 +1060,7 @@ export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
 
   return (
     <>
-      <TabletWorkspaceNameContext.Provider value={workspaceName}>
-        <ResolvedWorkspaceDesktopTabsRow {...props} tabs={resolvedTabs} />
-      </TabletWorkspaceNameContext.Provider>
+      <ResolvedWorkspaceDesktopTabsRow {...props} tabs={resolvedTabs} />
       {props.tabs.map(({ tab }) => (
         <WorkspaceDesktopTabPresentationSlot
           key={`${tab.key}:${tab.kind}`}
@@ -1775,10 +1749,6 @@ const styles = StyleSheet.create((theme) => ({
     userSelect: "none",
   },
   tabText: { flex: 1, minWidth: 0 },
-  workspaceName: {
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
-  },
   // Chip hover follows the frame group (chip plus close button) and publishes the surface its
   // knockout marks paint, per rail; see resolveWorkspaceTabChipBackdrop.
   tabHoverSurface: groupHoverSurface(

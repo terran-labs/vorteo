@@ -276,6 +276,7 @@ export const ja: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "プロファイルを選ぶには、この環境に再接続してください",
     provider: {
       fallback: "プロバイダー",
       select: "エージェントプロバイダーを選択",
@@ -1265,7 +1266,7 @@ export const ja: TranslationResources = {
       actions: {
         exitFocusMode: "フォーカスモードを終了",
         newTab: "新しいタブ",
-        newAgent: "新しいスレッド",
+        newAgent: "タブで新しいスレッド",
         newTerminal: "新しいターミナル",
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",
@@ -2532,6 +2533,7 @@ export const ja: TranslationResources = {
       initialPromptRequired: "初期プロンプトが必要です",
       noProviders: "選択したホストで利用可能なプロバイダーがありません",
       modelDefaultsLoading: "モデルのデフォルトをまだ読み込んでいます",
+      waitingForModels: "モデルの読み込みが完了すると、メッセージが送信されます。",
       noModelAvailable: "選択したプロバイダーで利用可能なモデルがありません",
       workspaceDirectoryNotFound: "ワークスペースディレクトリが見つかりません",
       hostDisconnected: "ホストが接続されていません",
@@ -2984,6 +2986,8 @@ export const ja: TranslationResources = {
   },
   staleInterface: {
     title: "このタブは最新ではありません",
+    description:
+      "このタブを読み込んだ後に Vorteo が更新されたため、一部のボタンが動作しない場合があります。準備ができたら再読み込みしてください。",
     reload: "再読み込み",
   },
   buildQueue: {

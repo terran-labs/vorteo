@@ -1887,7 +1887,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[3],
-    borderBottomWidth: 1,
+    borderBottomWidth: theme.docked ? 1 : 0,
     borderBottomColor: theme.colors.border,
     gap: theme.spacing[2],
   },

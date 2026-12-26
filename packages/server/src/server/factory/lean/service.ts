@@ -1,5 +1,7 @@
 import { plan } from "./dispatcher.js";
 import { deriveStages } from "./issue-state.js";
+import type { PracticeObserver } from "./practice/observer.js";
+import { takePassSighting } from "./practice/sighting.js";
 import type {
   DispatchAction,
   DispatchContext,
@@ -21,6 +23,8 @@ export interface LeanReconcilePorts {
   shadow?: { record(actions: readonly DispatchAction[]): Promise<void> };
   /** Exercise real runners but hold irreversible merge and delivery actions for shadow review. */
   shadowReview?: { record(action: DispatchAction): Promise<void> };
+  /** Practice mode looks on. A pass never waits for it, and goes on the same when it fails. */
+  practice?: { issue: number; observer: PracticeObserver };
 }
 
 /** Re-read facts after each action. A concurrent wake gets another pass after the current one. */
@@ -34,6 +38,19 @@ export function createLeanReconciler(ports: LeanReconcilePorts) {
     ]);
     const stages = deriveStages(facts, ledger, context.here);
     const actions = plan(stages, ledger, context);
+    if (ports.practice) {
+      const { issue, observer } = ports.practice;
+      const { here, config } = context;
+      const sensitivePaths = config?.sensitivePaths ?? [];
+      try {
+        // Copied here, since the actions still to be done share their plans with these facts.
+        observer.look((at) =>
+          takePassSighting({ issue, here, facts, ledger, stages, sensitivePaths, at }),
+        );
+      } catch {
+        // Whoever looks on tells of its own failures. A pass has nothing to do with them.
+      }
+    }
     if (ports.shadow) {
       await ports.shadow.record(actions);
       return;

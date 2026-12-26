@@ -7,7 +7,9 @@ import { densityIconBox } from "@/styles/density";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { isNative, isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { SIDEBAR_ROW_INSET } from "@/components/sidebar/indent";
+import { SidebarRowFullHeightActions } from "@/components/sidebar/trailing-actions";
 import type { Theme } from "@/styles/theme";
 import { groupHoverStyle, hoverGroup, hoverStyle, revealOnGroupHover } from "@/styles/hover";
 import { LIST_ROW_TOUCH_ACTION_SIZE } from "@/styles/list-row-metrics";
@@ -87,6 +89,7 @@ export function SidebarFocusBreadcrumb({
   const { t } = useTranslation();
   const controller = useSidebarFocus();
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const compact = useIsCompactFormFactor();
   const last = trail[trail.length - 1];
   const density = useSidebarRowDensity();
@@ -96,11 +99,12 @@ export function SidebarFocusBreadcrumb({
   // Hidden actions stay mounted and reachable by Tab. CSS reveals them while the breadcrumb is
   // hovered or holds keyboard focus; layouts without hover always show them.
   const hoverUnavailable = touch || compact || isNative;
+  const fillActions = !touch && !docked && Boolean(actions || persistentActions);
   return (
     <View
       role="navigation"
       accessibilityLabel={t("sidebar.focus.breadcrumb")}
-      style={[styles.container, density]}
+      style={[styles.container, density, fillActions && styles.containerFlushRight]}
       testID="sidebar-focus-breadcrumb"
     >
       <View style={styles.trail}>
@@ -121,15 +125,30 @@ export function SidebarFocusBreadcrumb({
       </View>
       {actions ? (
         <View
-          style={[styles.actions, !hoverUnavailable && styles.actionsReveal]}
+          style={[
+            styles.actions,
+            fillActions && styles.actionsFullHeight,
+            !hoverUnavailable && styles.actionsReveal,
+          ]}
           testID="sidebar-focus-actions"
         >
-          {actions}
+          {fillActions ? (
+            <SidebarRowFullHeightActions>{actions}</SidebarRowFullHeightActions>
+          ) : (
+            actions
+          )}
         </View>
       ) : null}
       {persistentActions ? (
-        <View style={styles.actions} testID="sidebar-focus-persistent-actions">
-          {persistentActions}
+        <View
+          style={[styles.actions, fillActions && styles.actionsFullHeight]}
+          testID="sidebar-focus-persistent-actions"
+        >
+          {fillActions ? (
+            <SidebarRowFullHeightActions>{persistentActions}</SidebarRowFullHeightActions>
+          ) : (
+            persistentActions
+          )}
         </View>
       ) : null}
     </View>
@@ -146,7 +165,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     paddingLeft: SIDEBAR_ROW_INSET,
     paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
     marginBottom: theme.spacing[1],
+  },
+  containerFlushRight: {
+    paddingRight: 0,
   },
   crumbRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   leadingSlot: {
@@ -205,6 +228,10 @@ const styles = StyleSheet.create((theme) => ({
   actions: {
     flexShrink: 0,
     flexDirection: "row",
+    alignItems: "center",
+  },
+  actionsFullHeight: {
+    alignSelf: "stretch",
     alignItems: "center",
   },
   actionsReveal: revealOnGroupHover(BREADCRUMB_HOVER_GROUP),

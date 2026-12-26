@@ -18,7 +18,6 @@ import {
   expectPickerSelected,
   expectStartingRefPickerTriggerPr,
   fillNewWorkspaceDraft,
-  newWorkspaceProjectPicker,
   openGlobalNewWorkspaceComposer,
   openBranchPicker,
   openNewWorkspaceComposer,
@@ -32,10 +31,8 @@ import {
   searchAndSelectBranchInPicker,
   selectBranchInPicker,
   selectGitHubPrInPicker,
-  selectNewWorkspaceHost,
   selectPickerOptionByKeyboard,
   selectWorkspaceIsolation,
-  showProjectScreens,
   submitNewWorkspacePrompt,
 } from "../support/helpers/new-workspace";
 import {
@@ -56,11 +53,10 @@ import {
 import { getServerId } from "../support/helpers/server-id";
 import { seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
-import { chooseAddProjectMethod, expectAddProjectPage } from "../support/helpers/add-project-flow";
-import { seedSavedSettingsHosts } from "../support/helpers/settings";
-import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import {
+  selectSidebarProjectGrouping,
+  selectSidebarStatusGrouping,
+} from "../support/helpers/sidebar";
 import {
   expectSidebarWorkspaceSelected,
   expectWorkspaceHeader,
@@ -86,7 +82,7 @@ interface WorkspaceStatusGroupEvent {
 
 async function switchSidebarToStatusGrouping(page: import("@playwright/test").Page) {
   await selectSidebarStatusGrouping(page);
-  await expect(page.getByTestId("sidebar-status-group-done")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
 }
 
 async function startTrackingSidebarStatusGroups(page: import("@playwright/test").Page) {
@@ -252,56 +248,6 @@ test.describe("New workspace flow", () => {
       await fixture.cleanup();
     }
     localGithubFixtures.clear();
-  });
-
-  test("adds a project from the selected empty host", async ({ page }) => {
-    const repo = await createTempGitRepo("new-workspace-project-picker-");
-    const primaryServerId = getServerId();
-    // The Environment step only offers connected hosts, so the empty host must be reachable.
-    const emptyHost = await startIsolatedHostDaemon("empty-new-workspace-host");
-
-    try {
-      const openedProject = await openProjectViaDaemon(client, repo.path);
-      localWorkspaceIds.add(openedProject.workspaceId);
-      await showProjectScreens(page);
-      await seedSavedSettingsHosts(page, [
-        {
-          serverId: primaryServerId,
-          label: "Primary host",
-          endpoint: `127.0.0.1:${getE2EDaemonPort()}`,
-        },
-        {
-          serverId: emptyHost.serverId,
-          label: "Empty host",
-          endpoint: `127.0.0.1:${emptyHost.port}`,
-        },
-      ]);
-
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await openGlobalNewWorkspaceComposer(page);
-
-      const projectTrigger = newWorkspaceProjectPicker(page);
-      await projectTrigger.click();
-      await page.getByPlaceholder("Search projects").fill("no matching project");
-      await expect(page.getByTestId("new-workspace-project-picker-add-project")).toBeVisible();
-      await page.keyboard.press("Escape");
-
-      await selectNewWorkspaceHost(page, "Empty host");
-      await expect(projectTrigger).toContainText("No project");
-      await projectTrigger.click();
-
-      const addProject = page.getByTestId("new-workspace-project-picker-add-project");
-      await expect(addProject).toContainText("Add project");
-      await expect(addProject).toContainText(/(?:⌘|Ctrl\+)O/);
-      await addProject.click();
-
-      await expectAddProjectPage(page, "method");
-      await chooseAddProjectMethod(page, "open-folder");
-    } finally {
-      await emptyHost.close();
-      await repo.cleanup();
-    }
   });
 
   test("sidebar workspace navigation updates URL and header", async ({ page }) => {
@@ -644,7 +590,7 @@ test.describe("New workspace flow", () => {
     }
   });
 
-  test("new workspace without an initial agent appears in the Done status group", async ({
+  test("new workspace without an initial agent stays out of Active status groups", async ({
     page,
   }) => {
     const serverId = getServerId();
@@ -680,24 +626,29 @@ test.describe("New workspace flow", () => {
         client,
         previousWorkspaceId: openedProject.workspaceId,
         projectDisplayName: openedProject.projectDisplayName,
+        assertSidebarRow: false,
+        assertHeader: false,
       });
       createdWorktreeDirectories.add(createdWorkspace.workspaceDirectory);
 
       const rowTestId = `sidebar-workspace-row-${serverId}:${createdWorkspace.workspaceId}`;
-      await expectWorkspaceStatusGroupEvents({
-        page,
-        rowTestId,
-        includes: "done",
-        excludes: "running",
-        excludesIndicator: "workspace-status-indicator-loading",
-      });
-      await expectWorkspaceStatusGroupEvents({
-        page,
-        rowTestId,
-        includes: "done",
-        excludes: "running",
-        excludesIndicator: "workspace-status-indicator-running",
-      });
+      // Confirm the sidebar has received the new idle workspace under All first, so the Active
+      // absence assertions below cannot pass before the row exists.
+      await selectSidebarProjectGrouping(page);
+      await expect(page.getByTestId(rowTestId)).toBeVisible({ timeout: 30_000 });
+
+      await switchSidebarToStatusGrouping(page);
+      await expect(page.getByTestId("sidebar-status-group-done")).toHaveCount(0);
+      await expect(page.getByTestId(rowTestId)).toHaveCount(0);
+      const events = await getTrackedSidebarStatusGroups(page);
+      const rowEvents = events.filter((event) => event.rowTestId === rowTestId);
+      expect(rowEvents.some((event) => event.bucket === "running")).toBe(false);
+      expect(
+        rowEvents.some((event) => event.indicatorTestId === "workspace-status-indicator-loading"),
+      ).toBe(false);
+      expect(
+        rowEvents.some((event) => event.indicatorTestId === "workspace-status-indicator-running"),
+      ).toBe(false);
     } finally {
       await tempRepo.cleanup();
     }

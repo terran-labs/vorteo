@@ -367,6 +367,7 @@ export const zhCN: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "请重新连接此环境，然后选择配置",
     provider: {
       fallback: "Provider",
       select: "选择 Agent Provider",
@@ -1315,7 +1316,7 @@ export const zhCN: TranslationResources = {
       actions: {
         exitFocusMode: "退出专注模式",
         newTab: "新建标签页",
-        newAgent: "新建对话",
+        newAgent: "在标签页中新建对话",
         newTerminal: "新建 Terminal",
         preparingTerminal: "正在准备 Terminal 标签",
         preparingTerminalTooltip: "正在准备 Terminal...",
@@ -2547,6 +2548,7 @@ export const zhCN: TranslationResources = {
       initialPromptRequired: "初始 prompt 必填",
       noProviders: "所选 Host 上没有可用的 provider",
       modelDefaultsLoading: "模型默认值仍在加载",
+      waitingForModels: "模型加载完成后将发送您的消息。",
       noModelAvailable: "所选 provider 没有可用模型",
       workspaceDirectoryNotFound: "Workspace 目录未找到",
       hostDisconnected: "Host 未连接",
@@ -2979,6 +2981,7 @@ export const zhCN: TranslationResources = {
   },
   staleInterface: {
     title: "此标签页已过期",
+    description: "自此标签页加载以来 Vorteo 已有更新，部分按钮可能无法使用。准备好后请重新加载。",
     reload: "重新加载",
   },
   buildQueue: {

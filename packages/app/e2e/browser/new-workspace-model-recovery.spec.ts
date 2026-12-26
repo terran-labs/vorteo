@@ -7,15 +7,19 @@ import { gotoWorkspace } from "../support/helpers/launcher";
 import { openGlobalNewWorkspaceComposer } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-import { expectRememberedProfile } from "../support/helpers/model-memory";
-import { chooseProfile } from "../support/helpers/model-profile";
+import { expectRememberedProfile, startWithLastUsedProfile } from "../support/helpers/model-memory";
+import {
+  closeComposerPicker,
+  openProfilePicker,
+  profilePickerRow,
+} from "../support/helpers/model-profile";
 
 const PROVIDER = "remembered-model-recovery";
 const MODEL = "remembered-model";
 const LABEL = "Remembered model";
 // The composer's model picker went with the Paseo mode in 471d7f22a; New workspace now remembers
-// the chosen profile, which pins the model.
-const PROFILE = { provider: "claude", account: PROVIDER, profileId: "agent_profile_recovery" };
+// the profile the last thread launched on, which pins the model.
+const PROFILE = { provider: "claude", profileId: "agent_profile_recovery" };
 
 async function setProviderAvailability(client: DaemonClient, cwd: string, available: boolean) {
   await client.patchDaemonConfig({
@@ -56,22 +60,29 @@ test("restores the remembered profile when a provider recovers after New workspa
   );
   const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "model-recovery" });
   try {
-    await gotoWorkspace(page, workspace.workspaceId);
-    await waitForSidebarHydration(page);
-    await openGlobalNewWorkspaceComposer(page);
-    await chooseProfile(page, PROFILE);
-
-    await gotoWorkspace(page, workspace.workspaceId);
-    await waitForSidebarHydration(page);
+    // Claude's SDK bundles its own CLI, so the built-in account would take the profile instead.
+    await client.patchDaemonConfig({ providers: { claude: { enabled: false } } });
+    // Before the page loads, so the app never holds an earlier "ready" status.
     await setProviderAvailability(client, workspace.repoPath, false);
+    await startWithLastUsedProfile(page, PROFILE);
+    await gotoWorkspace(page, workspace.workspaceId);
+    await waitForSidebarHydration(page);
     await openGlobalNewWorkspaceComposer(page);
     await expect(
       page.getByTestId("agent-preset-selector").filter({ visible: true }).first(),
     ).toBeVisible();
 
+    // Without a ready account of its type, the profile waits.
+    await openProfilePicker(page);
+    const row = profilePickerRow(page, PROFILE);
+    await expect(row).toBeVisible();
+    await expect(row.getByTestId("unified-profile-active-check")).toHaveCount(0);
+    await closeComposerPicker(page);
+
     await setProviderAvailability(client, workspace.repoPath, true);
     await expectRememberedProfile(page, PROFILE);
   } finally {
+    await client.patchDaemonConfig({ providers: { claude: { enabled: true } } });
     await profiles.restore();
     await client.close();
     await provider.restore();

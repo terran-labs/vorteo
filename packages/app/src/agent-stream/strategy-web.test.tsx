@@ -80,6 +80,18 @@ function MeasuredTestRow({ item }: { item: StreamItem }) {
   );
 }
 
+/** Runs real animation frames on a page clock that passes `frameMs` in each. */
+async function passFrames(count: number, frameMs: number) {
+  const startedAt = performance.now();
+  const clock = vi.spyOn(performance, "now");
+  await act(async () => {
+    for (let frame = 1; frame <= count; frame += 1) {
+      clock.mockReturnValue(startedAt + frame * frameMs);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  });
+}
+
 describe("createWebStreamStrategy", () => {
   let root: Root | null = null;
   let container: HTMLDivElement | null = null;
@@ -99,6 +111,9 @@ describe("createWebStreamStrategy", () => {
       },
       configurable: true,
     });
+    // Frames are mocked as timeouts, which jsdom's own cancel ignores. A frame the viewport cancelled
+    // when it unmounted would still run, even after this file's window is gone.
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => clearTimeout(frame));
     originalScrollTo = HTMLElement.prototype.scrollTo;
     HTMLElement.prototype.scrollTo = vi.fn();
     originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -1100,6 +1115,8 @@ describe("createWebStreamStrategy", () => {
     act(() => {
       scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -900 }));
     });
+    // Chromium delivers a Page Up on the fourth frame of a page this slow.
+    await passFrames(4, 250);
     scrollContainer.scrollTop = 91;
     act(() => {
       scrollContainer.dispatchEvent(new Event("scroll"));
@@ -1227,7 +1244,7 @@ describe("createWebStreamStrategy", () => {
     expect(scrollTo).toHaveBeenCalled();
   });
 
-  it("keeps following output after geometry, nested-scroll, and zoom wheel events", () => {
+  it("keeps following output after geometry, nested-scroll, and zoom wheel events", async () => {
     const scrollTo = vi.fn(function (this: HTMLElement, options?: ScrollToOptions | number) {
       const top = typeof options === "object" ? (options.top ?? 0) : 0;
       this.scrollTop = top;
@@ -1291,6 +1308,16 @@ describe("createWebStreamStrategy", () => {
       }) as DOMRect;
     act(() => scrollContainer.dispatchEvent(new Event("scroll")));
 
+    // The window grows just after an upward turn of the wheel that moved nothing. The browser keeps
+    // the chat at its end by scrolling it up.
+    act(() => scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 })));
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 600 });
+    scrollContainer.scrollTop = 900;
+    act(() => scrollContainer.dispatchEvent(new Event("scroll")));
+
+    // Nor does that turn explain every later scroll.
+    await passFrames(15, 100);
+
     const jitterPointerDown = new MouseEvent("pointerdown", {
       bubbles: true,
       button: 0,
@@ -1304,20 +1331,33 @@ describe("createWebStreamStrategy", () => {
       clientX: 100,
       clientY: 397,
     });
-    for (const event of [jitterPointerDown, jitterPointerMove]) {
+    const jitterPointerUp = new MouseEvent("pointerup", {
+      bubbles: true,
+      button: 0,
+      clientX: 100,
+      clientY: 397,
+    });
+    for (const event of [jitterPointerDown, jitterPointerMove, jitterPointerUp]) {
       Object.defineProperties(event, {
         isPrimary: { value: true },
         pointerId: { value: 1 },
         pointerType: { value: "mouse" },
       });
     }
+    // Pressed on a message, where a drag would select its text.
+    const pressedRow = scrollContainer.querySelector("[data-history-row-id]")!;
     act(() => {
-      scrollContainer.dispatchEvent(jitterPointerDown);
-      window.dispatchEvent(jitterPointerMove);
+      pressedRow.dispatchEvent(jitterPointerDown);
+      pressedRow.dispatchEvent(jitterPointerMove);
     });
+    // New text arrived with the taller window, so this scroll no longer ends at the bottom.
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 700 });
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1520 });
     scrollContainer.scrollTop = 800;
-    act(() => scrollContainer.dispatchEvent(new Event("scroll")));
+    act(() => {
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      pressedRow.dispatchEvent(jitterPointerUp);
+    });
     scrollTo.mockClear();
 
     const nestedScroller = document.createElement("div");
@@ -1328,6 +1368,9 @@ describe("createWebStreamStrategy", () => {
     scrollContainer.append(nestedScroller);
     act(() => {
       nestedScroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 }));
+      // The reader turned back towards the bottom before the page moved.
+      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: 1 }));
       scrollContainer.scrollTop = 700;
       scrollContainer.dispatchEvent(new Event("scroll"));
       scrollContainer.dispatchEvent(
@@ -1348,7 +1391,7 @@ describe("createWebStreamStrategy", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 1800, behavior: "auto" });
   });
 
-  it("stops following output after scrollbar and middle-button upward scrolling", () => {
+  it("stops following output after scrollbar, middle-button and text selection scrolling", () => {
     const scrollTo = vi.fn(function (this: HTMLElement, options?: ScrollToOptions | number) {
       const top = typeof options === "object" ? (options.top ?? 0) : 0;
       this.scrollTop = top;
@@ -1533,6 +1576,46 @@ describe("createWebStreamStrategy", () => {
           segments: {
             ...renderInput.segments,
             liveHead: [userMessage(3), userMessage(4), userMessage(5)],
+          },
+          boundary: { ...renderInput.boundary, hasLiveHead: true },
+        }),
+      );
+    });
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    scrollContainer.scrollTop = 1500;
+    act(() => scrollContainer.dispatchEvent(new Event("scroll")));
+    const pressedRow = scrollContainer.querySelector("[data-history-row-id]")!;
+    const selectionPointerDown = new MouseEvent("pointerdown", { bubbles: true, buttons: 1 });
+    const selectionPointerUp = new MouseEvent("pointerup", { bubbles: true });
+    for (const event of [selectionPointerDown, selectionPointerUp]) {
+      Object.defineProperties(event, {
+        isPrimary: { value: true },
+        pointerId: { value: 4 },
+        pointerType: { value: "mouse" },
+      });
+    }
+    act(() => {
+      pressedRow.dispatchEvent(selectionPointerDown);
+      document.getSelection()!.selectAllChildren(pressedRow);
+    });
+    scrollContainer.scrollTop = 1100;
+    act(() => {
+      scrollContainer.dispatchEvent(new Event("scroll"));
+      pressedRow.dispatchEvent(selectionPointerUp);
+      document.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    scrollTo.mockClear();
+
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 2100 });
+    act(() => {
+      root?.render(
+        strategy.render({
+          ...renderInput,
+          segments: {
+            ...renderInput.segments,
+            liveHead: [userMessage(3), userMessage(4), userMessage(5), userMessage(6)],
           },
           boundary: { ...renderInput.boundary, hasLiveHead: true },
         }),

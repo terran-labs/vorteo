@@ -74,17 +74,40 @@ describe("Tooltip portal cleanup", () => {
     await expectRemoved();
   });
 
-  it("stays open when an unrelated region scrolls and closes when its own page scrolls", async () => {
+  it("stays open while scrolling leaves its trigger in place and closes once it moves", async () => {
     const elsewhere = document.createElement("div");
     document.body.append(elsewhere);
+    container.style.cssText = "position: relative; height: 400px; overflow: auto";
+    // A chat grows above the card at its end and follows, so the card keeps its place.
+    const chat = document.createElement("div");
+    chat.style.cssText = "height: 1200px";
+    container.append(chat);
+    const content = document.createElement("div");
+    content.style.cssText = "position: relative; height: 400px";
+    container.append(content);
+    root = createRoot(content);
     flushSync(() => root.render(<Harness />));
-    await userEvent.hover(document.querySelector('[data-testid="tooltip-trigger"]')!);
+    const trigger = document.querySelector('[data-testid="tooltip-trigger"]')!;
+    const scrolled = () =>
+      new Promise((resolve) => container.addEventListener("scroll", resolve, { once: true }));
+    container.scrollTop = container.scrollHeight;
+    await scrolled();
+    await userEvent.hover(trigger);
     await expectVisible();
     elsewhere.dispatchEvent(new Event("scroll"));
+    const top = trigger.getBoundingClientRect().top;
+    for (const height of [1300, 1400]) {
+      const delivered = scrolled();
+      chat.style.height = `${height}px`;
+      container.scrollTop = container.scrollHeight;
+      await delivered;
+    }
+    expect(trigger.getBoundingClientRect().top).toBe(top);
     await new Promise((resolve) => setTimeout(resolve, 100));
     await nextFrame();
     expect(document.querySelectorAll('[role="tooltip"]').length).toBe(1);
-    document.dispatchEvent(new Event("scroll"));
+    // Still under the pointer, so only the scroll can close it.
+    container.scrollTop -= 5;
     await expectRemoved();
   });
 

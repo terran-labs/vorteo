@@ -3,7 +3,6 @@ import { pluginProviderId } from "@/plugins/settings/routes";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
   buildOpenProjectRoute,
-  buildProjectSettingsRoute,
   buildProviderSettingsRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
@@ -30,10 +29,6 @@ export function openHostOverview(serverId: string): void {
   router.push(buildSettingsHostSectionRoute(serverId, "host"));
 }
 
-export function openProjectSettings(serverId: string, projectId: string): void {
-  router.push(buildProjectSettingsRoute(serverId, projectId));
-}
-
 /** Opens Accounts & profiles with the provider expanded in place. */
 export function openProviderSettings(providerType: string): void {
   router.push(buildProviderSettingsRoute(providerType));
@@ -52,9 +47,9 @@ export function returnFromSettings(view: SettingsView): void {
     // A bundled provider's screens open from its card in Accounts; other plugins keep their place.
     parent = buildSettingsSectionRoute(pluginProviderId(view.pluginId) ? "accounts" : "projects");
   }
-  if (view.kind === "project") parent = buildSettingsSectionRoute("projects");
-  // A folder's settings open from the sidebar: closing them returns there, not to Settings.
-  if (view.kind === "folder") {
+  // A folder's or project's settings open from the sidebar: closing them returns there, not to
+  // Settings.
+  if (view.kind === "folder" || view.kind === "project") {
     if (router.canGoBack()) router.back();
     else if (!navigateToLastWorkspace()) router.replace(buildOpenProjectRoute());
     return;

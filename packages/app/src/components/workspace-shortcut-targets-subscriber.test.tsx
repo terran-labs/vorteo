@@ -259,7 +259,6 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
       { serverId: "srv", workspaceId: "ws-needs-input" },
       { serverId: "srv", workspaceId: "ws-running-new" },
       { serverId: "srv", workspaceId: "ws-running-old" },
-      { serverId: "srv", workspaceId: "ws-done" },
     ]);
   });
 
@@ -270,11 +269,11 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
       useSessionStore.getState().initializeSession("host-b", null as unknown as DaemonClient);
       seedRuntimeWorkspaces(
         "host-a",
-        new Map([["a-1", workspaceDescriptor({ id: "a-1", name: "Host A" })]]),
+        new Map([["a-1", workspaceDescriptor({ id: "a-1", name: "Host A", status: "running" })]]),
       );
       seedRuntimeWorkspaces(
         "host-b",
-        new Map([["b-1", workspaceDescriptor({ id: "b-1", name: "Host B" })]]),
+        new Map([["b-1", workspaceDescriptor({ id: "b-1", name: "Host B", status: "running" })]]),
       );
       useSessionStore.getState().setHasHydratedWorkspaces("host-a", true);
       useSessionStore.getState().setHasHydratedWorkspaces("host-b", true);

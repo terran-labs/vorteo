@@ -43,9 +43,10 @@ function workspaceRow(page: Page) {
   return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`);
 }
 
+/** The width the row gives the title. A long title fades at this box's edge, so its text is wider. */
 async function titleWidth(row: Locator) {
   return row
-    .getByText(TITLE, { exact: true })
+    .getByTestId(/^sidebar-workspace-title-.*-clip$/)
     .evaluate((element) => element.getBoundingClientRect().width);
 }
 

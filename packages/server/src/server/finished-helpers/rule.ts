@@ -13,7 +13,7 @@ export interface HelperThread {
   ownerTookPart: boolean;
   /** Vorteo's shared rule for a finished worker, as Clear finished uses it. */
   hold: WorkerHold | null;
-  /** Its result was dealt with. See `resultHandled` for what counts, and when. */
+  /** The thread that started it handled its result. See `resultHandled` for what counts. */
   resultHandled: boolean;
   /** How its last turn ended. Undefined when this daemon did not see it end. */
   lastTurn: "completed" | "canceled" | "failed" | undefined;

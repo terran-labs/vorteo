@@ -15,7 +15,7 @@ import {
   type TreeState,
 } from "./tree-wire";
 
-/** A Project with a Space on the daemon being set up, as the existing sidebar keys and names it. */
+/** A Project on the daemon being set up, with or without a Space, as the existing sidebar keys and names it. */
 export interface SetupProject {
   key: string;
   name: string;

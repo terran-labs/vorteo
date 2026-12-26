@@ -107,6 +107,10 @@ import type { MessageReceipts } from "./message-receipts/index.js";
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import {
+  GraphPracticeSession,
+  type SessionGraphPractice,
+} from "./session/graph-runs/graph-practice-session.js";
 import { GraphRunSession, type SessionGraphRuns } from "./session/graph-runs/graph-run-session.js";
 import {
   SavedGraphSession,
@@ -827,6 +831,8 @@ export interface SessionOptions {
   graphRuns?: SessionGraphRuns | null;
   /** The saved graphs themselves, and null at the same time. */
   savedGraphs?: SessionSavedGraphs | null;
+  /** Practice mode of Factory's projects, and null at the same time. */
+  graphPractice?: SessionGraphPractice | null;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
@@ -1298,6 +1304,7 @@ export class Session {
   private readonly agentConfigSession: AgentConfigSession;
   private readonly graphRunSession: GraphRunSession;
   private readonly savedGraphSession: SavedGraphSession;
+  private readonly graphPracticeSession: GraphPracticeSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
@@ -1633,6 +1640,12 @@ export class Session {
     });
     this.savedGraphSession = new SavedGraphSession({
       runs: options.savedGraphs,
+      reply: (message) => this.delivery.reply(message),
+      isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
+      logger: this.sessionLogger,
+    });
+    this.graphPracticeSession = new GraphPracticeSession({
+      practice: options.graphPractice,
       reply: (message) => this.delivery.reply(message),
       isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
       logger: this.sessionLogger,
@@ -3639,9 +3652,45 @@ export class Session {
             refuse,
           );
       }
+      case "sidebar.state.back_up.request":
+      case "project.list_archived.request":
+        return this.handleProjectMigrationRequest(msg);
       default:
         return undefined;
     }
+  }
+
+  /** What moving projects into folders needs of a Host. Both are the owner's app's alone. */
+  private async handleProjectMigrationRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "sidebar.state.back_up.request" | "project.list_archived.request" }
+    >,
+  ): Promise<void> {
+    if (!this.isOwnerAppAsOwner())
+      throw new Error("Only the owner's app can move projects into folders");
+    const { requestId } = msg;
+    if (msg.type === "sidebar.state.back_up.request") {
+      if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
+      const fileName = await this.sidebarState.backUpBeforeProjects();
+      this.emit({ type: "sidebar.state.back_up.response", payload: { requestId, fileName } });
+      return;
+    }
+    const projects = (await this.projectRegistry.list()).flatMap((project) =>
+      project.archivedAt === null
+        ? []
+        : [
+            {
+              projectId: project.projectId,
+              projectKey: project.projectKey,
+              name: project.customName ?? project.displayName,
+              rootPath: project.rootPath,
+              archivedAt: project.archivedAt,
+              internal: Boolean(project.systemProject || project.factoryInstallation),
+            },
+          ],
+    );
+    this.emit({ type: "project.list_archived.response", payload: { requestId, projects } });
   }
 
   private dispatchSystemProjectMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -5090,6 +5139,9 @@ export class Session {
       case "graph.save.request":
       case "graph.get_statistics.request":
         return this.savedGraphSession.handle(msg);
+      case "graph.practice.get.request":
+      case "graph.practice.set.request":
+        return this.graphPracticeSession.handle(msg);
       default:
         return undefined;
     }
@@ -14865,12 +14917,14 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "provider.usage.changed",
   "graph.run.changed",
   "graph.changed",
+  "graph.practice.changed",
 ]);
 
 /** Told only to a connection that `canUseGraphRuns` admits. */
 const OWNER_APP_EVENTS: ReadonlySet<SessionEventSubscription> = new Set([
   "graph.run.changed",
   "graph.changed",
+  "graph.practice.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
@@ -14909,6 +14963,7 @@ function legacyWantsEvent(
     case "provider.usage.changed":
     case "graph.run.changed":
     case "graph.changed":
+    case "graph.practice.changed":
       return false;
     default:
       return true;

@@ -14,6 +14,7 @@ const picker = vi.hoisted(() => ({
   setProfile: (_id: string) => {},
   lastUsedProfile: undefined as string | undefined,
   libraryLoading: false,
+  readyAccounts: undefined as readonly string[] | undefined,
   library: undefined as
     | {
         defaultProfileId: string;
@@ -39,6 +40,7 @@ vi.mock("@/agent-profiles", async (importOriginal) => {
         id: profile.id,
         name: profile.name,
         provider: profile.provider,
+        readyAccounts: picker.readyAccounts,
         modelId: "fable-5.2",
         icon: "",
         color: "",
@@ -136,13 +138,14 @@ vi.mock("expo-router", () => {
 
 import { DraftAgentControls } from "./index";
 
-function Draft() {
+function Draft({ settingsChanged = false }: { settingsChanged?: boolean }) {
   const [provider, setProvider] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | undefined>();
   picker.setProvider = setProvider;
   picker.setProfile = setProfileId;
   const props = {
     selectedProfileId: profileId,
+    settingsChanged,
     providerDefinitions: [],
     selectedProvider: provider,
     modeOptions: [],
@@ -185,6 +188,7 @@ beforeEach(() => {
   picker.lastUsedProfile = undefined;
   picker.library = undefined;
   picker.libraryLoading = false;
+  picker.readyAccounts = undefined;
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -225,4 +229,30 @@ it("starts on a remembered profile whose earlier ID is only in the shared librar
 
   expect(picker.applyProfile).toHaveBeenCalledWith(plannerId, {});
   expect(picker.applyAccountDefaults).not.toHaveBeenCalled();
+});
+
+it("starts on the remembered profile once its account is ready", async () => {
+  picker.lastUsedProfile = "shared-profile/claude/planner";
+  picker.readyAccounts = [];
+  await act(async () => root.render(<Draft />));
+  expect(picker.applyProfile).not.toHaveBeenCalled();
+
+  picker.readyAccounts = ["claude-home"];
+  await act(async () => root.render(<Draft />));
+
+  expect(picker.applyProfile).toHaveBeenCalledWith("shared-profile/claude/planner", {});
+});
+
+it("keeps settings changed elsewhere while the remembered profile waited", async () => {
+  picker.lastUsedProfile = "shared-profile/claude/planner";
+  picker.readyAccounts = [];
+  await act(async () => root.render(<Draft />));
+
+  // The command center can set the draft's model without going through this menu.
+  await act(async () => picker.setProvider("claude-home"));
+  await act(async () => root.render(<Draft settingsChanged />));
+  picker.readyAccounts = ["claude-home"];
+  await act(async () => root.render(<Draft settingsChanged />));
+
+  expect(picker.applyProfile).not.toHaveBeenCalled();
 });

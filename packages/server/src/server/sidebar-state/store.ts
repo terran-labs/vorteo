@@ -1,4 +1,5 @@
 import { copyFile, readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import type { Logger } from "pino";
 import {
   applySidebarStatePatch,
@@ -517,6 +518,19 @@ export class SidebarStateStore {
     return operation;
   }
 
+  /**
+   * Copies the saved file as `*.before-projects-<time>`, for the owner to go back to after moving
+   * projects into folders. Waits for edits already under way. Null when nothing is saved yet.
+   */
+  backUpBeforeProjects(): Promise<string | null> {
+    const operation = this.pending.then(async () => {
+      if ((await this.load()).state === null) return null;
+      return basename(await this.copyBefore("projects"));
+    });
+    this.pending = operation.catch(() => undefined);
+    return operation;
+  }
+
   /** Renames a workspace's folder while it still has one of the names the set-up derives. */
   renameSpaceFolder(input: {
     folderId: string;
@@ -548,7 +562,7 @@ export class SidebarStateStore {
     const state = applySidebarStatePatch(previous.state ?? emptySidebarState(), patch);
     if (JSON.stringify(state) === JSON.stringify(previous.state)) return previous;
     if (previous.state !== null && isFirstTreeSetup(previous.state, patch))
-      await this.copyBeforeFolders();
+      await this.copyBefore("folders");
     const next = { revision: previous.revision + 1, state };
     await writeJsonFileAtomic(this.file, next);
     this.notifyChanged(next);
@@ -588,13 +602,15 @@ export class SidebarStateStore {
 
   /**
    * The folder sidebar's first set-up adds its tree to a file that has only ever held the
-   * earlier sidebar. The copy, `*.before-folders-<time>`, is that file as it stood.
+   * earlier sidebar. The copy, `*.before-folders-<time>`, is that file as it stood; moving
+   * projects into folders leaves `*.before-projects-<time>`.
    */
-  private async copyBeforeFolders(): Promise<void> {
+  private async copyBefore(change: "folders" | "projects"): Promise<string> {
     const stamp = (this.options.now?.() ?? new Date()).toISOString().replace(/[:.]/gu, "-");
-    const backup = `${this.file}.before-folders-${stamp}`;
+    const backup = `${this.file}.before-${change}-${stamp}`;
     await copyFile(this.file, backup);
-    this.options.logger?.info({ backup }, "Copied sidebar state before the first folder set-up");
+    this.options.logger?.info({ backup, change }, "Copied sidebar state before a one-time change");
+    return backup;
   }
 
   change(change: SidebarStateChange): Promise<SidebarStateSnapshot> {

@@ -716,6 +716,7 @@ export const en = {
     },
   },
   agentControls: {
+    offline: "Reconnect to this environment to select a profile",
     provider: {
       fallback: "Provider",
       select: "Select agent provider",
@@ -1792,7 +1793,7 @@ export const en = {
       actions: {
         exitFocusMode: "Exit focus mode",
         newTab: "New tab",
-        newAgent: "New thread",
+        newAgent: "New thread in a tab",
         newTerminal: "New terminal",
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",
@@ -2485,11 +2486,16 @@ export const en = {
       faults_other: "{{count}} faults that need attention",
       prompts: {
         tidyTag: "Folders",
-        tidy_one: "Tidy folders? {{count}} folder holds one thread.",
-        tidy_other: "Tidy folders? {{count}} folders hold one thread each.",
+        tidy_one: "Tidy {{count}} folder?",
+        tidy_other: "Tidy {{count}} folders?",
+        tidyDetail_one: "It holds one thread.",
+        tidyDetail_other: "Each holds one thread.",
         agentToolTag: "Agent tool",
-        agentToolVersion: "Update {{tool}} from {{from}} to {{to}} on {{computer}}?",
-        agentTool: "Update {{tool}} on {{computer}}?",
+        agentToolVersion: "Install {{tool}} {{to}}?",
+        agentToolVersionOn: "Install {{tool}} {{to}} on {{computer}}?",
+        agentTool: "Update {{tool}}?",
+        agentToolOn: "Update {{tool}} on {{computer}}?",
+        agentToolDetail: "{{computer}} has {{from}}.",
         appTag: "App",
         faultTag: "Needs attention",
         desktop: "Update the desktop app?",
@@ -2498,7 +2504,9 @@ export const en = {
         desktopFailed: "The desktop app update failed",
         hostUnsupported: "Vorteo is not fully available on {{computer}}",
         modelsTag: "Models",
-        models: "New on {{computer}}: {{models}}",
+        models: "New: {{models}}",
+        modelsOn: "New: {{models}} on {{computer}}",
+        modelsDetail: "Available on {{computer}}.",
         upgrade: "Upgrade",
         review: "Review",
         dismiss: "Dismiss",
@@ -3193,6 +3201,7 @@ export const en = {
       initialPromptRequired: "Initial prompt is required",
       noProviders: "No available providers on the selected host",
       modelDefaultsLoading: "Model defaults are still loading",
+      waitingForModels: "Your message will be sent when the models finish loading.",
       noModelAvailable: "No model is available for the selected provider",
       workspaceDirectoryNotFound: "Thread directory not found",
       hostDisconnected: "Host is not connected",
@@ -3653,6 +3662,8 @@ export const en = {
   },
   staleInterface: {
     title: "This tab is out of date",
+    description:
+      "Vorteo has changed since this tab loaded, so some buttons may not work. Reload when you're ready.",
     reload: "Reload",
   },
   buildQueue: {

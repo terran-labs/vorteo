@@ -139,21 +139,16 @@ test.describe("Model B sidebar shape", () => {
 
       const sidebar = page.getByTestId("sidebar-sessions").filter({ visible: true }).first();
 
-      // The idle workspace lands in the Done bucket; the busy mock-agent workspace
-      // lands in the Working bucket. Each workspace is bucketed independently.
-      await expect(page.getByTestId("sidebar-status-group-done")).toBeVisible({ timeout: 30_000 });
+      // Standard themes hide Idle workspaces from Active; only the busy mock-agent
+      // workspace appears under Working. Each workspace is bucketed independently.
       await expect(page.getByTestId("sidebar-status-group-running")).toBeVisible({
         timeout: 60_000,
       });
-      await expect(workspaceRow(page, idleProject.workspaceId).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      await expect(page.getByTestId("sidebar-status-group-done")).toHaveCount(0);
+      await expect(workspaceRow(page, idleProject.workspaceId)).toHaveCount(0);
       await expect(workspaceRow(page, activeMock.workspaceId).first()).toBeVisible({
         timeout: 60_000,
       });
-      await expect(
-        sidebarRowButton(workspaceRow(page, idleProject.workspaceId).first()),
-      ).toHaveAccessibleName(`${idleProject.projectDisplayName}, ${idleProject.workspaceName}`);
       await expect(
         sidebarRowButton(workspaceRow(page, activeMock.workspaceId).first()),
       ).toHaveAccessibleName(/Working$/);
@@ -162,20 +157,15 @@ test.describe("Model B sidebar shape", () => {
       // the status view.
       await expect(sidebar.locator('[data-testid^="workspace-tab-"]')).toHaveCount(0);
 
-      // The busy workspace is grouped under Working, the idle one under Done:
-      // changing one workspace's status moved only that row.
+      // The busy workspace is grouped under Working, and the idle one stays out of Active.
       const workingRows = page.getByTestId("sidebar-status-group-rows-running");
-      const doneRows = page.getByTestId("sidebar-status-group-rows-done");
       await expect(
         workingRows.getByTestId(`sidebar-workspace-row-${getServerId()}:${activeMock.workspaceId}`),
       ).toBeVisible({ timeout: 60_000 });
       await expect(
-        doneRows.getByTestId(`sidebar-workspace-row-${getServerId()}:${idleProject.workspaceId}`),
-      ).toBeVisible({ timeout: 30_000 });
-      // The busy workspace is NOT also sitting in the Done bucket — only its own
-      // row moved.
-      await expect(
-        doneRows.getByTestId(`sidebar-workspace-row-${getServerId()}:${activeMock.workspaceId}`),
+        workingRows.getByTestId(
+          `sidebar-workspace-row-${getServerId()}:${idleProject.workspaceId}`,
+        ),
       ).toHaveCount(0);
     } finally {
       await idleProject.cleanup();

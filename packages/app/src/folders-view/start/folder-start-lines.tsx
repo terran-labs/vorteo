@@ -9,13 +9,11 @@ export function FolderStartLines(props: {
   isolation: "local" | "worktree";
   multiplicity: boolean;
   folderModeLost: boolean;
-  projectScreensShown?: boolean;
 }) {
   const lines = folderStartLines({
     folderStart: props.folderStart,
     createsWorktree: !props.multiplicity || props.isolation === "worktree",
     folderModeLost: props.folderModeLost,
-    projectScreensShown: props.projectScreensShown,
   });
   if (lines.length === 0) return null;
   return (
@@ -32,6 +30,8 @@ export function FolderStartLines(props: {
 const styles = StyleSheet.create((theme) => ({
   lines: {
     gap: theme.spacing[1],
+    // The same left edge as the sheet's title and controls.
+    paddingHorizontal: theme.spacing[4],
   },
   line: {
     color: theme.colors.foregroundMuted,

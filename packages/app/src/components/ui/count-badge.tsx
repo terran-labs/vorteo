@@ -6,6 +6,8 @@ import { MarkHint, type MarkExplanation } from "@/components/ui/mark-hint";
 export interface CompactCountBadgeLayout {
   compact: boolean;
   narrow: boolean;
+  /** Render as plain tabular text with no chip background (standard-theme card headers and tiles). */
+  plain?: boolean;
   /** Measured horizontal budget available to the metadata/triage strip inside CardDisclosure. */
   availableWidth?: number;
   /** Measured width of CardDisclosure itself (used to drop muted suffix before squeezing titles). */
@@ -38,10 +40,11 @@ export function CountBadge({
 }) {
   const layout = useContext(CompactCountBadgeContext);
   const compact = compactProp ?? layout.compact;
-  const visibleLabel = layout.narrow ? (narrowLabel ?? label) : label;
+  const plain = compact || layout.plain === true;
+  const visibleLabel = layout.narrow && layout.plain ? (narrowLabel ?? label) : label;
   if (count === 0 || label === "0") return null;
   const badge = (
-    <View style={[styles.badge, compact && styles.compact]} testID={testID}>
+    <View style={[styles.badge, plain && styles.compact]} testID={testID}>
       <Text
         style={[styles.text, compact && styles.compactText]}
         accessibilityLabel={accessibilityLabel}
@@ -73,5 +76,9 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: "transparent",
   },
   compactText: { textAlign: "center", flexShrink: 1 },
-  text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  text: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontVariant: ["tabular-nums"],
+  },
 }));

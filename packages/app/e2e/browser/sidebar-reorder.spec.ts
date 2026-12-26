@@ -687,23 +687,14 @@ async function expectStatusBucketsRetainActiveOverflow(
 ) {
   const { rows } = compactProjectRows(page, seed);
   await selectSidebarStatusGrouping(page);
-  const done = page.getByTestId("sidebar-status-group-rows-done");
-  const doneRows = done.locator('[data-testid^="global-pinned-workspace-"]');
-  await expect(doneRows).toHaveCount(7);
-  await revealWorkspaces(done, "Show more");
-  await expect(doneRows).toHaveCount(12);
+  // Standard themes omit the Idle (done) bucket from Active threads.
+  await expect(page.getByTestId("sidebar-status-group-done")).toHaveCount(0);
   await seed.client.sendAgentMessage(agent.id, "status overflow");
   await seed.client.waitForFinish(agent.id, 15_000);
-  await expect(
-    page
-      .getByTestId("sidebar-status-group-rows-attention")
-      .getByText("Oldest workspace", { exact: true }),
-  ).toBeVisible();
-  await expect(doneRows).toHaveCount(11);
+  const attention = page.getByTestId("sidebar-status-group-rows-attention");
+  await expect(attention.getByText("Oldest workspace", { exact: true })).toBeVisible();
   await seed.client.clearWorkspaceAttention(seed.workspaceId);
-  await expect(doneRows).toHaveCount(12);
-  await revealWorkspaces(done, "Show less");
-  await expect(doneRows).toHaveCount(7);
+  await expect(attention.getByText("Oldest workspace", { exact: true })).toHaveCount(0);
   const activeAgents: Array<{ id: string }> = [];
   for (const workspaceId of ids.slice(0, 8)) {
     activeAgents.push(
@@ -721,11 +712,10 @@ async function expectStatusBucketsRetainActiveOverflow(
     activeAgents.map((item) => seed.client.sendAgentMessage(item.id, "active bucket")),
   );
   await Promise.all(activeAgents.map((item) => seed.client.waitForFinish(item.id, 15_000)));
-  const attention = page.getByTestId("sidebar-status-group-rows-attention");
   await expect(attention.locator('[data-testid^="sidebar-workspace-row-"]')).toHaveCount(8);
   await expect(attention.getByLabel("Show more", { exact: true })).toHaveCount(0);
   for (const workspaceId of ids.slice(0, 8)) await seed.client.clearWorkspaceAttention(workspaceId);
-  await expect(doneRows).toHaveCount(7);
+  await expect(page.getByTestId("sidebar-status-group-done")).toHaveCount(0);
   await selectSidebarProjectGrouping(page);
   await expectWorkspaceOrder(rows, ids.slice(0, 7));
 }
@@ -742,7 +732,7 @@ test("compact groups retain active overflow and reveal the current ordered rows"
       expectActiveOverflowTransitions(page, fixture));
     await test.step("Reveal follows current sort and survives collapse", () =>
       expectRevealSurvivesSortingAndCollapse(page, fixture));
-    await test.step("Status reveals Done rows and keeps every active row", () =>
+    await test.step("Status hides Idle rows and keeps every active row", () =>
       expectStatusBucketsRetainActiveOverflow(page, fixture));
   } finally {
     await fixture.seed.cleanup();

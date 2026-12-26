@@ -72,6 +72,7 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string) =>
       ({
+        "composer.attachments.openImage": "Open image",
         "message.attachments.closeImage": "Close image",
         "message.attachments.dismissImage": "Dismiss image",
         "message.attachments.imageLoadFailed": "Couldn't load image",
@@ -275,5 +276,15 @@ describe("AttachmentLightbox", () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("mounts as a named modal dialog inside #overlay-root on web", () => {
+    render(<AttachmentLightbox source={attachmentSource} onClose={vi.fn()} />);
+
+    const portal = queryByTestId("attachment-lightbox-portal");
+    expect(portal?.parentElement?.id).toBe("overlay-root");
+    expect(portal?.getAttribute("role")).toBe("dialog");
+    expect(portal?.getAttribute("aria-modal")).toBe("true");
+    expect(portal?.getAttribute("aria-label")).toBe("Open image");
   });
 });

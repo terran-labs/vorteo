@@ -1,12 +1,21 @@
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useCallback, useId, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { StreamColumnWidthContext, StreamContentLeftContext } from "./column-width";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING } from "@/styles/theme";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { CardColumn } from "./card-column";
 import { persistAppSettings, useSettings } from "@/hooks/use-settings";
 import type { Theme } from "@/styles/theme";
@@ -82,8 +91,8 @@ export function useStreamColumns(
     columnLayoutReducer,
     initialLayout,
   );
-  const onLayout = useCallback((event: LayoutChangeEvent) => {
-    dispatch({ type: "measure", ...event.nativeEvent.layout });
+  const measure = useCallback(({ width, height }: { width: number; height: number }) => {
+    dispatch({ type: "measure", width, height });
   }, []);
   const widths = useMemo(
     () =>
@@ -120,7 +129,7 @@ export function useStreamColumns(
     contentMaxWidth: split || standaloneText ? widths.text : defaultTextWidth,
     containerWidth,
     widths,
-    onLayout,
+    measure,
     onPreview,
     onCommit,
   };
@@ -137,7 +146,7 @@ export function StreamColumns({
   composer?: ReactNode;
   children: [ReactNode, ReactNode];
 }) {
-  const { split, sizedText, widths, onLayout } = layout;
+  const { split, sizedText, widths, measure } = layout;
   const textOffset = layout.standaloneText
     ? Math.max(0, (layout.containerWidth - widths.text) / 2)
     : resolveTextOffset(layout.containerWidth, widths);
@@ -179,13 +188,20 @@ export function StreamColumns({
   const fullscreen = useComposerFullscreen(useComposerEditingSession("chat"));
   const rootRef = useRef<View>(null);
   const [rootSize, setRootSize] = useState<{ width: number; height: number }>();
+  // On web, `onLayout` comes after the first paint, which would show every message at the full
+  // width and then move it into its column.
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    const root = rootRef.current as unknown as HTMLElement | null;
+    if (root) measure({ width: root.offsetWidth, height: root.offsetHeight });
+  }, [measure]);
   const handleRootLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      onLayout(event);
+      measure(event.nativeEvent.layout);
       const { width, height } = event.nativeEvent.layout;
       if (height > 0) setRootSize({ width, height });
     },
-    [onLayout],
+    [measure],
   );
   // Re-measured after layout, so a resize that moves the surface also moves the frame.
   const fullscreenFrame = useFullscreenSlotFrame(

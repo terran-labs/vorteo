@@ -277,6 +277,7 @@ export const fr: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Reconnectez-vous à cet environnement pour sélectionner un profil",
     provider: {
       fallback: "Fournisseur",
       select: "Choisir le fournisseur d’agent",
@@ -1284,7 +1285,7 @@ export const fr: TranslationResources = {
       actions: {
         exitFocusMode: "Quitter le mode concentration",
         newTab: "Nouvel onglet",
-        newAgent: "Nouveau fil",
+        newAgent: "Nouveau fil dans un onglet",
         newTerminal: "Nouveau terminal",
         preparingTerminal: "Préparation de l’onglet de terminal…",
         preparingTerminalTooltip: "Préparation du terminal…",
@@ -2582,6 +2583,7 @@ export const fr: TranslationResources = {
       initialPromptRequired: "Un prompt initial est requis",
       noProviders: "Aucun fournisseur disponible sur l’hôte sélectionné",
       modelDefaultsLoading: "Les valeurs par défaut du modèle sont en cours de chargement",
+      waitingForModels: "Votre message sera envoyé une fois les modèles chargés.",
       noModelAvailable: "Aucun modèle disponible pour le fournisseur sélectionné",
       workspaceDirectoryNotFound: "Répertoire de l’espace de travail introuvable",
       hostDisconnected: "L’hôte n’est pas connecté",
@@ -3034,6 +3036,8 @@ export const fr: TranslationResources = {
   },
   staleInterface: {
     title: "Cet onglet n’est plus à jour",
+    description:
+      "Vorteo a changé depuis le chargement de cet onglet, certains boutons peuvent donc ne pas fonctionner. Rechargez quand vous êtes prêt.",
     reload: "Recharger",
   },
   buildQueue: {

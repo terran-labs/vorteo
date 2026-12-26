@@ -6,6 +6,7 @@ import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-r
 import type { GraphStatistics } from "@getpaseo/protocol/graphs";
 import { refetchAfterPush } from "@/data/push-router";
 import { useFetchQueries, useFetchQuery } from "@/data/query";
+import { createSharedFollow } from "@/data/shared-follow";
 import { i18n } from "@/i18n/i18next";
 import { getHostRuntimeStore, useHostRuntimeConnectionStatuses } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -92,23 +93,12 @@ function followRuns(serverId: string, client: DaemonClient, queryClient: QueryCl
   };
 }
 
-const follows = new WeakMap<DaemonClient, { users: number; stop: () => void }>();
+const share = createSharedFollow<DaemonClient>();
 
 /** Follows a host once however many views show its runs, so a change is asked about once. */
 function shareFollow(serverId: string, queryClient: QueryClient): () => void {
   const client = clientOf(serverId);
-  const follow = follows.get(client) ?? {
-    users: 0,
-    stop: followRuns(serverId, client, queryClient),
-  };
-  follow.users += 1;
-  follows.set(client, follow);
-  return () => {
-    follow.users -= 1;
-    if (follow.users > 0) return;
-    follows.delete(client);
-    follow.stop();
-  };
+  return share(client, queryClient, () => followRuns(serverId, client, queryClient));
 }
 
 function useFollowedHosts(serverIds: readonly string[]): GraphRunHosts {

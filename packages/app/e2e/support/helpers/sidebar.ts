@@ -79,13 +79,19 @@ export function pinnedWorkspaceRow(page: Page, workspaceId: string): Locator {
 }
 
 /**
- * Whether the user can see `locator`. Row actions stay mounted at zero opacity until the row is
- * hovered or focused (bcd8dda7a), which Playwright's visibility check counts as visible.
+ * How strongly the row's menu button is drawn, from 0 to 1. It stays dimmed at rest on purpose
+ * (3132c9e7b), and the opacity sits on a parent, so this multiplies it up the tree.
  */
-export async function isShownToUser(locator: Locator): Promise<boolean> {
-  return locator.evaluate((element) =>
-    element.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
-  );
+export async function workspaceRowMenuStrength(page: Page, workspaceId: string): Promise<number> {
+  return page
+    .getByTestId(`sidebar-workspace-kebab-${getServerId()}:${workspaceId}`)
+    .evaluate((element) => {
+      let strength = 1;
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        strength *= Number(getComputedStyle(node).opacity);
+      }
+      return strength;
+    });
 }
 
 export async function openWorkspaceContextMenu(page: Page, workspaceId: string): Promise<void> {
@@ -155,14 +161,15 @@ export async function expectWorkspaceContextMenuOwnsAttention(page: Page): Promi
   await expect(page.getByTestId("workspace-hover-card")).toHaveCount(0);
 }
 
+/** The row looks as it did before the pointer reached it, when its menu had `restingStrength`. */
 export async function expectWorkspaceRowHoverCleared(
   page: Page,
   workspaceId: string,
+  restingStrength: number,
 ): Promise<void> {
-  const workspaceKey = `${getServerId()}:${workspaceId}`;
   await expect
-    .poll(() => isShownToUser(page.getByTestId(`sidebar-workspace-kebab-${workspaceKey}`)))
-    .toBe(false);
+    .poll(() => workspaceRowMenuStrength(page, workspaceId))
+    .toBeCloseTo(restingStrength, 2);
   await expect(page.getByTestId("workspace-hover-card")).toHaveCount(0);
 }
 

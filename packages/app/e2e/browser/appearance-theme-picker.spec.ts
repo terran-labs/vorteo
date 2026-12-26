@@ -136,10 +136,10 @@ test("routes the browser zoom keys to interface zoom", async ({ page }) => {
   await expect(slider).toHaveValue("100");
   const html = page.locator("html");
   await page.keyboard.press("ControlOrMeta+Equal");
-  await expect(html).toHaveAttribute("data-interface-zoom", "110");
+  await expect(html).toHaveAttribute("data-interface-zoom", "105");
   await page.keyboard.press("ControlOrMeta+Minus");
   await page.keyboard.press("ControlOrMeta+Minus");
-  await expect(html).toHaveAttribute("data-interface-zoom", "90");
+  await expect(html).toHaveAttribute("data-interface-zoom", "95");
   await page.keyboard.press("ControlOrMeta+Digit0");
   await expect(html).toHaveAttribute("data-interface-zoom", "100");
   await expect(slider).toHaveValue("100");
@@ -273,6 +273,8 @@ test("previews compact theme swatches without saving and commits only on activat
   await page.goto("/settings/appearance");
   const root = page.locator("html");
   const card = page.getByTestId("theme-preview-ember");
+  // Plugin themes join the row once loaded and move the built-in ones, so wait for the last of them.
+  await expect(page.getByRole("radio", { name: "Strata Light", exact: true })).toBeVisible();
   await expect(card).toBeVisible();
   await card.hover();
   await expect(page.getByRole("tooltip")).toBeVisible();

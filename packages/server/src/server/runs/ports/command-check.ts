@@ -11,14 +11,16 @@ import { execCommand } from "../../../utils/spawn.js";
 import { buildStringCommandShellInvocation } from "../../../utils/string-command-shell.js";
 import { createProcessSpawner, OUTPUT_TAIL_BYTES } from "../../factory/lean/delivery/adapters.js";
 import { createExternalProcessEnv } from "../../paseo-env.js";
+import { stepKey } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart } from "../engine/driver.js";
 import type { StepLink, Ticket } from "../record/moves.js";
 import type { RunRecordStore } from "../record/store.js";
+import { scheduleTimeout, type Schedule } from "./schedule.js";
 
 interface CheckOptions {
   stepDirectory: RunRecordStore["stepDirectory"];
   report: Pick<RunDriver, "finish" | "trouble">;
-  schedule?: (delayMs: number, expire: () => void) => () => void;
+  schedule?: Schedule;
   /** A check whose output grows past this is ended. */
   maxOutputBytes?: number;
   /** Something went wrong that no caller is waiting to hear about. */
@@ -27,16 +29,9 @@ interface CheckOptions {
 
 const MAX_OUTPUT_BYTES = 100 * 1024 * 1024;
 const LOOK_AT_OUTPUT_MS = 1_000;
-/** A longer delay overflows the timer, which then fires at once. */
-const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
-}
-
-function scheduleTimeout(delayMs: number, expire: () => void) {
-  const timer = setTimeout(expire, Math.min(delayMs, LONGEST_TIMEOUT_MS));
-  return () => clearTimeout(timer);
 }
 
 function checkEnvironment({ run, given }: StepToStart) {
@@ -151,10 +146,6 @@ async function reclaim(path: string) {
 
 const PROCESS_FILE = "process.json";
 
-function ticketKey(runId: string, { place, try: round, attempt }: Ticket) {
-  return JSON.stringify([runId, place, round, attempt]);
-}
-
 export function createCheckRunner({
   stepDirectory,
   report,
@@ -173,7 +164,7 @@ export function createCheckRunner({
       throw new TypeError("Expected a check command.");
     }
     const { runId } = run;
-    const key = ticketKey(runId, ticket);
+    const key = stepKey(runId, ticket);
     const link: StepLink = { kind: "command" };
     if (closed || running.has(key)) return link;
 
@@ -277,7 +268,7 @@ export function createCheckRunner({
   }
 
   async function stop(ticket: Ticket, runId: string): Promise<void> {
-    const cancel = running.get(ticketKey(runId, ticket));
+    const cancel = running.get(stepKey(runId, ticket));
     if (cancel) return cancel();
     // The daemon that started this check may have died before it could end it.
     try {

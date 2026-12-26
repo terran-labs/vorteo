@@ -1,12 +1,14 @@
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { Button } from "@/components/ui/button";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { isNative, isWeb } from "@/constants/platform";
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
+import type { Theme } from "@/styles/theme";
 import {
   canResend,
   unsavedAnswerKey,
@@ -101,26 +103,73 @@ export function AnswerWhereaboutsNote({
   return <Text style={stuck && styles.stuck}>{`${separator}${text}`}</Text>;
 }
 
-/** One quiet line per answer the Host has not confirmed, under the questions still waiting. */
-export function AnswersOnTheirWay({ scope }: { scope?: AnswerScope }) {
+const ThemedSpinner = withUnistyles(LoadingSpinner);
+const accentSpinnerColor = (theme: Theme) => ({ color: theme.colors.accent });
+const mutedSpinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+/** Compact decorative animated spinner shown beside an in-flight status label. */
+export function AnswerProgressSpinner({
+  size = 12,
+  accent = false,
+}: {
+  size?: number;
+  accent?: boolean;
+}) {
+  return (
+    <View
+      accessible={false}
+      aria-hidden
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <ThemedSpinner
+        size={size}
+        prominent
+        uniProps={accent ? accentSpinnerColor : mutedSpinnerColor}
+      />
+    </View>
+  );
+}
+
+/** One line per answer the Host has not confirmed, with an animated spinner while in flight. */
+export function AnswersOnTheirWay({
+  scope,
+  centered = false,
+}: {
+  scope?: AnswerScope;
+  /** Renders as calm centered status cards inside an otherwise empty workspace. */
+  centered?: boolean;
+}) {
   const entries = useAnswersOnTheirWay(scope);
   if (entries.length === 0) return null;
   return (
-    <View style={styles.list} accessibilityLiveRegion="polite" testID="open-questions-sending">
-      {entries.map((entry) => (
-        <View
-          key={`${entry.serverId}:${entry.agentId}:${entry.questionId}`}
-          style={styles.row}
-          testID={`open-question-sending-${entry.questionId}`}
-        >
-          <Text style={styles.question} numberOfLines={1}>
-            {entry.open.question}
-          </Text>
-          <Text style={styles.answer} numberOfLines={1}>
-            {[progressLabel(entry), entry.shown?.answer].filter(Boolean).join(" · ")}
-          </Text>
-        </View>
-      ))}
+    <View
+      style={[styles.list, centered && styles.listCentered]}
+      accessibilityLiveRegion="polite"
+      testID="open-questions-sending"
+    >
+      {entries.map((entry) => {
+        const status = progressLabel(entry);
+        return (
+          <View
+            key={`${entry.serverId}:${entry.agentId}:${entry.questionId}`}
+            style={[styles.row, centered && styles.rowCentered]}
+            testID={`open-question-sending-${entry.questionId}`}
+          >
+            <View style={styles.spinnerSlot}>
+              <AnswerProgressSpinner size={15} accent />
+            </View>
+            <View style={styles.rowText}>
+              <Text style={styles.question} numberOfLines={1}>
+                {entry.open.question}
+              </Text>
+              <Text style={styles.answer} numberOfLines={1}>
+                {[status, entry.shown?.answer].filter(Boolean).join(" · ")}
+              </Text>
+            </View>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -174,8 +223,35 @@ export function UnsavedAnswerNotice({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  list: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },
-  row: { paddingHorizontal: theme.spacing[3] },
+  list: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
+  listCentered: {
+    width: "100%",
+    maxWidth: 440,
+    paddingTop: theme.spacing[2],
+    paddingBottom: 0,
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1.5],
+  },
+  rowCentered: {
+    backgroundColor: theme.colors.surface1,
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.appearance ? "transparent" : theme.colors.controlBorder,
+    paddingHorizontal: theme.spacing[3.5],
+    paddingVertical: theme.spacing[2],
+  },
+  spinnerSlot: {
+    width: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  rowText: { flex: 1, minWidth: 0, gap: 2 },
   question: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   answer: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
   notice: {

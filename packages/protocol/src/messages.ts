@@ -211,6 +211,13 @@ import {
   AgentContextGetBreakdownResponseSchema,
 } from "./agent-context.js";
 import {
+  GraphPracticeChangedMessageSchema,
+  GraphPracticeGetRequestSchema,
+  GraphPracticeGetResponseSchema,
+  GraphPracticeSetRequestSchema,
+  GraphPracticeSetResponseSchema,
+} from "./graph-practice.js";
+import {
   GraphRunChangedMessageSchema,
   GraphRunGetRequestSchema,
   GraphRunGetResponseSchema,
@@ -2754,6 +2761,43 @@ export const SidebarStateChangeResponseSchema = z.object({
   type: z.literal("sidebar.state.change.response"),
   payload: z.object({ requestId: z.string(), snapshot: SidebarStateSnapshotSchema }),
 });
+// COMPAT(projectMigration): added 2026-12-24; send these two only when
+// `features.projectMigration` is advertised. Both answer the owner's app only.
+/** Copies the stored sidebar beside itself, before projects are moved into folders. */
+export const SidebarStateBackUpRequestSchema = z.object({
+  type: z.literal("sidebar.state.back_up.request"),
+  requestId: z.string(),
+});
+export const SidebarStateBackUpResponseSchema = z.object({
+  type: z.literal("sidebar.state.back_up.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** The copy's file name, without its directory; null when nothing is stored yet. */
+    fileName: z.string().nullable(),
+  }),
+});
+/** The archived projects of this daemon, which no other message lists. */
+export const ProjectListArchivedRequestSchema = z.object({
+  type: z.literal("project.list_archived.request"),
+  requestId: z.string(),
+});
+export const ProjectListArchivedResponseSchema = z.object({
+  type: z.literal("project.list_archived.response"),
+  payload: z.object({
+    requestId: z.string(),
+    projects: z.array(
+      z.object({
+        projectId: z.string(),
+        projectKey: z.string().nullable(),
+        name: z.string(),
+        rootPath: z.string(),
+        archivedAt: z.string(),
+        /** Vorteo's or Factory's own record, which stays a project. */
+        internal: z.boolean(),
+      }),
+    ),
+  }),
+});
 export const SidebarStateChangedMessageSchema = z.object({
   type: z.literal("sidebar.state.changed"),
   payload: z.object({
@@ -4862,6 +4906,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "graph.run.changed",
   // COMPAT(savedGraphs): added 2026-12-24; request only when the host advertises it.
   "graph.changed",
+  // COMPAT(graphPractice): added 2026-12-25; request only when the host advertises it.
+  "graph.practice.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5004,6 +5050,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentSkillsSaveSelectionRequestSchema,
   AgentSkillsImportLegacySelectionRequestSchema,
   SidebarStateReadRequestSchema,
+  SidebarStateBackUpRequestSchema,
+  ProjectListArchivedRequestSchema,
   SidebarStateChangeRequestSchema,
   GetDaemonConfigRequestMessageSchema,
   SetDaemonConfigRequestMessageSchema,
@@ -5088,6 +5136,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   GraphCheckRequestSchema,
   GraphSaveRequestSchema,
   GraphGetStatisticsRequestSchema,
+  GraphPracticeGetRequestSchema,
+  GraphPracticeSetRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -5800,6 +5850,8 @@ export const ServerInfoStatusPayloadSchema = z
         threadSpots: z.boolean().optional(),
         // COMPAT(folderPlacesPerMachine): added 2026-12-23; gate `folderPlacesByServer` writes until the daemon floor includes them; drop after 2027-06-23.
         folderPlacesPerMachine: z.boolean().optional(),
+        // COMPAT(projectMigration): added 2026-12-24; gate the sidebar backup and the archived project list until the daemon floor includes them; drop after 2027-06-24.
+        projectMigration: z.boolean().optional(),
         // COMPAT(archiveLossCheck): added 2026-12-22; gate the archive inspection until the daemon floor includes it.
         archiveLossCheck: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
@@ -5875,6 +5927,8 @@ export const ServerInfoStatusPayloadSchema = z
         graphRuns: z.boolean().optional(),
         // COMPAT(savedGraphs): added 2026-12-24; gates the graph.list, get, check, save and get_statistics messages and the graph.changed event.
         savedGraphs: z.boolean().optional(),
+        // COMPAT(graphPractice): added 2026-12-25; gates the graph.practice messages and the graph.practice.changed event.
+        graphPractice: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -10118,6 +10172,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   HubManagementDaemonPermissionsUpdateResponseSchema,
   DiagnosticsResponseSchema,
   SidebarStateReadResponseSchema,
+  SidebarStateBackUpResponseSchema,
+  ProjectListArchivedResponseSchema,
   SidebarStateChangeResponseSchema,
   SidebarStateChangedMessageSchema,
   GetDaemonConfigResponseMessageSchema,
@@ -10155,6 +10211,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   GraphSaveResponseSchema,
   GraphGetStatisticsResponseSchema,
   GraphChangedMessageSchema,
+  GraphPracticeGetResponseSchema,
+  GraphPracticeSetResponseSchema,
+  GraphPracticeChangedMessageSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,

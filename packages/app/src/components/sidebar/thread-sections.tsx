@@ -116,14 +116,18 @@ function useThreadSectionOptions(): SegmentedControlOption<ThreadSection>[] {
  * follows. The icon and word in front give way first where the sidebar, or a large text size,
  * leaves no room for both: they wrap to a second line that the row's height cuts off.
  */
-export function ThreadSectionHeading() {
+export function ThreadSectionHeading({ inline = true }: { inline?: boolean } = {}) {
   const open = useOpenThreadSection();
   const options = useThreadSectionOptions();
   const touch = useVortonTouch();
   const cell = touch ? styles.cellTouch : styles.cell;
   return (
     <View
-      style={[styles.heading, touch ? styles.headingTouch : styles.headingDesktop]}
+      style={[
+        styles.heading,
+        inline && styles.headingSpaced,
+        touch ? styles.headingTouch : styles.headingDesktop,
+      ]}
       testID={THREAD_SECTION_HEADING_ID}
     >
       <View style={cell}>
@@ -154,7 +158,7 @@ export function StickyThreadSectionHeading() {
   if (!pastTopBlock) return null;
   return (
     <View style={styles.sticky} testID="thread-section-sticky">
-      <ThreadSectionHeading />
+      <ThreadSectionHeading inline={false} />
     </View>
   );
 }
@@ -169,6 +173,10 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     paddingLeft: SIDEBAR_ROW_INSET,
     paddingRight: theme.spacing[2],
+  },
+  // Matches the visual breathing room between the collapse-sidebar toolbar button and Dashboard.
+  headingSpaced: {
+    marginTop: theme.docked ? 0 : theme.spacing[2],
   },
   headingDesktop: { height: 36 },
   headingTouch: { height: 44 },

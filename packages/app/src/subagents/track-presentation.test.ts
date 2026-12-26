@@ -617,20 +617,16 @@ describe("buildSubagentHeaderSummary & bulk archive eligibility", () => {
       ["waiting", "28"],
     ]);
     expect(summary.suffix).toBeNull();
-    // Minimized tile clamps to top 2 urgent buckets: never hides 41 failures behind a lone spinner.
+    // Minimized tile clamps to the single top urgent bucket: never hides 41 failures behind a lone spinner.
     expect(selectVisibleTriagePills(summary.pills, true).map((p) => [p.tone, p.label])).toEqual([
       ["failed", "41"],
-      ["running", "1"],
     ]);
-    // The header shows every pill and the done count when open, and only the top two in a tile.
+    // The header shows every pill and the done count when open, and only the top pill in a tile.
     const withDone = { ...summary, suffix: "· 2 done" };
     const open = fitTriageStrip(withDone, { compact: false });
     expect([open.pills.length, open.showSuffix]).toEqual([3, true]);
     const tile = fitTriageStrip(withDone, { compact: true });
-    expect([tile.pills.map((p) => p.tone), tile.showSuffix]).toEqual([
-      ["failed", "running"],
-      false,
-    ]);
+    expect([tile.pills.map((p) => p.tone), tile.showSuffix]).toEqual([["failed"], false]);
   });
 
   it("shows a quiet done count when all workers are cleanly finished, and a suffix when mixed", () => {

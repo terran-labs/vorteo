@@ -387,6 +387,7 @@ export const es: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Vuelve a conectarte a este entorno para seleccionar un perfil",
     provider: {
       fallback: "Proveedor",
       select: "Seleccionar proveedor de agente",
@@ -1386,7 +1387,7 @@ export const es: TranslationResources = {
       actions: {
         exitFocusMode: "Salir del modo de concentración",
         newTab: "Nueva pestaña",
-        newAgent: "Nuevo hilo",
+        newAgent: "Nuevo hilo en una pestaña",
         newTerminal: "Nueva terminal",
         preparingTerminal: "Preparando la pestaña del terminal",
         preparingTerminalTooltip: "Preparando terminal...",
@@ -2684,6 +2685,7 @@ export const es: TranslationResources = {
       initialPromptRequired: "Se requiere aviso inicial",
       noProviders: "No hay proveedores disponibles en el host seleccionado",
       modelDefaultsLoading: "Los valores predeterminados del modelo aún se están cargando",
+      waitingForModels: "Tu mensaje se enviará cuando terminen de cargarse los modelos.",
       noModelAvailable: "No hay ningún modelo disponible para el proveedor seleccionado",
       workspaceDirectoryNotFound: "DirectorioWorkspaceno encontrado",
       hostDisconnected: "Hostno está conectado",
@@ -3135,6 +3137,8 @@ export const es: TranslationResources = {
   },
   staleInterface: {
     title: "Esta pestaña está desactualizada",
+    description:
+      "Vorteo ha cambiado desde que se cargó esta pestaña, así que algunos botones pueden no funcionar. Recarga cuando quieras.",
     reload: "Recargar",
   },
   buildQueue: {

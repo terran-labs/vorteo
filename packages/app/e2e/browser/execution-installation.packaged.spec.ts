@@ -29,6 +29,7 @@ import {
 } from "../../../app/src/utils/host-routes";
 import { sidebarProjectForWorkspace } from "../support/helpers/workspace-ui";
 import { expectComposerVisible, fillComposerDraft } from "../support/helpers/composer";
+import { chooseProfile } from "../support/helpers/model-profile";
 import { test as base, expect, type Page, type Request, type TestInfo } from "@playwright/test";
 import {
   cp,
@@ -5211,166 +5212,71 @@ test("supervisor maintenance is visible and cancellable without offering an init
   expect((await outcome.json()).status).toBe("rejected");
 });
 
-test("new shared project workspace follows the existing profile environment selector", async ({
+test("a new thread starts in a directory the Host lists, and in one it does not list yet", async ({
   page,
-}, info) => {
+}) => {
+  // Names the step that is stuck, instead of the whole test running out of time.
+  page.setDefaultTimeout(20_000);
   const host = await connectInstallationDaemon(config, "host");
-  const dev = await connectInstallationDaemon(config, "container");
-  const membership = { key: `shared-project-${randomUUID()}`, name: "Shared creation project" };
-  const clients = [dev, host];
-  const directories: string[] = [];
+  const listed = path.join(daemons[1]!.paseoHome, "shared-creation");
+  const unlisted = path.join(daemons[1]!.paseoHome, "unlisted-creation");
+  const startPicker = page.getByTestId("new-thread-directory-trigger");
+  const agentsIn = async (directory: string) =>
+    (await host.fetchAgents()).entries.filter(({ agent }) => agent.cwd === directory);
   try {
-    for (const [index, client] of clients.entries()) {
-      const directory = path.join(daemons[index]!.paseoHome, "shared-creation");
-      directories.push(directory);
-      await mkdir(directory, { recursive: true });
-      const created = await client.createWorkspace({
-        source: { kind: "directory", path: directory },
-        title: "Existing member",
-      });
-      if (!created.workspace) throw new Error(created.error ?? "Missing member");
-      await client.setWorkspaceProject({ workspaceId: created.workspace.id, membership });
-    }
-    const twin = { key: `aubos-${randomUUID()}`, name: "AubOS fixture" };
-    const sibling = await host.createWorkspace({
-      source: { kind: "directory", path: directories[1]! },
-      title: "Same directory, different project",
+    await mkdir(listed, { recursive: true });
+    await mkdir(unlisted, { recursive: true });
+    const created = await host.createWorkspace({
+      source: { kind: "directory", path: listed },
+      title: "Existing member",
     });
-    if (!sibling.workspace) throw new Error("Missing sibling");
-    await host.setWorkspaceProject({ workspaceId: sibling.workspace.id, membership: twin });
-    const remote = { key: `remote-${randomUUID()}`, name: "Remote only project" };
-    const remoteDir = path.join(daemons[0]!.paseoHome, "remote-only");
-    await mkdir(remoteDir, { recursive: true });
-    const remoteWorkspace = await dev.createWorkspace({
-      source: { kind: "directory", path: remoteDir },
-      title: "Remote member",
-    });
-    if (!remoteWorkspace.workspace) throw new Error("Missing remote member");
-    await dev.setWorkspaceProject({
-      workspaceId: remoteWorkspace.workspace.id,
-      membership: remote,
-    });
+    if (!created.workspace) throw new Error(created.error ?? "Missing member");
     await page.goto(origin);
     await openOwnerUnlock(page);
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
     await expect(page.getByTestId("installation-password")).not.toBeVisible();
     await withAlternativeMockDefault(page, async () => {
-      await page.goto(`${origin}/new?serverId=${daemons[0]!.serverId}`);
+      await page.goto(`${origin}/new?serverId=${daemons[1]!.serverId}`);
       await expectComposerVisible(page, { timeout: 60_000 });
-      await page.getByTestId("new-workspace-project-picker-trigger").click();
-      await page.getByTestId(`new-workspace-project-picker-option-${membership.key}`).click();
-      await fillComposerDraft(page, "Keep this draft and start it in Host.");
-      await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-      if (info.project.name === "phone")
-        await page.getByTestId("preset-section-environment").click();
-      page.once("dialog", (dialog) => void dialog.accept());
-      await page.getByTestId(`preset-environment-${daemons[1]!.serverId}`).click();
-      await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-      if (info.project.name === "phone") await page.getByTestId("preset-section-account").click();
-      await page.getByTestId("preset-account-mock").click();
-      if (info.project.name === "phone")
-        await expect(page.getByTestId("preset-section-profile")).toHaveAttribute(
-          "aria-label",
-          "3. Profile: Selection baseline",
-        );
-      await page.getByRole("button", { name: "Browser handoff", exact: true }).click();
-      if (info.project.name === "phone")
-        await expect(page.getByTestId("preset-section-profile")).toHaveAttribute(
-          "aria-label",
-          "3. Profile: Browser handoff",
-        );
-      await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toHaveValue(
-        "Keep this draft and start it in Host.",
-      );
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toContainText(
-        membership.name,
-      );
-      await page.getByTestId("new-workspace-project-picker-trigger").click();
-      await expect(
-        page.getByTestId(`new-workspace-project-picker-option-${remote.key}`),
-      ).toBeVisible();
-      await page.getByTestId(`new-workspace-project-picker-option-${twin.key}`).click();
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toContainText(
-        twin.name,
-      );
-      await page.getByTestId("new-workspace-project-picker-trigger").click();
-      await page.getByTestId(`new-workspace-project-picker-option-${membership.key}`).click();
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toContainText(
-        membership.name,
-      );
+      await fillComposerDraft(page, "Start in a listed directory.");
+      await startPicker.click();
+      await page
+        .getByText("shared-creation", { exact: true })
+        .filter({ visible: true })
+        .last()
+        .click();
+      await expect(startPicker).toContainText("shared-creation");
+      await chooseProfile(page, { provider: "mock", profileId: "handoff" });
       await page.getByRole("button", { name: /^(Send message|Create)$/ }).click();
-      await expect
-        .poll(async () => {
-          let count = 0;
-          for (const { agent } of (await host.fetchAgents()).entries) {
-            if (agent.cwd === directories[1]) count += 1;
-          }
-          return count;
-        })
-        .toBe(1);
-
-      const task = (await host.fetchAgents()).entries.find(
-        ({ agent }) => agent.cwd === directories[1],
-      )!.agent;
-      expect(task).toMatchObject({
+      await expect.poll(async () => (await agentsIn(listed)).length).toBe(1);
+      expect((await agentsIn(listed))[0]!.agent).toMatchObject({
         provider: "mock",
         model: "ten-second-stream",
         currentModeId: "load-test",
         profile: { id: "shared-profile/mock/handoff", name: "Browser handoff" },
       });
-      await expect(page.getByTestId("agent-preset-selector")).toHaveAttribute(
-        "aria-label",
-        /^Profile \(Browser handoff,/,
-      );
-      await expect
-        .poll(async () => {
-          let count = 0;
-          for (const item of (await host.fetchWorkspaces()).entries) {
-            if (item.projectMembership?.key === membership.key) count += 1;
-          }
-          return count;
-        })
-        .toBe(2);
-      expect(
-        (await dev.fetchAgents()).entries.filter(({ agent }) => agent.cwd === directories[0]),
-      ).toHaveLength(0);
-      await page.screenshot({
-        path: info.outputPath("shared-project-created.png"),
-        fullPage: true,
-      });
+
       await page.goto(`${origin}/new?serverId=${daemons[1]!.serverId}`);
       await expectComposerVisible(page, { timeout: 60_000 });
-      await page.getByTestId("new-workspace-project-picker-trigger").click();
-      await page.getByTestId(`new-workspace-project-picker-option-${remote.key}`).click();
-      await fillComposerDraft(page, "Create the remote project on Host in my chosen folder.");
-      await page.getByRole("button", { name: /^(Send message|Create)$/ }).click();
-      await expect(page.getByTestId("project-directory-browser")).toBeVisible();
-      await page.getByTestId("project-directory-host-path").fill(directories[1]!);
+      await fillComposerDraft(page, "Start in a directory the Host does not list yet.");
+      // The page has just loaded, and browsing is refused until the Host is connected.
+      await expect(async () => {
+        const browse = page.getByTestId("new-thread-directory-browse");
+        // On a phone the sheet can still be open from the last try, covering the button.
+        if (!(await browse.isVisible())) await startPicker.click({ timeout: 2000 });
+        await browse.click({ timeout: 2000 });
+        await expect(page.getByTestId("project-directory-browser")).toBeVisible({ timeout: 2000 });
+      }).toPass({ timeout: 30_000 });
+      await page.getByTestId("project-directory-host-path").fill(unlisted);
       await page.getByTestId("project-directory-open-path").click();
       await page.getByTestId("project-directory-select").click();
-      await expect
-        .poll(async () => {
-          let count = 0;
-          for (const item of (await host.fetchWorkspaces()).entries) {
-            if (item.projectMembership?.key === remote.key) count += 1;
-          }
-          return count;
-        })
-        .toBe(1);
-      await expect
-        .poll(async () => {
-          let count = 0;
-          for (const { agent } of (await host.fetchAgents()).entries) {
-            if (agent.cwd === directories[1]) count += 1;
-          }
-          return count;
-        })
-        .toBe(2);
+      await expect(startPicker).toContainText("unlisted-creation");
+      await page.getByRole("button", { name: /^(Send message|Create)$/ }).click();
+      await expect.poll(async () => (await agentsIn(unlisted)).length).toBe(1);
     });
   } finally {
     await host.close();
-    await dev.close();
   }
 });
 

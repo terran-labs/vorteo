@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useConversationHighlight, useConversationTargetStore } from "./conversation-target";
-import { Text, View } from "react-native";
+import { type LayoutChangeEvent, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { CardColumnContext } from "@/agent-stream/columns/card-column";
@@ -48,8 +48,9 @@ import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import { formatTimeAgo } from "@/utils/time";
 import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
-import { AnsweredMediaStrip } from "./answer-media-strip";
+import { AnsweredMediaStrip, AnsweredOptionMediaStrip } from "./answer-media-strip";
 import {
+  AnswerProgressSpinner,
   AnswersOnTheirWay,
   UnsavedAnswerNotice,
   AnswerWhereaboutsNote,
@@ -92,16 +93,20 @@ import {
   type QuestionDisclosureTracker,
 } from "./model";
 import { useToggleQuestionPostponed } from "./postpone";
+import { isPostponedRequest } from "./postponed-store";
 import { PostponeButton } from "./postponed-ui";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
 import { deleteQuestion, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
 import { collapseThreadOpenQuestions } from "./single-slot";
-import type { SubThreadQuestions } from "./global-model";
+import type { SubThreadQuestions, ThreadApproval } from "./global-model";
 import {
+  SubThreadOpenApprovals,
   SubThreadOpenQuestions,
   subThreadAnswered,
+  subThreadApprovalModalEntries,
   subThreadModalEntries,
+  useSubThreadApprovals,
   useSubThreadQuestions,
 } from "./sub-thread-questions";
 
@@ -110,6 +115,7 @@ const EMPTY_TASKS: TodoEntry[] = [];
 const HEADING_ICON = <TaskCardIcon kind="question" />;
 /** Shown once every question on the thread has its answer. */
 const ANSWERED_ICON = <TaskCardIcon kind="questionsAnswered" />;
+const SENDING_ACTION_ICON = <AnswerProgressSpinner size={12} accent />;
 const ThemedClockIcon = withUnistyles(Clock);
 const mutedTriageIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const TRIAGE_CLOCK_LEADING = <ThemedClockIcon size={13} uniProps={mutedTriageIcon} />;
@@ -122,35 +128,45 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   const [expanded, setExpanded] = useCardDisclosure("questions");
   const visibleInline = useVisibleInlineQuestionIds(serverId, agentId);
   const dockOverrideIds = useTriageDockOverrideIds(serverId, agentId);
-  const { supported, questions, triageQuestions, tasks, readOnly, agent, workspaces } =
-    useSessionStore(
-      useShallow((state) => {
-        const session = state.sessions[serverId];
-        const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
-        return {
-          supported: session?.serverInfo?.features?.agentQuestions === true,
-          questions: current?.questions ?? EMPTY_QUESTIONS,
-          triageQuestions: current?.triageQuestions ?? EMPTY_QUESTIONS,
-          tasks: current?.tasks ?? EMPTY_TASKS,
-          readOnly: !current || current.archivedAt != null,
-          agent: current,
-          workspaces: session?.workspaces,
-        };
-      }),
-    );
+  const {
+    supported,
+    approvalsSupported,
+    questions,
+    triageQuestions,
+    tasks,
+    readOnly,
+    agent,
+    workspaces,
+  } = useSessionStore(
+    useShallow((state) => {
+      const session = state.sessions[serverId];
+      const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
+      return {
+        supported: session?.serverInfo?.features?.agentQuestions === true,
+        approvalsSupported: session?.serverInfo?.features?.agentCreatedBy === true,
+        questions: current?.questions ?? EMPTY_QUESTIONS,
+        triageQuestions: current?.triageQuestions ?? EMPTY_QUESTIONS,
+        tasks: current?.tasks ?? EMPTY_TASKS,
+        readOnly: !current || current.archivedAt != null,
+        agent: current,
+        workspaces: session?.workspaces,
+      };
+    }),
+  );
   const forgeContext = useMemo(
     () => resolveQuestionForgeContext(agent, workspaces),
     [agent, workspaces],
   );
   const groups = useMemo(() => groupQuestions(questions), [questions]);
-  // Only suppress questions that are already visible inline when this card sits in the
-  // bottom-of-conversation ("inline") dock; left and right sidebars always keep the full list.
+  // Postponed questions stay out of cards and live in the expanded modal only. Also suppress
+  // questions already visible inline when this card sits in the bottom-of-conversation dock.
+  const waiting = useMemo(() => groups.open.filter(isWaitingQuestion), [groups.open]);
   const open = useMemo(
     () =>
       layout === "inline" && visibleInline.size > 0
-        ? groups.open.filter((question) => !visibleInline.has(question.id))
-        : groups.open,
-    [groups.open, layout, visibleInline],
+        ? waiting.filter((question) => !visibleInline.has(question.id))
+        : waiting,
+    [layout, visibleInline, waiting],
   );
   // Keep a docked triage row mounted while the owner has its early-answer composer open in the
   // dock so scrolling the inline timeline into view never drops the active form or focus.
@@ -184,36 +200,67 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   }, [agentId, readOnly, serverId, triageQuestions]);
   const disclosureTrackerRef = useRef<QuestionDisclosureTracker | null>(null);
   const [autoCollapseNonce, setAutoCollapseNonce] = useState(0);
-  // Threads beneath this one lend their questions, so one waiting there opens this card too.
+  // Threads beneath this one lend their questions and owner-facing approvals (including safety
+  // stops), so anything waiting there opens this card too.
   const subThreads = useSubThreadQuestions(serverId, agentId);
+  const subApprovals = useSubThreadApprovals(serverId, agentId);
   const subOpenCount = useMemo(
     () =>
       subThreads.reduce((count, thread) => count + thread.open.filter(isWaitingQuestion).length, 0),
     [subThreads],
   );
-  // A question the owner put off neither opens the card nor keeps it open.
+  const subWaitingApprovals = useMemo(
+    () => subApprovals.filter((approval) => !isPostponedRequest(approval.request)),
+    [subApprovals],
+  );
+  // A question or approval the owner put off neither opens the card nor keeps it open.
   const activeOpenCount =
-    groups.open.filter(isWaitingQuestion).length + triageQuestions.length + subOpenCount;
+    groups.open.filter(isWaitingQuestion).length +
+    triageQuestions.length +
+    subOpenCount +
+    subWaitingApprovals.length;
   // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
   useEffect(() => {
-    const result = nextQuestionDisclosureTransition(disclosureTrackerRef.current, {
-      threadKey: questionDisclosureThreadKey(serverId, agentId),
+    const threadKey = questionDisclosureThreadKey(serverId, agentId);
+    const previousTracker = disclosureTrackerRef.current;
+    const isArrival = !previousTracker || previousTracker.threadKey !== threadKey;
+    const result = nextQuestionDisclosureTransition(previousTracker, {
+      threadKey,
       openCount: activeOpenCount,
-      ready: supported && agent !== undefined,
+      ready: (supported || approvalsSupported) && agent !== undefined,
     });
     disclosureTrackerRef.current = result.tracker;
     if (result.action === "collapse") {
       collapseThreadOpenQuestions();
-      useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId);
-      setAutoCollapseNonce((count) => count + 1);
+      const highlight = useConversationTargetStore.getState().highlight;
+      const keepsPostponedHighlight =
+        isArrival &&
+        highlight?.kind === "question" &&
+        highlight.serverId === serverId &&
+        highlight.agentId === agentId &&
+        groups.open.some((question) => question.id === highlight.id && isPostponed(question));
+      if (!keepsPostponedHighlight) {
+        useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId);
+        setAutoCollapseNonce((count) => count + 1);
+      }
     } else if (result.action === "expand") {
       setExpanded(true);
     }
-  }, [activeOpenCount, agent, agentId, serverId, setExpanded, supported]);
-  const ownCount = open.length + visibleTriage.length + groups.answered.length;
-  if (!supported || ownCount + subThreads.length === 0) {
+  }, [
+    activeOpenCount,
+    agent,
+    agentId,
+    approvalsSupported,
+    groups.open,
+    serverId,
+    setExpanded,
+    supported,
+  ]);
+  const ownCount = groups.open.length + visibleTriage.length + groups.answered.length;
+  const totalCount = ownCount + subThreads.length + subApprovals.length;
+  if ((!supported && subApprovals.length === 0) || totalCount === 0) {
     return null;
   }
   return (
@@ -230,11 +277,109 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       answered={groups.answered}
       subThreads={subThreads}
       subOpenCount={subOpenCount}
+      subApprovals={subApprovals}
+      subWaitingApprovals={subWaitingApprovals}
       tasks={tasks}
       readOnly={readOnly}
       forgeContext={forgeContext}
     />
   );
+}
+
+function buildQuestionsHeadingAction(input: {
+  hasUnanswered: boolean;
+  postponedCount: number;
+  answeredCount: number;
+  sendingCount: number;
+  onOpenModal: () => void;
+}): ReactNode {
+  if (input.hasUnanswered) {
+    return (
+      <TaskCardAction
+        iconOnly
+        leftIcon={Maximize2}
+        onPress={input.onOpenModal}
+        accessibilityLabel="Expand open questions"
+        tooltipDescription="Open in full-screen focus view"
+        testID="open-questions-expand"
+      />
+    );
+  }
+  if (input.postponedCount > 0) {
+    return (
+      <TaskCardAction
+        onPress={input.onOpenModal}
+        leftIcon={input.sendingCount > 0 ? SENDING_ACTION_ICON : undefined}
+        accessibilityLabel={`Show ${input.postponedCount} postponed ${
+          input.postponedCount === 1 ? "question" : "questions"
+        }`}
+        testID="open-questions-postponed-open"
+      >
+        {input.sendingCount > 0 ? "Sending…" : `Postponed (${input.postponedCount})`}
+      </TaskCardAction>
+    );
+  }
+  if (input.answeredCount > 0) {
+    return (
+      <TaskCardAction
+        onPress={input.onOpenModal}
+        leftIcon={input.sendingCount > 0 ? SENDING_ACTION_ICON : undefined}
+        accessibilityLabel={`Show ${input.answeredCount} answered ${
+          input.answeredCount === 1 ? "question" : "questions"
+        }`}
+        testID="open-questions-answered-open"
+      >
+        {input.sendingCount > 0 ? "Sending…" : `Answered (${input.answeredCount})`}
+      </TaskCardAction>
+    );
+  }
+  return null;
+}
+
+/**
+ * Handles one-shot question deep links for a thread: expands the card for waiting/triage questions
+ * and opens the full view for postponed ones, keyed by `requestId` so expiry, repeat clicks, and
+ * later postpones never re-trigger or drop the opened modal.
+ */
+function useQuestionDeepLink({
+  serverId,
+  agentId,
+  open,
+  triageQuestions,
+  allOpen,
+  setExpanded,
+  onOpenPostponed,
+}: {
+  serverId: string;
+  agentId: string;
+  open: readonly AgentQuestion[];
+  triageQuestions: readonly AgentQuestion[];
+  allOpen: readonly AgentQuestion[];
+  setExpanded: (update: SupportingCardUpdate) => void;
+  onOpenPostponed: (questionId: string) => void;
+}): string | null {
+  const target = useConversationHighlight(serverId, agentId);
+  const rawFocusedId = target?.kind === "question" ? target.id : null;
+  const focusedIsCardOpen =
+    rawFocusedId !== null &&
+    (open.some((question) => question.id === rawFocusedId) ||
+      triageQuestions.some((question) => question.id === rawFocusedId));
+  const focusedIsPostponed =
+    rawFocusedId !== null &&
+    allOpen.some((question) => question.id === rawFocusedId && isPostponed(question));
+  const handledRequestIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!target || target.kind !== "question") return;
+    if (handledRequestIdRef.current === target.requestId) return;
+    if (focusedIsCardOpen) {
+      handledRequestIdRef.current = target.requestId;
+      setExpanded(true);
+    } else if (focusedIsPostponed) {
+      handledRequestIdRef.current = target.requestId;
+      onOpenPostponed(target.id);
+    }
+  }, [focusedIsCardOpen, focusedIsPostponed, onOpenPostponed, setExpanded, target]);
+  return focusedIsCardOpen ? rawFocusedId : null;
 }
 
 function OpenQuestionsContent({
@@ -250,6 +395,8 @@ function OpenQuestionsContent({
   answered,
   subThreads,
   subOpenCount,
+  subApprovals,
+  subWaitingApprovals,
   tasks,
   readOnly,
   forgeContext,
@@ -267,6 +414,9 @@ function OpenQuestionsContent({
   /** Threads beneath this one with questions; theirs follow this thread's own. */
   subThreads: readonly SubThreadQuestions[];
   subOpenCount: number;
+  /** Owner-facing approvals (including safety stops) from threads beneath this one. */
+  subApprovals: readonly ThreadApproval[];
+  subWaitingApprovals: readonly ThreadApproval[];
   tasks: TodoEntry[];
   readOnly: boolean;
   forgeContext?: QuestionForgeContext | null;
@@ -275,21 +425,34 @@ function OpenQuestionsContent({
     setExpanded(!expanded);
   }, [expanded, setExpanded]);
   const [modalOpen, setModalOpen] = useState(false);
-  const openModal = useCallback(() => setModalOpen(true), []);
-  const closeModal = useCallback(() => setModalOpen(false), []);
+  const [modalFocusedKey, setModalFocusedKey] = useState<string | null>(null);
+  const openPostponedInModal = useCallback((questionId: string) => {
+    setModalFocusedKey(questionId);
+    setModalOpen(true);
+  }, []);
   // "Open" in the global card lands here with its question expanded and highlighted (#660).
-  const target = useConversationHighlight(serverId, agentId);
-  const rawFocusedId = target?.kind === "question" ? target.id : null;
-  const focusedIsOpen =
-    rawFocusedId !== null &&
-    (allOpen.some((question) => question.id === rawFocusedId) ||
-      triageQuestions.some((question) => question.id === rawFocusedId));
-  const focusedId = focusedIsOpen ? rawFocusedId : null;
-  useEffect(() => {
-    if (focusedId) {
-      setExpanded(true);
+  const focusedCardId = useQuestionDeepLink({
+    serverId,
+    agentId,
+    open,
+    triageQuestions,
+    allOpen,
+    setExpanded,
+    onOpenPostponed: openPostponedInModal,
+  });
+  const openModal = useCallback(() => {
+    setModalFocusedKey(focusedCardId);
+    setModalOpen(true);
+  }, [focusedCardId]);
+  const closeModal = useCallback(() => {
+    if (modalFocusedKey) {
+      useConversationTargetStore
+        .getState()
+        .clearQuestionHighlight(serverId, agentId, modalFocusedKey);
     }
-  }, [focusedId, setExpanded]);
+    setModalOpen(false);
+    setModalFocusedKey(null);
+  }, [agentId, modalFocusedKey, serverId]);
   const [showAnswered, setShowAnswered] = useState(false);
   const toggleAnswered = useCallback(() => setShowAnswered((value) => !value), []);
   const lastCollapseNonceRef = useRef(autoCollapseNonce);
@@ -297,6 +460,7 @@ function OpenQuestionsContent({
     if (autoCollapseNonce === lastCollapseNonceRef.current) return;
     lastCollapseNonceRef.current = autoCollapseNonce;
     setModalOpen(false);
+    setModalFocusedKey(null);
     setShowAnswered(false);
   }, [autoCollapseNonce]);
   const { canAnswer, answer } = useQuestionAnswer(serverId, agentId, readOnly);
@@ -344,10 +508,15 @@ function OpenQuestionsContent({
       tasks,
     ],
   );
-  // The full view lists sub-thread questions after this thread's own, and every answered one.
+  // The full view lists sub-thread approvals and questions after this thread's own, and every
+  // answered one.
   const modalEntries = useMemo(
-    () => [...ownModalEntries, ...subThreadModalEntries(serverId, subThreads, closeModal)],
-    [closeModal, ownModalEntries, serverId, subThreads],
+    () => [
+      ...ownModalEntries,
+      ...subThreadApprovalModalEntries(subApprovals, closeModal),
+      ...subThreadModalEntries(serverId, subThreads, closeModal),
+    ],
+    [closeModal, ownModalEntries, serverId, subApprovals, subThreads],
   );
   const lent = useMemo(() => subThreadAnswered(subThreads), [subThreads]);
   const allAnswered = useMemo(
@@ -359,12 +528,19 @@ function OpenQuestionsContent({
         : answered,
     [answered, lent.answered],
   );
-  const ownerCount = open.filter(isWaitingQuestion).length + subOpenCount;
-  // Postponed questions stay listed here, after the rest and out of the count.
+  const ownerCount = open.length + subOpenCount + subWaitingApprovals.length;
+  const postponedCount =
+    allOpen.filter(isPostponed).length +
+    subThreads.reduce((count, thread) => count + thread.open.filter(isPostponed).length, 0) +
+    (subApprovals.length - subWaitingApprovals.length);
+  // Postponed questions and approvals stay in the expanded modal only and never unfold inside the
+  // card.
   const unansweredCount =
-    open.length +
-    triageQuestions.length +
-    subThreads.reduce((count, thread) => count + thread.open.length, 0);
+    open.length + triageQuestions.length + subOpenCount + subWaitingApprovals.length;
+  const waitingSubThreads = useMemo(
+    () => subThreads.filter((thread) => thread.open.some(isWaitingQuestion)),
+    [subThreads],
+  );
   const summary = useMemo<CardHeaderSummary>(() => {
     // Amber means it waits for the owner; a question another thread reviews does not, yet.
     if (ownerCount > 0) {
@@ -383,43 +559,28 @@ function OpenQuestionsContent({
     }
     return { pills: [], accessibilityLabel: "0 open questions" };
   }, [ownerCount]);
-  const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
-  // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
-  // questions stay reachable through a quiet heading button that opens the full view on them.
+  const triage = useMemo(
+    () => (summary.pills.length > 0 ? <CardTriageStrip summary={summary} /> : null),
+    [summary],
+  );
+  // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Postponed
+  // and answered questions stay reachable through a quiet heading button that opens the full view.
   const hasUnanswered = unansweredCount > 0;
   const bodyVisible = expanded && hasUnanswered;
-  let headingAction: ReactNode = null;
-  if (hasUnanswered) {
-    headingAction = (
-      <TaskCardAction
-        iconOnly
-        leftIcon={Maximize2}
-        onPress={openModal}
-        accessibilityLabel="Expand open questions"
-        tooltipDescription="Open in full-screen focus view"
-        testID="open-questions-expand"
-      />
-    );
-  } else if (allAnswered.length > 0) {
-    headingAction = (
-      <TaskCardAction
-        onPress={openModal}
-        accessibilityLabel={`Show ${allAnswered.length} answered ${
-          allAnswered.length === 1 ? "question" : "questions"
-        }`}
-        testID="open-questions-answered-open"
-      >
-        {sendingCount > 0 ? "Sending…" : `Answered (${allAnswered.length})`}
-      </TaskCardAction>
-    );
-  }
+  const headingAction = buildQuestionsHeadingAction({
+    hasUnanswered,
+    postponedCount,
+    answeredCount: allAnswered.length,
+    sendingCount,
+    onOpenModal: openModal,
+  });
   return (
     <>
       <SidebarSurfaceContext.Provider value>
         <TaskCard flushBody testID="open-questions-card" bodyVisible={bodyVisible}>
           <TaskCardHeader>
             <CardDisclosure
-              icon={hasUnanswered ? HEADING_ICON : ANSWERED_ICON}
+              icon={hasUnanswered || postponedCount > 0 ? HEADING_ICON : ANSWERED_ICON}
               title="Questions"
               expanded={bodyVisible}
               onPress={toggle}
@@ -444,7 +605,7 @@ function OpenQuestionsContent({
                   canDismiss={canDismiss}
                   onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
                   forgeContext={forgeContext}
-                  highlighted={question.id === focusedId}
+                  highlighted={question.id === focusedCardId}
                 />
               ))}
               {triageQuestions.map((question, index) => (
@@ -464,12 +625,19 @@ function OpenQuestionsContent({
                   readOnly={readOnly}
                 />
               ))}
-              {subThreads.map((thread, index) => (
+              <SubThreadOpenApprovals
+                approvals={subWaitingApprovals}
+                first={open.length + triageQuestions.length === 0}
+              />
+              {waitingSubThreads.map((thread, index) => (
                 <SubThreadOpenQuestions
                   key={thread.agentId}
                   serverId={serverId}
                   thread={thread}
-                  first={index === 0 && open.length + triageQuestions.length === 0}
+                  first={
+                    index === 0 &&
+                    open.length + triageQuestions.length + subWaitingApprovals.length === 0
+                  }
                 />
               ))}
               <AnswersOnTheirWay scope={scope} />
@@ -492,9 +660,10 @@ function OpenQuestionsContent({
         entries={modalEntries}
         answered={allAnswered}
         answeredOrigins={lent.origins}
-        answeredOpen={!hasUnanswered}
+        postponedOpen={!hasUnanswered && postponedCount > 0}
+        answeredOpen={!hasUnanswered && postponedCount === 0}
         sendingScope={scope}
-        initialFocusedKey={focusedId}
+        initialFocusedKey={modalFocusedKey}
       />
     </>
   );
@@ -968,6 +1137,9 @@ export function AnsweredQuestions({
   origins,
   visible,
   onToggle,
+  activeQuestionId,
+  onRegisterRow,
+  onLayoutRow,
 }: {
   serverId?: string;
   answered: readonly AgentQuestion[];
@@ -975,6 +1147,9 @@ export function AnsweredQuestions({
   origins?: ReadonlyMap<string, string>;
   visible: boolean;
   onToggle: () => void;
+  activeQuestionId?: string | null;
+  onRegisterRow?: (questionId: string, node: View | null) => void;
+  onLayoutRow?: (questionId: string, y: number, height: number) => void;
 }) {
   const heldCount = useHeldAnswerCount(serverId, answered);
   return (
@@ -993,12 +1168,16 @@ export function AnsweredQuestions({
           : `Answered (${answered.length})`}
       </Button>
       {visible
-        ? answered.map((question) => (
+        ? answered.map((question, index) => (
             <AnsweredQuestionRow
               key={question.id}
               serverId={serverId}
               question={question}
               origin={origins?.get(question.id)}
+              active={activeQuestionId === question.id}
+              deferPreviews={index >= 6}
+              onRegisterRow={onRegisterRow}
+              onLayoutRow={onLayoutRow}
             />
           ))
         : null}
@@ -1010,11 +1189,19 @@ function AnsweredQuestionRow({
   serverId,
   question,
   origin,
+  active = false,
+  deferPreviews = false,
+  onRegisterRow,
+  onLayoutRow,
 }: {
   serverId?: string;
   question: AgentQuestion;
   /** The asking thread's title, for an answer lent by a thread beneath. */
   origin?: string;
+  active?: boolean;
+  deferPreviews?: boolean;
+  onRegisterRow?: (questionId: string, node: View | null) => void;
+  onLayoutRow?: (questionId: string, y: number, height: number) => void;
 }) {
   const progress = useAnswerProgress(question);
   const whereabouts = useAnswerWhereabouts(serverId, question);
@@ -1023,9 +1210,27 @@ function AnsweredQuestionRow({
     ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
     : null;
   const meta = progress ?? answeredText;
+  const setNode = useCallback(
+    (node: View | null) => onRegisterRow?.(question.id, node),
+    [onRegisterRow, question.id],
+  );
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { y, height } = event.nativeEvent.layout;
+      onLayoutRow?.(question.id, y, height);
+    },
+    [onLayoutRow, question.id],
+  );
   return (
     <View
-      style={[styles.question, taskCardStyles.proseInset]}
+      ref={setNode}
+      onLayout={handleLayout}
+      style={[
+        styles.question,
+        taskCardStyles.proseInset,
+        styles.answeredRow,
+        active && styles.answeredRowActive,
+      ]}
       testID={`answered-question-${question.id}`}
     >
       {origin ? (
@@ -1040,16 +1245,25 @@ function AnsweredQuestionRow({
         <Text style={styles.label}>{supervisor ? `Answered by ${supervisor}: ` : "Answer: "}</Text>
         <LinkedText>{question.answer}</LinkedText>
       </Text>
+      <AnsweredOptionMediaStrip
+        question={question}
+        serverId={serverId}
+        deferPreviews={deferPreviews}
+        testIDPrefix={`answered-question-option-media-${question.id}`}
+      />
       <AnsweredMediaStrip
         media={question.answerMedia}
         serverId={serverId}
         testIDPrefix={`answered-question-media-${question.id}`}
       />
       {meta ? (
-        <Text selectable={isNative || undefined} style={styles.meta}>
-          {meta}
-          {progress ? null : <AnswerWhereaboutsNote {...whereabouts} />}
-        </Text>
+        <View style={styles.metaRow}>
+          {progress ? <AnswerProgressSpinner size={12} accent /> : null}
+          <Text selectable={isNative || undefined} style={styles.meta}>
+            {meta}
+            {progress ? null : <AnswerWhereaboutsNote {...whereabouts} />}
+          </Text>
+        </View>
       ) : null}
       <UnsavedAnswerNotice serverId={serverId} question={question} />
     </View>
@@ -1081,9 +1295,15 @@ const styles = StyleSheet.create((theme) => ({
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   meta: {
+    flexShrink: 1,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,
     ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
   },
   blocksLabel: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
   label: { color: theme.colors.foregroundMuted, fontWeight: theme.fontWeight.medium },
@@ -1097,6 +1317,13 @@ const styles = StyleSheet.create((theme) => ({
   wrappingTaskText: { flexShrink: 1 },
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
+  answeredRow: {
+    width: "100%",
+    borderRadius: theme.borderRadius.md,
+  },
+  answeredRowActive: {
+    backgroundColor: theme.colors.surface1,
+  },
   triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },
   triageHeaderRow: {
     flexDirection: "row",

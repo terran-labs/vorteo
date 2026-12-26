@@ -386,7 +386,16 @@ test.describe("Composer autocomplete", () => {
       const message = page.getByTestId("assistant-message").filter({ hasText: "Run mock" });
       await expect(message).toBeVisible();
       await expect(page.getByTestId("user-message").getByRole("link")).toHaveCount(0);
-      await expect.poll(() => requests.length).toBe(1);
+      // Opening the thread reads the list once, and a finished provider refresh reads it once more
+      // (d7ebedaf2). Nothing after that may ask again, however many commands are on screen.
+      await expect(async () => {
+        const loaded = requests.length;
+        expect(loaded).toBeGreaterThan(0);
+        await page.waitForTimeout(1_000);
+        expect(requests).toHaveLength(loaded);
+      }).toPass();
+      const loaded = requests.length;
+      expect(loaded).toBeLessThanOrEqual(2);
       await attachFileFromMenu(page, {
         name: "note.txt",
         mimeType: "text/plain",
@@ -417,7 +426,7 @@ test.describe("Composer autocomplete", () => {
       await expect(
         page.getByTestId("composer-autocomplete-popover").filter({ visible: true }),
       ).toContainText("/mock");
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(loaded);
     } finally {
       await session.cleanup();
     }

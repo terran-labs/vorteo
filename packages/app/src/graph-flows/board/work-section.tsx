@@ -14,7 +14,7 @@ import { flowSteps } from "../model/steps";
 import { useBoardProject } from "./board-project";
 import { useFactoryTasks } from "./factory-source";
 import { useGraphRunTasks } from "./graph-run-source";
-import type { FlowStep } from "./placement";
+import { reportedSteps, type FlowStep } from "./placement";
 import { ProjectPicker } from "./project-picker";
 import { sampleTaskList } from "./sample-tasks";
 import { TaskBoard } from "./task-board";
@@ -83,7 +83,8 @@ function Note({ words }: { words: string }) {
 
 function FactoryWork({ serverId, flow, active }: FlowSectionProps) {
   const { t } = useTranslation();
-  const steps = useSteps(flow);
+  const all = useSteps(flow);
+  const steps = useMemo(() => reportedSteps(all), [all]);
   const project = useBoardProject(serverId, active);
   const { chosen } = project;
   const lead = (

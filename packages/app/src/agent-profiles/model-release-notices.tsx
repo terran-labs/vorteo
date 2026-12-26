@@ -27,13 +27,27 @@ export function ModelReleaseNotices() {
   return (
     <>
       {hosts.map((host) => (
-        <HostCatalog key={host.serverId} serverId={host.serverId} label={host.label} />
+        <HostCatalog
+          key={host.serverId}
+          serverId={host.serverId}
+          label={host.label}
+          several={hosts.length > 1}
+        />
       ))}
     </>
   );
 }
 
-function HostCatalog({ serverId, label }: { serverId: string; label: string }) {
+function HostCatalog({
+  serverId,
+  label,
+  several,
+}: {
+  serverId: string;
+  label: string;
+  /** More than one computer is listed, so each notice's line names its own. */
+  several: boolean;
+}) {
   const connected = useHostRuntimeIsConnected(serverId);
   const { config } = useDaemonConfig(serverId);
   const { entries, refresh, supportsSnapshot } = useProvidersSnapshot(serverId, { cwd: null });
@@ -89,6 +103,7 @@ function HostCatalog({ serverId, label }: { serverId: string; label: string }) {
             key={provider}
             serverId={serverId}
             label={label}
+            several={several}
             provider={provider}
             models={models}
             harnessUpdate={harnessUpdate}
@@ -105,6 +120,7 @@ function HostCatalog({ serverId, label }: { serverId: string; label: string }) {
 function ProviderNotices({
   serverId,
   label,
+  several,
   provider,
   models,
   harnessUpdate,
@@ -112,6 +128,7 @@ function ProviderNotices({
 }: {
   serverId: string;
   label: string;
+  several: boolean;
   provider: string;
   models: AgentModelDefinition[];
   harnessUpdate?: ProviderCliUpdate;
@@ -123,6 +140,7 @@ function ProviderNotices({
         <HarnessUpdateNotice
           serverId={serverId}
           label={label}
+          several={several}
           provider={provider}
           update={harnessUpdate}
         />
@@ -131,6 +149,7 @@ function ProviderNotices({
         <ReleaseNotice
           serverId={serverId}
           label={label}
+          several={several}
           provider={provider}
           models={models}
           configured={configured}
@@ -143,11 +162,13 @@ function ProviderNotices({
 function HarnessUpdateNotice({
   serverId,
   label,
+  several,
   provider,
   update,
 }: {
   serverId: string;
   label: string;
+  several: boolean;
   provider: string;
   update: ProviderCliUpdate;
 }) {
@@ -194,24 +215,21 @@ function HarnessUpdateNotice({
             key: "prompt:agent-tool/" + serverId + "/" + provider,
             stamp: targetVersion,
             tag: i18n.t("sidebar.questions.prompts.agentToolTag"),
-            line: latest
-              ? i18n.t("sidebar.questions.prompts.agentToolVersion", {
-                  tool: update.cli,
-                  from: update.installedVersion,
-                  to: latest,
-                  computer: label,
-                })
-              : i18n.t("sidebar.questions.prompts.agentTool", {
-                  tool: update.cli,
-                  computer: label,
-                }),
+            line: i18n.t(
+              `sidebar.questions.prompts.${latest ? "agentToolVersion" : "agentTool"}${several ? "On" : ""}`,
+              { tool: update.cli, to: latest, computer: label },
+            ),
+            detail: i18n.t("sidebar.questions.prompts.agentToolDetail", {
+              from: update.installedVersion,
+              computer: label,
+            }),
             openLabel: i18n.t("sidebar.questions.prompts.upgrade"),
             onOpen: upgrade,
             dismissLabel: i18n.t("sidebar.questions.prompts.dismiss"),
             onDismiss: dismiss,
           }
         : null,
-    [dismiss, label, latest, provider, serverId, shown, targetVersion, update, upgrade],
+    [dismiss, label, latest, provider, serverId, several, shown, targetVersion, update, upgrade],
   );
   usePublishPromptRow(row);
   return null;
@@ -220,12 +238,14 @@ function HarnessUpdateNotice({
 function ReleaseNotice({
   serverId,
   label,
+  several,
   provider,
   models,
   configured,
 }: {
   serverId: string;
   label: string;
+  several: boolean;
   provider: string;
   models: AgentModelDefinition[];
   configured: (string | undefined)[];
@@ -290,17 +310,28 @@ function ReleaseNotice({
             key: "prompt:new-models/" + serverId + "/" + provider,
             stamp: [...additionIds].sort().join("|"),
             tag: i18n.t("sidebar.questions.prompts.modelsTag"),
-            line: i18n.t("sidebar.questions.prompts.models", {
+            line: i18n.t(`sidebar.questions.prompts.${several ? "modelsOn" : "models"}`, {
               models: noticeTitle,
               computer: label,
             }),
+            detail: i18n.t("sidebar.questions.prompts.modelsDetail", { computer: label }),
             openLabel: i18n.t("sidebar.questions.prompts.review"),
             onOpen: openReview,
             dismissLabel: i18n.t("sidebar.questions.prompts.dismiss"),
             onDismiss: dismiss,
           }
         : null,
-    [additionIds, dismiss, hasAdditions, label, noticeTitle, openReview, provider, serverId],
+    [
+      additionIds,
+      dismiss,
+      hasAdditions,
+      label,
+      noticeTitle,
+      openReview,
+      provider,
+      serverId,
+      several,
+    ],
   );
   usePublishPromptRow(row);
   if (!review) return null;

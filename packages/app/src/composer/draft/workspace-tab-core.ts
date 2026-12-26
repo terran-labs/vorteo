@@ -1,3 +1,4 @@
+import type { ComposerAttachment } from "@/attachments/types";
 import { resolveSubmissionReadiness } from "@/provider-selection/provider-selection";
 
 export interface WorkspaceDraftAutoSubmitConfig {
@@ -10,6 +11,18 @@ export function shouldAllowEmptyDraftText(input: {
   attachments: readonly unknown[];
 }): boolean {
   return input.allowsEmptyAutoSubmit || input.attachments.length > 0;
+}
+
+/** Attachments that point into the thread's own environment cannot start a thread in another. */
+export function validateAttachmentsForEnvironment(input: {
+  attachments: readonly Pick<ComposerAttachment, "kind">[];
+  leavesEnvironment: boolean;
+}): string | null {
+  const staysBehind = input.attachments.some(
+    (attachment) => attachment.kind === "plugin_resource" || attachment.kind === "workspace_file",
+  );
+  if (!input.leavesEnvironment || !staysBehind) return null;
+  return "Thread file references and plugin attachments belong to the original environment. Remove those attachments or switch back before starting. Images and uploaded files can transfer.";
 }
 
 export function validateDraftSubmission(input: {

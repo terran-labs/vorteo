@@ -3,6 +3,7 @@ import { BrushCleaning, LayoutGrid, ListFilter, Rows2, Search, X } from "lucide-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
 import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
@@ -181,6 +182,7 @@ function ArtifactsContent({
   const httpBase = usePreviewsHttpBase(serverId);
   const actions = usePreviewsActions(serverId, agentId, httpBase);
   const artifactsV2 = useArtifactsV2Supported(serverId);
+  const docked = useIsDockedChrome();
 
   const nonUrlVersions = useMemo(
     () => gallery.versions.filter((version) => version.kind !== "url"),
@@ -257,7 +259,7 @@ function ArtifactsContent({
             tone: "attention",
             mark: "attention",
             label: `${unreadCount} new`,
-            narrowLabel: `${unreadCount} new`,
+            narrowLabel: docked ? `${unreadCount} new` : String(unreadCount),
             accessibilityLabel: `${unreadCount} new ${unreadCount === 1 ? "artifact" : "artifacts"}`,
             testID: "previews-count",
           },
@@ -301,7 +303,7 @@ function ArtifactsContent({
       };
     }
     return <CardTriageStrip summary={summary} />;
-  }, [liveRunningCount, sortedLineages.length, totalCount, unreadCount]);
+  }, [docked, liveRunningCount, sortedLineages.length, totalCount, unreadCount]);
 
   // Pinned inside TaskCard's fixed header so the single-line toolbar stays on top while scrolling.
   const pinnedToolbar = useMemo(() => {

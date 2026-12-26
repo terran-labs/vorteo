@@ -20,7 +20,7 @@ const styles = StyleSheet.create((theme) => ({
   header: {
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1],
-    borderBottomWidth: theme.borderWidth[1],
+    borderBottomWidth: theme.docked ? theme.borderWidth[1] : 0,
     borderBottomColor: theme.colors.border,
   },
   text: {

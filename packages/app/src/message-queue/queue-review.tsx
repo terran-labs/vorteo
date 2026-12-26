@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { queuedNoticeRemainingMs } from "@/composer/submit";
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { queuedNoticeRemainingMs } from "@/composer/submit";
 
 /**
  * After the composer queues a message behind a running turn (#720): the Queue card unfolds so the
@@ -39,17 +40,20 @@ export function useQueueReviewRequests(
 
 /**
  * The queued confirmation: committed to this device's outbox, sent when the running turn
- * finishes. Shown only while younger than its display time, so a remount after a later error
- * cannot bring it back; a later rejection shows on the item in the Queue card.
+ * finishes. Shown only on docked themes (Strata), and only while younger than its display time so
+ * a remount after a later error cannot bring it back (a later rejection shows on the item in the
+ * Queue card). Standard themes rely on unfolding and scrolling to the Queue card directly above.
  */
 export function ComposerQueuedNotice({ queuedAt }: { queuedAt: number | null }) {
+  const docked = useIsDockedChrome();
   // Measured from the current time whenever a new queueing arrives, not from when the notice
   // mounted, so a long-open composer cannot stretch the confirmation.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!docked) return;
     setNow(Date.now());
-  }, [queuedAt]);
-  const remaining = queuedNoticeRemainingMs(queuedAt, now);
+  }, [docked, queuedAt]);
+  const remaining = docked ? queuedNoticeRemainingMs(queuedAt, now) : 0;
   useEffect(() => {
     if (remaining <= 0) return;
     const timer = setTimeout(() => setNow(Date.now()), remaining);

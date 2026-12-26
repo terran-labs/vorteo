@@ -77,6 +77,27 @@ describe("buildStatusGroups", () => {
     expect(groups.map((g) => g.bucket)).toEqual(["running", "done"]);
   });
 
+  it("omits the Idle (done) bucket when excludeDone is set", () => {
+    const workspaces = [
+      ws({ workspaceKey: "srv:done-ws", statusBucket: "done", name: "done-ws" }),
+      ws({ workspaceKey: "srv:running-ws", statusBucket: "running", name: "running-ws" }),
+    ];
+
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t, undefined, {
+      excludeDone: true,
+    });
+    expect(groups.map((g) => g.bucket)).toEqual(["running"]);
+
+    const onlyIdle = buildStatusGroups(
+      [ws({ workspaceKey: "srv:only-done", statusBucket: "done" })],
+      emptyProjectNames,
+      i18n.t,
+      undefined,
+      { excludeDone: true },
+    );
+    expect(onlyIdle).toEqual([]);
+  });
+
   it("sorts by statusEnteredAt desc within a bucket", () => {
     const workspaces = [
       ws({

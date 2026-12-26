@@ -13,6 +13,7 @@ import {
   openProjectContextMenu,
   openWorkspaceContextMenu,
   showWorkspaceHoverCard,
+  workspaceRowMenuStrength,
 } from "../support/helpers/sidebar";
 
 test.describe("Sidebar context menus", () => {
@@ -24,13 +25,17 @@ test.describe("Sidebar context menus", () => {
     try {
       await gotoAppShell(page);
 
+      const resting = await workspaceRowMenuStrength(page, workspace.workspaceId);
       await showWorkspaceHoverCard(page, workspace.workspaceId);
+      await expect
+        .poll(() => workspaceRowMenuStrength(page, workspace.workspaceId))
+        .toBeGreaterThan(resting);
       await openWorkspaceContextMenu(page, workspace.workspaceId);
       await expectWorkspaceContextMenuActions(page, workspace.workspaceId);
       await expectWorkspaceContextMenuOwnsAttention(page);
 
       await closeWorkspaceContextMenu(page, workspace.workspaceId);
-      await expectWorkspaceRowHoverCleared(page, workspace.workspaceId);
+      await expectWorkspaceRowHoverCleared(page, workspace.workspaceId, resting);
       await openProjectContextMenu(page, workspace.projectKey);
       await expectProjectContextMenuActions(page, workspace.projectKey);
 

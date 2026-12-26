@@ -29,13 +29,14 @@ import type { StatusBadgeVariant } from "@/components/ui/status-badge";
 import { isWeb } from "@/constants/platform";
 import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
-import { CAN_HOVER, hoverGroup, hoverStyle } from "@/styles/hover";
+import { CAN_HOVER, hoverGroup, hoverSurface } from "@/styles/hover";
 import { LIST_ROW_HEIGHT, LIST_ROW_TOUCH_HEIGHT } from "@/styles/list-row-metrics";
 import { useVortonTouch } from "@/vorton-touch";
 import { sidebarContainerRowStyles } from "./container-row";
 import { SIDEBAR_ROW_INSET } from "./indent";
 import { SidebarLeadingSlot } from "./leading-slot";
 import { SidebarInsetContext, SidebarSectionRule } from "./sidebar-separator";
+import { SidebarRowFullHeightActions } from "./trailing-actions";
 import { computeGlobalCardBudget, type GlobalCardAllocation } from "./global-card-budget";
 
 const ThemedChevronDown = withUnistyles(ChevronDown, (theme) => ({
@@ -122,6 +123,41 @@ export function reportCollapsedGridCard(
     if (latest) next[candidate] = latest;
   }
   useCollapsedGridCards.setState({ entries: next });
+}
+
+export interface GlobalCardStateSummary {
+  state: StatusBadgeVariant | null;
+  label: string;
+}
+
+type GlobalCardStatesMap = Partial<Record<GlobalCardKind, GlobalCardStateSummary>>;
+
+/** Latest attention tone and spoken summary per global section, for pinned sticky shortcut icons. */
+export const useGlobalCardStates = create<{ states: GlobalCardStatesMap }>(() => ({
+  states: {},
+}));
+
+const globalCardStateReports = new Map<GlobalCardKind, Map<string, GlobalCardStateSummary>>();
+
+function reportGlobalCardState(
+  kind: GlobalCardKind,
+  reporter: string,
+  summary: GlobalCardStateSummary | undefined,
+): void {
+  let byReporter = globalCardStateReports.get(kind);
+  if (!byReporter) {
+    byReporter = new Map();
+    globalCardStateReports.set(kind, byReporter);
+  }
+  if (summary === undefined) byReporter.delete(reporter);
+  else byReporter.set(reporter, summary);
+  const next: GlobalCardStatesMap = {};
+  for (const candidate of GLOBAL_CARD_KINDS) {
+    const map = globalCardStateReports.get(candidate);
+    const latest = map ? [...map.values()].at(-1) : undefined;
+    if (latest) next[candidate] = latest;
+  }
+  useGlobalCardStates.setState({ states: next });
 }
 
 /** Measured height of the containing left sidebar (null falls back to window height). */
@@ -354,7 +390,9 @@ function useCollapsedGridRegistration(input: {
 export function GlobalSectionHeader({
   testID,
   trailing,
+  hasTrailingActions = false,
   onRowPress,
+  rowAccessibilityLabel,
   ...disclosure
 }: Pick<
   ComponentProps<typeof CardDisclosure>,
@@ -363,9 +401,14 @@ export function GlobalSectionHeader({
   /** The section's test ID; the row and its button derive theirs from it. */
   testID: string;
   trailing?: ReactNode;
+  /** True when `trailing` ends with right-edge action buttons that should fill full row height. */
+  hasTrailingActions?: boolean;
   onRowPress?: () => void;
+  rowAccessibilityLabel?: string;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const fillTrailingActions = hasTrailingActions && !touch && !docked;
   const handleChevronPress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation?.();
@@ -391,7 +434,9 @@ export function GlobalSectionHeader({
           style={styles.discreteTitleHit}
           highlightStyle={sidebarContainerRowStyles.rowPressed}
           accessibilityRole="button"
-          accessibilityLabel={`Expand all ${disclosure.title.toLowerCase()}`}
+          accessibilityLabel={
+            rowAccessibilityLabel ?? `Expand all ${disclosure.title.toLowerCase()}`
+          }
           testID={`${testID}-open-all`}
         >
           <SidebarLeadingSlot chevron={null}>{disclosure.icon}</SidebarLeadingSlot>
@@ -440,7 +485,15 @@ export function GlobalSectionHeader({
       testID={`${testID}-header-row`}
     >
       <CardDisclosure {...disclosure} sidebarRow hoverless testID={`${testID}-toggle`} />
-      {trailing ? <View style={styles.headerTrailing}>{trailing}</View> : null}
+      {trailing ? (
+        <View style={[styles.headerTrailing, fillTrailingActions && styles.headerTrailingActions]}>
+          {fillTrailingActions ? (
+            <SidebarRowFullHeightActions>{trailing}</SidebarRowFullHeightActions>
+          ) : (
+            trailing
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -548,6 +601,7 @@ export function GlobalCard({
   count,
   countLabel,
   countTone,
+  hideCount = false,
   countPlacement = "trailing",
   actions,
   actionsOnlyWhenExpanded = false,
@@ -567,6 +621,8 @@ export function GlobalCard({
   countLabel: string;
   /** Semantic triage tone rendered as a matching StatusMark pill instead of a neutral badge. */
   countTone?: Exclude<CardTriageTone, "quiet">;
+  /** Omits the visual count badge on both expanded headers and collapsed grid tiles. */
+  hideCount?: boolean;
   /** Places the count badge at the trailing edge (default) or left of the accordion arrow. */
   countPlacement?: "trailing" | "beforeArrow";
   actions?: ReactNode;
@@ -583,7 +639,7 @@ export function GlobalCard({
   onRowPress?: () => void;
   /** When collapsed in a floating sidebar, stack this section into the top page grid instead of below it. */
   gridStackable?: boolean;
-  /** Optional status dot tone shown on the collapsed grid cell's count icon. */
+  /** Optional status dot tone shown on the collapsed grid cell and sticky shortcut icon. */
   gridState?: StatusBadgeVariant | null;
   /** Optional trailing controls shown when a stacked collapsed card spans 1 column. */
   gridFullRowActions?: ReactNode;
@@ -592,9 +648,14 @@ export function GlobalCard({
 }) {
   const [expanded, toggle] = useGlobalCardDisclosure(kind);
   const docked = useIsDockedChrome();
+  const stateReporter = useId();
+  useLayoutEffect(() => {
+    reportGlobalCardState(kind, stateReporter, { state: gridState, label: countLabel });
+    return () => reportGlobalCardState(kind, stateReporter, undefined);
+  }, [countLabel, gridState, kind, stateReporter]);
   const badge = useMemo(
-    () => buildSectionBadge({ count, countLabel, countTone, testID }),
-    [count, countLabel, countTone, testID],
+    () => (hideCount ? null : buildSectionBadge({ count, countLabel, countTone, testID })),
+    [count, countLabel, countTone, hideCount, testID],
   );
   const stackedInGrid = useCollapsedGridRegistration({
     enabled: gridStackable && !docked && !expanded,
@@ -602,7 +663,7 @@ export function GlobalCard({
     title,
     icon,
     badge,
-    count,
+    count: hideCount ? 0 : count,
     countLabel,
     state: gridState,
     onRowPress,
@@ -703,17 +764,23 @@ export function GlobalCard({
       <SidebarSectionRule testID={`${testID}-rule`} lineHidden={!showTopCutLine} />
       <SidebarSurfaceContext.Provider value>
         <TaskCard scrollBody={false} flushBody flushFrame testID={testID} style={styles.section}>
-          <TaskCardHeader hoverless>
+          <TaskCardHeader hoverless compactRow>
             <GlobalSectionHeader
               icon={icon}
               title={title}
               expanded={expanded}
               onPress={toggle}
               onRowPress={onRowPress}
+              rowAccessibilityLabel={
+                hideCount && onRowPress
+                  ? `Expand all ${title.toLowerCase()}, ${countLabel}`
+                  : undefined
+              }
               count={header.disclosureCount}
               countPlacement={countPlacement}
               titleTag={expanded ? undefined : foldedTag}
               trailing={header.trailing}
+              hasTrailingActions={showActions}
               testID={testID}
             />
           </TaskCardHeader>
@@ -830,7 +897,7 @@ const styles = StyleSheet.create((theme) => ({
   headerRowTouch: {
     height: LIST_ROW_TOUCH_HEIGHT,
   },
-  headerRowHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  headerRowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   questionsRowGroup: hoverGroup(QUESTIONS_ROW_HOVER_GROUP),
   discreteTitleHit: {
     flexDirection: "row",
@@ -856,7 +923,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   discreteChevron: {
-    borderRadius: theme.borderRadius.md,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -884,6 +951,10 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: theme.spacing[1],
     paddingRight: theme.spacing[2],
     flexShrink: 0,
+  },
+  headerTrailingActions: {
+    alignSelf: "stretch",
+    paddingRight: 0,
   },
   questionsHeaderTrailing: {
     flexDirection: "row",

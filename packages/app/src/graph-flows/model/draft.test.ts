@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   addItem,
   commit,
@@ -17,16 +17,62 @@ import {
   type FlowPath,
 } from "./draft";
 import { layoutFlow } from "../editor/diagram-layout";
-import { graphSchema, type GraphItem, type SavedGraph } from "./engine";
+import {
+  graphSchema,
+  type GraphItem,
+  type GraphStep,
+  type SavedGraph,
+  type StepDoer,
+} from "./engine";
 import { flowStorage, type KeyedStorage } from "./flow-storage";
 import { deviceFlowStore } from "./flow-store";
 import { hostFlowStore, type SavedGraphClient } from "./host-store";
 import { FlowTooLargeError, formatProblems, sameFlow } from "./problems";
 import { turnsByName } from "./shared-storage";
-import { FACTORY_ONE_ISSUE, STARTER_FLOWS } from "./starters";
+import { FACTORY_ONE_ISSUE, FACTORY_ONE_ISSUE_ID, STARTER_FLOWS } from "./starters";
 
 const words = { step: "New step", path: "outcome", side: "Side" };
 const build: FlowPath = ["items", 1, "items", 0];
+
+const doer: StepDoer = {
+  by: "agent-profile",
+  profile: "starter",
+  otherAccountThan: null,
+  oneAtATime: false,
+};
+
+function stepOf(name: string, rest: Partial<GraphStep> = {}): GraphStep {
+  const empty = { brief: "", outcomes: [], again: [], timeLimitMinutes: null, gives: [] };
+  return { kind: "step", name, doer, ...empty, ...rest };
+}
+
+/** A small flow to edit: a Repeat between two steps, and a step that names another. */
+const FLOW: SavedGraph = {
+  format: 1,
+  id: FACTORY_ONE_ISSUE_ID,
+  version: 1,
+  name: "One issue",
+  changesFiles: true,
+  spendingLimitTokens: null,
+  items: [
+    stepOf("Plan"),
+    {
+      kind: "repeat",
+      tryLimit: 3,
+      items: [
+        stepOf("Build"),
+        stepOf("Checks", { again: ["failed"] }),
+        stepOf("Review", {
+          doer: { ...doer, otherAccountThan: "Build" },
+          outcomes: ["approved", "changes needed"],
+          again: ["changes needed"],
+        }),
+        stepOf("Accept", { outcomes: ["accepted", "sent back"], again: ["sent back"] }),
+      ],
+    },
+    stepOf("Merge"),
+  ],
+};
 
 function sketch(items: readonly GraphItem[]): string {
   return items
@@ -49,6 +95,23 @@ function sketch(items: readonly GraphItem[]): string {
 describe("flow draft", () => {
   it("starts from flows the daemon's format accepts", () => {
     for (const flow of STARTER_FLOWS) expect(graphSchema.parse(flow)).toEqual(flow);
+  });
+
+  it("starts from the Host's own graph of Factory's work, which practice mode needs", async () => {
+    // Loaded without its types, or the app's type check would take in the whole Host.
+    const practice = "../../../../server/src/server/factory/lean/practice";
+    const { ONE_ISSUE_GRAPH } = await vi.importActual<{ ONE_ISSUE_GRAPH: SavedGraph }>(
+      `${practice}/one-issue`,
+    );
+    const { whyNotFollowable } = await vi.importActual<{
+      whyNotFollowable(graph: SavedGraph): string | null;
+    }>(`${practice}/binding`);
+    const shape = ({ items }: SavedGraph) =>
+      JSON.parse(JSON.stringify(items, (key, value) => (key === "brief" ? undefined : value)));
+    expect(shape(FACTORY_ONE_ISSUE)).toEqual(shape(ONE_ISSUE_GRAPH));
+    expect(whyNotFollowable(FACTORY_ONE_ISSUE)).toBeNull();
+    // The same check does refuse a flow that lacks some of it.
+    expect(whyNotFollowable(FLOW)).not.toBeNull();
   });
 
   it.each<[string, (graph: SavedGraph) => FlowEdit, string, string | null]>([
@@ -108,13 +171,13 @@ describe("flow draft", () => {
       "1",
     ],
   ])("%s", (_name, edit, after, place) => {
-    const { graph, path } = edit(FACTORY_ONE_ISSUE);
+    const { graph, path } = edit(FLOW);
     expect(sketch(graph.items)).toBe(after);
     expect(path && placeOf(path)).toBe(place);
   });
 
   it("moves from one side to the next", () => {
-    const wrapped = wrapItem(FACTORY_ONE_ISSUE, build, "together", words).graph;
+    const wrapped = wrapItem(FLOW, build, "together", words).graph;
     const side: FlowPath = [...build, "sides", 0, "items", 0];
     const { graph, path } = moveItem(wrapped, side, "down");
     expect(path && placeOf(path)).toBe("1.0.s:1.0");
@@ -122,7 +185,7 @@ describe("flow draft", () => {
   });
 
   it("keeps a reference to a renamed step, and undoes typing in one go", () => {
-    let history = startHistory(FACTORY_ONE_ISSUE);
+    let history = startHistory(FLOW);
     for (const name of ["Buil", "", "Make"]) {
       history = commit(history, renameItem(history.graph, build, name), "name");
     }
@@ -130,7 +193,7 @@ describe("flow draft", () => {
     expect(itemAt(history.graph, ["items", 1, "items", 2])).toMatchObject({
       doer: { otherAccountThan: "Make" },
     });
-    expect(undo(history).graph).toBe(FACTORY_ONE_ISSUE);
+    expect(undo(history).graph).toBe(FLOW);
   });
 
   it.each([
@@ -138,7 +201,7 @@ describe("flow draft", () => {
     // The name of another step is refused, so the step keeps its last own name.
     ["Plan", "Pla", "Pla"],
   ])("typed over as %s, a step takes no other step's references", (typed, name, reference) => {
-    let graph = renameItem(FACTORY_ONE_ISSUE, build, "");
+    let graph = renameItem(FLOW, build, "");
     for (let end = 1; end <= typed.length; end += 1) {
       graph = renameItem(graph, build, typed.slice(0, end));
     }
@@ -150,7 +213,7 @@ describe("flow draft", () => {
   });
 
   it("draws the entries of a run at the places the Host names", () => {
-    const [plan] = FACTORY_ONE_ISSUE.items;
+    const [plan] = FLOW.items;
     const each: GraphItem = {
       kind: "for-each",
       over: "parts",
@@ -158,7 +221,7 @@ describe("flow draft", () => {
       stopOthers: "never",
       items: [plan!],
     };
-    const graph = { ...FACTORY_ONE_ISSUE, items: [plan!, each] };
+    const graph = { ...FLOW, items: [plan!, each] };
     const places = (entries?: Parameters<typeof layoutFlow>[1]) =>
       layoutFlow(graph, entries).boxes.map(({ place }) => place);
     expect(places()).toEqual(["0", "1", "1.0"]);
@@ -178,7 +241,7 @@ describe("flow draft", () => {
   });
 
   it("says which item has an unfinished field", () => {
-    const graph = renameItem(FACTORY_ONE_ISSUE, build, "");
+    const graph = renameItem(FLOW, build, "");
     expect(formatProblems(graph)).toContainEqual({ place: "1.0", field: "name" });
   });
 });
@@ -221,12 +284,12 @@ function browser(stored: Record<string, string> = {}, space = { room: Infinity }
 }
 
 function flowNamed(id: string, version = 1, name = id): SavedGraph {
-  return { ...FACTORY_ONE_ISSUE, id, version, name };
+  return { ...FLOW, id, version, name };
 }
 
 /** Deep enough that the format's own check would overflow the stack. */
 function nestedFlow(id: string, version = 1): SavedGraph {
-  let items = FACTORY_ONE_ISSUE.items;
+  let items = FLOW.items;
   for (let level = 0; level < 1500; level += 1) {
     items = [{ kind: "repeat", items, until: { outcome: "done" }, limit: { rounds: 1 } }] as never;
   }
@@ -330,7 +393,7 @@ describe("flows on this device", () => {
   });
 
   it("gives the owner's own version over a starter's with the same number", async () => {
-    const mine = { ...FACTORY_ONE_ISSUE, name: "Mine" };
+    const mine = { ...FLOW, name: "Mine" };
     const key = `graph-flows:host:version:${mine.id}:${mine.version}`;
     const { store } = browser({ [key]: JSON.stringify(mine) }).tab();
     expect(await store.versions(mine.id)).toEqual([mine.version]);
@@ -410,7 +473,7 @@ describe("flows on this device", () => {
   it("refuses a version that only its longer number makes too large", async () => {
     const { held, tab } = browser();
     const { store, stored } = tab();
-    const [step] = FACTORY_ONE_ISSUE.items;
+    const [step] = FLOW.items;
     const filled = (brief: string) =>
       ({ ...flowNamed("large", 9), items: [{ ...step, brief }] }) as SavedGraph;
     const exact = filled("x".repeat(200_000 - JSON.stringify(filled("")).length));

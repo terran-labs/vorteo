@@ -4,7 +4,9 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { OpenQuestion } from "./card";
+import { useSessionStore } from "@/stores/session-store";
+import { AnsweredQuestions, OpenQuestion, OpenQuestionsCard } from "./card";
+import { useConversationTargetStore } from "./conversation-target";
 import { WHY_NESTED } from "./question-why.fixtures";
 
 vi.mock("expo-router", () => ({
@@ -33,7 +35,18 @@ vi.mock("@/components/toast-host", () => ({
   }),
 }));
 vi.mock("./expanded-modal", () => ({
-  ExpandedOpenQuestionsModal: () => null,
+  ExpandedOpenQuestionsModal: (props: {
+    visible: boolean;
+    postponedOpen?: boolean;
+    initialFocusedKey?: string | null;
+  }) =>
+    props.visible ? (
+      <div
+        data-testid="mock-expanded-questions-modal"
+        data-postponed-open={String(Boolean(props.postponedOpen))}
+        data-focused-key={props.initialFocusedKey ?? ""}
+      />
+    ) : null,
 }));
 vi.mock("@/agent-stream/use-card-disclosure", () => ({
   CardDisclosureLayoutContext: React.createContext(null),
@@ -431,6 +444,199 @@ describe("OpenQuestion answers carry their own words", () => {
       expect(onAnswer).toHaveBeenLastCalledWith(
         expect.objectContaining({ questionId: "q-media-1", optionIds: ["side", "top"] }),
       );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});
+
+describe("OpenQuestionsCard postponed deep links and answered option previews", () => {
+  afterEach(() => {
+    useSessionStore.setState({ sessions: {} });
+    useConversationTargetStore.setState({ target: null, highlight: null });
+  });
+
+  it("opens the modal for an all-postponed deep link and keeps it open after the highlight expires", () => {
+    const postponed: AgentQuestion = {
+      id: "q-postponed-deep",
+      question: "Should we rename the beta channel?",
+      why: "Put off until after the release.",
+      recommendedDefault: "Keep current name",
+      status: "open",
+      postponedAt: "2026-12-25T16:10:00.000Z",
+      askedBy: "agent-1",
+      askedAt: "2026-12-25T16:05:00.000Z",
+      input: { kind: "confirm" },
+    };
+    const session = {
+      agentDetails: new Map(),
+      agents: new Map([
+        [
+          "agent-1",
+          {
+            id: "agent-1",
+            title: "Postponed thread",
+            status: "idle",
+            questions: [postponed],
+            tasks: [],
+          },
+        ],
+      ]),
+      workspaces: new Map(),
+      serverInfo: { features: { agentQuestions: true } },
+    } as unknown as ReturnType<typeof useSessionStore.getState>["sessions"][string];
+    useSessionStore.setState({ sessions: { "srv-1": session } });
+    useConversationTargetStore.getState().set({
+      serverId: "srv-1",
+      agentId: "agent-1",
+      kind: "question",
+      id: postponed.id,
+      seq: 1,
+      epoch: "e1",
+      requestId: 77,
+      expiresAt: Date.now() + 20_000,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestionsCard serverId="srv-1" agentId="agent-1" />
+          </QueryClientProvider>,
+        );
+      });
+
+      const headingBtn = container.querySelector('[data-testid="open-questions-postponed-open"]');
+      expect(headingBtn?.textContent).toContain("Postponed (1)");
+      const modal = container.querySelector('[data-testid="mock-expanded-questions-modal"]');
+      expect(modal).not.toBeNull();
+      expect(modal?.getAttribute("data-postponed-open")).toBe("true");
+      expect(modal?.getAttribute("data-focused-key")).toBe(postponed.id);
+
+      // Highlight expiring after 30s must not close the modal or drop its focused key.
+      act(() => {
+        useConversationTargetStore.getState().clearHighlight(77);
+      });
+      const modalAfter = container.querySelector('[data-testid="mock-expanded-questions-modal"]');
+      expect(modalAfter).not.toBeNull();
+      expect(modalAfter?.getAttribute("data-focused-key")).toBe(postponed.id);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("renders original option preview fallback inside AnsweredQuestions rows", () => {
+    const answeredWithMedia: AgentQuestion = {
+      ...MEDIA_QUESTION,
+      id: "q-media-answered",
+      status: "answered",
+      answer: "Side navigation",
+      answerOptionIds: ["side"],
+      answeredAt: "2026-12-25T16:30:00.000Z",
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <AnsweredQuestions
+              serverId="srv-1"
+              answered={[answeredWithMedia]}
+              visible
+              onToggle={NOOP}
+            />
+          </QueryClientProvider>,
+        );
+      });
+      const fallback = container.querySelector(
+        '[data-testid="answered-question-option-media-q-media-answered-fallback"]',
+      );
+      expect(fallback).not.toBeNull();
+      expect(fallback!.textContent).toContain("2 original previews");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("surfaces a watched sub-thread's bypass safety check in the parent thread's Questions card", () => {
+    const safetyRequest = {
+      id: "perm-safety-1",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool" as const,
+      description:
+        "Claude Code's safety check stopped this command because it would remove a dangerous target. Bypass mode does not skip this check.",
+      input: { command: "rm -f $B" },
+    };
+    const parentAgent = {
+      id: "parent-1",
+      title: "Mira :: Pico Factory",
+      workspaceId: "w1",
+      archivedAt: null,
+      parentAgentId: null,
+      status: "idle",
+      questions: [],
+      triageQuestions: [],
+      tasks: [],
+      pendingPermissions: [],
+    };
+    const childAgent = {
+      id: "child-1",
+      title: "Triage: lost-work red rows",
+      workspaceId: "w1",
+      archivedAt: null,
+      parentAgentId: "parent-1",
+      createdByAgentId: "parent-1",
+      permissionWatchedByCreator: true,
+      status: "idle",
+      questions: [],
+      triageQuestions: [],
+      tasks: [],
+      pendingPermissions: [safetyRequest],
+    };
+    useSessionStore.setState({
+      sessions: {
+        "srv-1": {
+          serverInfo: {
+            features: { agentQuestions: true, agentCreatedBy: true },
+          },
+          agents: new Map<string, unknown>([
+            [parentAgent.id, parentAgent],
+            [childAgent.id, childAgent],
+          ]),
+          agentDetails: new Map([[parentAgent.id, parentAgent]]),
+          workspaces: new Map(),
+        },
+      } as never,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestionsCard serverId="srv-1" agentId="parent-1" />
+          </QueryClientProvider>,
+        );
+      });
+
+      expect(container.querySelector('[data-testid="open-questions-count"]')?.textContent).toBe(
+        "1",
+      );
+      expect(
+        container.querySelector('[data-testid="sub-thread-approval-perm-safety-1"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="sub-thread-approval-safety-callout-perm-safety-1"]')
+          ?.textContent,
+      ).toContain("safety check stopped this command");
     } finally {
       act(() => root.unmount());
     }

@@ -83,12 +83,16 @@ export function resolveEffectiveThinkingOptionId(options: {
 /** What is not known is left out, so the record goes on saying nothing about it. */
 function storedAttention(
   attention: ManagedAgent["attention"],
-): Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp"> {
+): Pick<
+  StoredAgentRecord,
+  "requiresAttention" | "attentionReason" | "attentionTimestamp" | "markedUnread"
+> {
   if (attention.requiresAttention)
     return {
       requiresAttention: true,
       attentionReason: attention.attentionReason,
       attentionTimestamp: attention.attentionTimestamp.toISOString(),
+      markedUnread: attention.markedUnread,
     };
   return {
     requiresAttention: attention.unknown ? undefined : false,

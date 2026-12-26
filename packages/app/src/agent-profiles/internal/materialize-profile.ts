@@ -1,9 +1,11 @@
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentConfigApply, AgentProfile } from "@getpaseo/protocol/messages";
 import { profileModels } from "@getpaseo/protocol/agent-profile";
 import {
   resolveProviderType,
   type ProviderAncestry,
 } from "@getpaseo/protocol/provider-preferences";
+import { sharedChoiceState } from "../shared-choices";
 import { assertProfileNodeAccessSupported } from "./capabilities";
 
 export function profilePickerAccounts(input: {
@@ -25,6 +27,51 @@ export function profilePickerAccounts(input: {
     fallbacks.some(
       (line) =>
         line.provider === account || line.provider === resolveProviderType(account, providers),
+    ),
+  );
+}
+
+/**
+ * The account a profile starts on when none was pressed: the preferred one, else the first. A
+ * draft drops an account that is not ready, and the profile with it, so a ready one wins there.
+ */
+export function defaultProfileAccount(input: {
+  accounts: readonly string[];
+  preferred: string | null | undefined;
+  /** The accounts the draft accepts now. */
+  ready?: readonly string[];
+}): string | undefined {
+  const ready = input.accounts.filter((account) => input.ready?.includes(account));
+  const candidates = ready.length > 0 ? ready : input.accounts;
+  return candidates.find((account) => account === input.preferred) ?? candidates[0];
+}
+
+/**
+ * Whether an account here can run the profile. The Host tries each of a shared profile's model
+ * lines on every account of that line's type, so one that offers any line's model and reasoning
+ * level is enough. An account whose model list has not loaded, or failed, is not ruled out.
+ */
+export function profileCanRun(input: {
+  profile: AgentProfile;
+  available: readonly string[];
+  providers: Readonly<Record<string, ProviderAncestry>>;
+  entries: readonly ProviderSnapshotEntry[] | undefined;
+  useAccountOrder?: boolean;
+}): boolean {
+  const { profile, available, providers, entries } = input;
+  const accounts = profilePickerAccounts(input);
+  if (accounts.length === 0) return false;
+  const shared = profile.id.startsWith("shared-profile/");
+  const type = (account: string) => resolveProviderType(account, providers);
+  return profileModels(profile).some((line) =>
+    (shared ? available : accounts).some(
+      (account) =>
+        (account === line.provider || (shared && type(account) === type(line.provider))) &&
+        !sharedChoiceState({
+          profile: { ...profile, model: line.model, thinkingOptionId: line.thinkingOptionId },
+          choices: {},
+          entry: entries?.find((entry) => entry.provider === account),
+        }).unavailable,
     ),
   );
 }

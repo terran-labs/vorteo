@@ -32,9 +32,9 @@ export const CLAUDE_DISCOVERY_REUSE_MS = 10 * 60_000;
 
 /**
  * Even a forced refresh reuses an answer younger than this, and a failed probe is not retried
- * within it. Client reconnects force a catalog refresh, and on the lab Host they started a CLI
- * per account every five seconds (2026-11-13). Refreshes that overlap, or that are canceled
- * before they answer, still each start a CLI.
+ * within it, unless the CLI reports another version. Client reconnects force a catalog refresh,
+ * and on the lab Host they started a CLI per account every five seconds (2026-11-13). Refreshes
+ * that overlap, or that are canceled before they answer, still each start a CLI.
  */
 export const CLAUDE_DISCOVERY_MIN_INTERVAL_MS = 60_000;
 
@@ -64,12 +64,15 @@ const CLAUDE_IDLE_RENEWAL_LOCK_MS = 90_000;
 
 const recentDiscoveries = new Map<string, { models: ClaudeAdvertisedModel[]; at: number }>();
 const recentFailures = new Map<string, { error: unknown; at: number }>();
+/** The key each account's latest answer is remembered under. */
+const latestAnswerKeys = new Map<string, string>();
 const idleRenewals = new Map<string, { at: number; holdMs: number; done: Promise<void> }>();
 
 /** Forgets every remembered answer, failure and idle renewal. For tests, which share this module. */
 export function forgetClaudeModelDiscoveries(): void {
   recentDiscoveries.clear();
   recentFailures.clear();
+  latestAnswerKeys.clear();
   idleRenewals.clear();
   resetClaudeDiscoveryCache();
 }
@@ -89,6 +92,11 @@ interface ClaudeModelDiscoveryOptions {
   resolveBinary: () => Promise<string>;
   runtimeSettings?: ProviderRuntimeSettings;
   env: NodeJS.ProcessEnv;
+  /**
+   * The version the CLI just reported, when known. Each version advertises its own models, so an
+   * answer or failure from another one is not reused.
+   */
+  cliVersion?: string;
   paseoHome?: string;
   signal?: AbortSignal;
   /** An explicit refresh skips the reuse of a recent answer, never the expiry guard. */
@@ -137,6 +145,25 @@ export async function claudeRenewalDue(
   return (await claudeRenewalState(env, options)) !== "none";
 }
 
+/**
+ * The key of the remembered answers and failures: one CLI version of one account. A version that
+ * could not be read says nothing about an upgrade, so the account's latest answer stands for it;
+ * as a version of its own it could bring back a list from before an upgrade.
+ */
+function probeKey(account: string, cliVersion: string | undefined): string {
+  const latest = cliVersion === undefined ? latestAnswerKeys.get(account) : undefined;
+  return latest ?? JSON.stringify([account, cliVersion ?? null]);
+}
+
+function rememberAnswer(
+  account: string,
+  probed: string,
+  answer: { models: ClaudeAdvertisedModel[]; at: number },
+): void {
+  recentDiscoveries.set(probed, answer);
+  latestAnswerKeys.set(account, probed);
+}
+
 type OpenDiscoveryQuery = (
   input: ClaudeQueryInput,
   context: ClaudeQueryContext,
@@ -166,13 +193,17 @@ export async function discoverClaudeModels(
     options.env.ANTHROPIC_BASE_URL ?? "",
     options.runtimeSettings?.command ?? null,
   ]);
-  const recent = recentDiscoveries.get(account);
+  // An upgrade in place keeps the command, so the version tells the two CLIs apart. The saved
+  // answer and the idle renewal stay with the account: the last list is still the best one to
+  // show while no probe may start, and a sign-in renews once whatever the version.
+  const probed = probeKey(account, options.cliVersion);
+  const recent = recentDiscoveries.get(probed);
   const reuseMs = options.force ? CLAUDE_DISCOVERY_MIN_INTERVAL_MS : CLAUDE_DISCOVERY_REUSE_MS;
   if (recent && now() - recent.at < reuseMs) return recent.models;
   if (await renewalStandsIn(account, options, openQuery)) {
     return fallbackCachedDiscovery(account, recent, options.paseoHome);
   }
-  const failed = recentFailures.get(account);
+  const failed = recentFailures.get(probed);
   if (failed && now() - failed.at < CLAUDE_DISCOVERY_MIN_INTERVAL_MS) throw failed.error;
   const controller = new AbortController();
   const signal = options.signal
@@ -198,13 +229,13 @@ export async function discoverClaudeModels(
       signal,
       probe.query.supportedModels(),
     )) as ClaudeAdvertisedModel[];
-    recentDiscoveries.set(account, { models, at: now() });
-    recentFailures.delete(account);
+    rememberAnswer(account, probed, { models, at: now() });
+    recentFailures.delete(probed);
     await recordDiscoveredClaudeModels(account, models, options.paseoHome);
     return models;
   } catch (error) {
     // A canceled refresh says nothing about the account; only a real failure is held back.
-    if (!options.signal?.aborted) recentFailures.set(account, { error, at: now() });
+    if (!options.signal?.aborted) recentFailures.set(probed, { error, at: now() });
     throw error;
   } finally {
     clearTimeout(timer);
@@ -357,7 +388,7 @@ async function runIdleClaudeRenewal(
       | ClaudeAdvertisedModel[]
       | undefined;
     if (models) {
-      recentDiscoveries.set(account, { models, at: now() });
+      rememberAnswer(account, probeKey(account, options.cliVersion), { models, at: now() });
       await recordDiscoveredClaudeModels(account, models, options.paseoHome);
     }
     const deadline = Date.now() + CLAUDE_IDLE_RENEWAL_SAVE_MS;

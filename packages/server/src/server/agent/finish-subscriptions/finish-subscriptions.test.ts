@@ -197,6 +197,19 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(restarted.observation.waits).toHaveLength(0);
 });
 
+test("a report saved in the starter's queue counts as told once a turn takes it", async () => {
+  const daemon = await scenario();
+  await daemon.service.register(intent);
+  await until(() => daemon.observation.waits.length === 1);
+  daemon.observation.waits[0]!.result.resolve(outcome());
+  await until(() => daemon.delivery.prompts.length === 1);
+  daemon.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+  expect(daemon.stopNoticesTaken).toEqual([]);
+  daemon.delivery.dispatches[0]?.("turn_started");
+  expect(daemon.stopNoticesTaken).toEqual([["child", "parent", "2026-01-01T00:00:00.000Z"]]);
+});
+
 // At shutdown, agent message delivery refuses a notification still waiting for the coordinator's
 // turn as a restart hold. The stored outcome must arrive after restart, not a "not running" notice.
 test("a notification refused at shutdown is delivered once after restart with the child's report", async () => {

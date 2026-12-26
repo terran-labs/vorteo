@@ -35,7 +35,7 @@ env:
 
 jobs:
   linux:
-    name: ubuntu (Dev in gate mode, then a legacy wrap)
+    name: ubuntu (Host only, then a legacy wrap with Dev)
     if: inputs.only != 'macos'
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -81,13 +81,9 @@ jobs:
           --entrypoint python3 "$VORTEO_E2E_DEV_IMAGE"
           -I /checks/projects-permissions.test.py
 
-      - name: Install with Dev in gate mode
-        run: node scripts/release/e2e/install-e2e.mjs install full
-      - run: node scripts/release/e2e/install-e2e.mjs wait-ready full
-      - run: node scripts/release/e2e/install-e2e.mjs assert-access full
-      - run: node scripts/release/e2e/install-e2e.mjs assert-shared-projects
-      - name: Dev isolation and gate log
-        run: node scripts/release/e2e/install-e2e.mjs assert-gate
+      - run: node scripts/release/e2e/install-e2e.mjs install default
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - run: node scripts/release/e2e/install-e2e.mjs assert-access host-only
       - name: Uninstall before the legacy wrap
         run: node scripts/release/e2e/install-e2e.mjs uninstall
 
@@ -148,9 +144,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The first installer release, which the oldest installations run, and the newest
-        # stable release from before in-app upgrades could finish on installer-made Hosts.
-        from: [release-26.11.103, release-26.11.206]
+        # The first installer release, which the oldest installations run, the newest stable
+        # release from before in-app upgrades could finish on installer-made Hosts, and the
+        # last stable release that gave new installations a Dev.
+        from: [release-26.11.103, release-26.11.206, release-26.12.1301]
     env:
       VORTEO_E2E_STATE: ${{ github.workspace }}/.runtime/vorteo-e2e
       VORTEO_E2E_OLD_DEV_IMAGE: vorteo-old:upgrade-tests
@@ -192,6 +189,9 @@ jobs:
       - run: node scripts/release/e2e/install-e2e.mjs assert-upgraded
       - run: node scripts/release/e2e/install-e2e.mjs assert-access full
       - run: node scripts/release/e2e/install-e2e.mjs assert-shared-projects
+      # New installations have no Dev, so its isolation is checked on upgraded ones.
+      - name: Dev isolation and gate log
+        run: node scripts/release/e2e/install-e2e.mjs assert-gate
       - name: Diagnostics
         if: failure()
         run: node scripts/release/e2e/install-e2e.mjs diagnose
@@ -211,7 +211,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [release-26.11.103, release-26.11.206]
+        from: [release-26.11.103, release-26.11.206, release-26.12.1301]
     env:
       VORTEO_E2E_STATE: ${{ github.workspace }}/.runtime/vorteo-e2e
       VORTEO_E2E_OLD_SOURCE: ${{ github.workspace }}/../old-source

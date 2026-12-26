@@ -106,6 +106,10 @@ export async function holdParagraphThroughCompletion(page: Page, agent: MockAgen
   if (!bounds) throw new Error("Reader viewport is missing");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, -1600);
+  // A busy page receives the wheel late. Its scroll must land before the paragraph is placed.
+  await expect(
+    page.getByTestId("scroll-to-bottom-button").filter({ visible: true }).first(),
+  ).toBeVisible();
   await page.waitForTimeout(150);
   const paragraph = page.getByRole("heading", { name: "Long section 3", exact: true });
   await paragraph.waitFor({ state: "attached" });
@@ -153,9 +157,6 @@ export async function holdParagraphThroughCompletion(page: Page, agent: MockAgen
     requestAnimationFrame(frame);
     return result;
   });
-  await expect(
-    page.getByTestId("scroll-to-bottom-button").filter({ visible: true }).first(),
-  ).toBeVisible();
   stream.release();
   await page.waitForFunction((result) => result.done, recording);
   return { ...(await recording.jsonValue()), maxFollowGap };

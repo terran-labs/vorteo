@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/client",
-  "version": "26.12.2503",
+  "version": "26.12.2504",
   "description": "Vorteo client SDK package",
   "license": "Apache-2.0",
   "files": [
@@ -48,8 +48,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@getpaseo/protocol": "26.12.2503",
-    "@getpaseo/relay": "26.12.2503",
+    "@getpaseo/protocol": "26.12.2504",
+    "@getpaseo/relay": "26.12.2504",
     "ws": "^8.20.0",
     "zod": "^4.4.3"
   },

@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { stepLabels } from "./daemon/labels.js";
+import { FACTORY_ACTIONS, ONE_ISSUE_GRAPH } from "../factory/lean/practice/one-issue.js";
+import { stepKey, stepLabels } from "./daemon/labels.js";
 import type { StepToStart } from "./engine/driver.js";
 import type { WorkClaims } from "./locks/work-claims.js";
 import { workItemKey, type WorkItem } from "./locks/work-item.js";
@@ -45,6 +46,10 @@ interface Daemon {
   questions: string[];
   later: (() => void)[];
   waits: number[];
+  /** Starts of an agent's step that made their thread. Each daemon may be given the last one's. */
+  threads: Set<string>;
+  /** The step's thread is made, and nothing more comes of the start in this daemon. */
+  hangs: boolean;
 }
 
 let home: string;
@@ -73,6 +78,8 @@ function boot(claims?: WorkClaims): Daemon {
     questions: [],
     later: [],
     waits: [],
+    threads: new Set(),
+    hangs: false,
   } as unknown as Daemon;
   const doer = (link: (start: StepToStart) => ReturnType<DoerPort["start"]>): DoerPort => ({
     start(start) {
@@ -88,7 +95,7 @@ function boot(claims?: WorkClaims): Daemon {
     home,
     now: () => new Date(clock),
     elapsedMs: () => elapsed,
-    actions: new Set(),
+    actions: new Set(FACTORY_ACTIONS),
     claimsFor: claims ? () => claims : undefined,
     onProblem: (problem) => daemon.problems.push(problem),
     schedule(delayMs, work) {
@@ -99,10 +106,34 @@ function boot(claims?: WorkClaims): Daemon {
     outside(report, _stepDirectory, facts) {
       daemon.report = report;
       daemon.schedule = facts.schedule;
+      const agent = doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` }));
+      const borrowed = doer(() => ({ kind: "queue", agentId: "installer" }));
+      const beginning = new Map<string, AbortController>();
       return {
         doers: {
-          agent: doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` })),
+          agent: {
+            ...agent,
+            async start(start) {
+              const stopped = new AbortController();
+              beginning.set(stepKey(start.run.runId, start.ticket), stopped);
+              await facts.waitForTurn(start, stopped.signal);
+              daemon.threads.add(stepKey(start.run.runId, start.ticket));
+              if (daemon.hangs) await new Promise<never>(() => {});
+              return agent.start(start);
+            },
+            async stop({ run, ticket }) {
+              beginning.get(stepKey(run.runId, ticket))?.abort();
+            },
+          },
+          borrowed: {
+            ...borrowed,
+            async start(start) {
+              await facts.waitForTurn(start, new AbortController().signal);
+              return borrowed.start(start);
+            },
+          },
           check: doer(() => ({ kind: "command" })),
+          wait: doer(() => ({ kind: "command" })),
           you: doer(() => ({ kind: "question", questionId: "question" })),
         },
         questions: {
@@ -115,6 +146,8 @@ function boot(claims?: WorkClaims): Daemon {
           },
           async runEnded() {},
         },
+        hasBegun: async (runId, ticket) => daemon.threads.has(stepKey(runId, ticket)),
+        async noticeBriefs() {},
         async close() {
           daemon.closed += 1;
         },
@@ -154,8 +187,9 @@ const START = {
   directory: os.tmpdir(),
   callerDirectory: os.tmpdir(),
   callerRunsCommandsFreely: true,
+  callerMaySendMessages: true,
 };
-const DONE = { outcome: "done", summary: "Built it.", values: {}, commit: null };
+const DONE = { step: null, outcome: "done", summary: "Built it.", values: {}, commit: null };
 
 it("runs a saved graph from a thread's call to its end, and across a daemon restart", async () => {
   const first = boot();
@@ -237,22 +271,37 @@ it("keeps a run paused through a restart, and says who paused it and let it go o
 
 it("refuses to start a graph with a step nothing here can do yet", async () => {
   const { service } = boot();
+  await service.saveGraph(DRAFT);
   await service.saveGraph({
     ...DRAFT,
     id: "with-merge",
     items: [
       ...DRAFT.items,
-      { kind: "step", name: "Carry over", doer: { by: "existing-thread", thread: "builds" } },
+      { kind: "step", name: "Carry over", doer: { by: "graph", graph: "small-change" } },
     ],
   });
   const verdict = await service.startRun({ ...START, graphId: "with-merge" });
   expect(verdict).toMatchObject({ kind: "refused" });
   expect(JSON.stringify(verdict)).toContain("Carry over");
+  // Also for a thread that runs any command freely: only the owner may allow a change command.
+  const deploy = {
+    kind: "step",
+    name: "Deploy",
+    doer: { by: "command", command: { kind: "change", text: "deploy" } },
+  };
+  await service.saveGraph({ ...DRAFT, id: "with-change", items: [...DRAFT.items, deploy] });
+  const change = await service.startRun({ ...START, graphId: "with-change" });
+  expect(change).toMatchObject({ kind: "refused" });
+  expect(JSON.stringify(change)).toContain("Deploy");
   expect(await service.startRun({ ...START, graphId: "missing" })).toMatchObject({
     kind: "refused",
   });
+  // Factory's path can be saved and read, and stays out of reach of a run.
+  expect(await service.saveGraph(ONE_ISSUE_GRAPH)).toMatchObject({ kind: "saved" });
+  const oneIssue = await service.startRun({ ...START, graphId: ONE_ISSUE_GRAPH.id });
+  expect(oneIssue).toMatchObject({ kind: "refused" });
+  expect(JSON.stringify(oneIssue)).toContain("Merge");
   // A version nobody saved: the caller runs what it read, never "whatever is latest".
-  await service.saveGraph(DRAFT);
   expect(await service.startRun({ ...START, graphVersion: 2 })).toMatchObject({ kind: "refused" });
 });
 
@@ -422,6 +471,147 @@ it("counts how the runs of a graph have gone", async () => {
     ],
     questionsAsked: 2,
   });
+});
+
+it("lets one step at a time use a profile, across runs, a restart and a stop", async () => {
+  const doer = { by: "agent-profile", profile: "database", oneAtATime: true };
+  const items = [{ kind: "step", name: "Load", doer }];
+  const first = boot();
+  await first.service.saveGraph({ ...DRAFT, id: "load", items });
+  async function start(runKey: string): Promise<string> {
+    clock += 1;
+    const verdict = await first.service.startRun({ ...START, graphId: "load", runKey });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    return verdict.runId;
+  }
+  const waitsBehind = async ({ service }: Daemon, runId: string) =>
+    (await service.viewRun(runId, STARTER))?.atWork[0]?.waitsBehind;
+  const working = await start("working");
+  await started(first, "Load");
+  const stopped = await start("stopped");
+  await expect.poll(() => waitsBehind(first, stopped)).toBe(1);
+  const last = await start("last");
+  await expect.poll(() => waitsBehind(first, last)).toBe(2);
+  expect(first.starts).toHaveLength(1);
+  await first.service.close();
+
+  const second = boot();
+  await second.service.recover();
+  expect(second.checks).toEqual(["Load"]);
+  // The step that waits longest is stopped: it leaves the queue and never begins.
+  await second.service.stopRun(stopped, { kind: "thread", agentId: STARTER.agentId });
+  await expect.poll(() => waitsBehind(second, last)).toBe(1);
+  expect(second.starts).toEqual([]);
+
+  // A turn that comes free is not for a paused run. It has it as soon as it goes on.
+  const starter = { kind: "thread", agentId: STARTER.agentId } as const;
+  await second.service.pauseRun(last, starter);
+  const thread = threadOf(first.starts[0]);
+  expect(await second.service.finishStep(thread, DONE)).toEqual({ kind: "accepted" });
+  await expect
+    .poll(async () => (await second.service.viewRun(working, STARTER))?.ended)
+    .toBe("Done");
+  expect(second.starts).toEqual([]);
+  await second.service.resumeRun(last, starter);
+  await expect.poll(() => second.starts.map((step) => step.run.runId)).toEqual([last]);
+  expect((await second.service.viewRun(stopped, STARTER))?.ended).toBe("Stopped");
+  expect([...first.problems, ...second.problems]).toEqual([]);
+});
+
+it("gives a turn back after a restart to the step whose thread was made but not written down", async () => {
+  const doer = { by: "agent-profile", profile: "database", oneAtATime: true };
+  const first = boot();
+  await first.service.saveGraph({
+    ...DRAFT,
+    id: "load",
+    items: [{ kind: "step", name: "Load", doer }],
+  });
+  const starter = { kind: "thread", agentId: STARTER.agentId } as const;
+  const runIds: string[] = [];
+  for (const runKey of ["working", "older", "newer"]) {
+    clock += 1;
+    const verdict = await first.service.startRun({ ...START, graphId: "load", runKey });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    runIds.push(verdict.runId);
+    await expect
+      .poll(async () => (await first.service.viewRun(verdict.runId, STARTER))?.atWork.length)
+      .toBe(1);
+  }
+  const [, older, newer] = runIds;
+  await started(first, "Load");
+  // The older run is paused, so the turn goes to the newer one, whose thread is made.
+  await first.service.pauseRun(older, starter);
+  first.hangs = true;
+  await first.service.finishStep(threadOf(first.starts[0]), DONE);
+  await expect.poll(() => first.threads.size).toBe(2);
+  await first.service.resumeRun(older, starter);
+  await first.service.close();
+
+  // What that daemon knew of the turn is gone, and the older run is first in the records.
+  const second = boot();
+  second.threads = first.threads;
+  await second.service.recover();
+  const load = await started(second, "Load");
+  expect(load.run.runId).toBe(newer);
+  expect((await second.service.viewRun(older, STARTER))?.atWork[0]).toMatchObject({
+    waitsBehind: 1,
+    link: null,
+  });
+  await second.service.finishStep(threadOf(load), DONE);
+  await expect.poll(() => second.starts.map((step) => step.run.runId)).toEqual([newer, older]);
+  expect([...first.problems, ...second.problems]).toEqual([]);
+});
+
+it("ties an existing thread to its step by the record, and lends it to one step at a time", async () => {
+  const installer: StepThread = { agentId: "installer", labels: {} };
+  const items = [
+    { kind: "step", name: "Install", doer: { by: "existing-thread", thread: "installer" } },
+  ];
+  const first = boot();
+  await first.service.saveGraph({ ...DRAFT, id: "install", items });
+  // A run may not write to a thread that its starter may not write to.
+  const mute = { ...START, graphId: "install", runKey: "mute", callerMaySendMessages: false };
+  expect(await first.service.startRun(mute)).toMatchObject({ kind: "refused" });
+  for (const runKey of ["one", "two"]) {
+    clock += 1;
+    await first.service.startRun({ ...START, graphId: "install", runKey });
+    await started(first, "Install");
+  }
+  const one = first.starts[0];
+  const finishOf = ({ run, ticket }: StepToStart) => ({
+    ...DONE,
+    step: stepKey(run.runId, ticket),
+  });
+  expect(first.starts).toHaveLength(1);
+  // Its brief still waits behind the thread's other work, so nothing it says is about the step.
+  expect((await first.service.finishStep(installer, finishOf(one))).kind).toBe("refused");
+  await first.report.briefReceived(one.run.runId, one.ticket);
+  await first.service.close();
+
+  const second = boot();
+  await second.service.recover();
+  expect(second.checks).toEqual(["Install"]);
+  // A thread that does steps of many runs says which one it finishes, and only its own.
+  expect((await second.service.finishStep(installer, DONE)).kind).toBe("refused");
+  const other: StepThread = { agentId: "other", labels: {} };
+  expect((await second.service.finishStep(other, finishOf(one))).kind).toBe("refused");
+  expect(await second.service.finishStep(installer, finishOf(one))).toEqual({ kind: "accepted" });
+  const two = await started(second, "Install");
+  expect(two.run.runId).not.toBe(one.run.runId);
+  // The clock was set back, so the times in the records no longer tell which brief came last.
+  clock -= 60_000;
+  await second.report.briefReceived(two.run.runId, two.ticket);
+  // The first call again, after the thread took the next brief: that step is not finished by it.
+  expect(await second.service.finishStep(installer, finishOf(one))).toEqual({
+    kind: "already",
+    outcome: "done",
+  });
+  expect((await second.service.viewRun(two.run.runId, installer))?.ended).toBeNull();
+  expect(await second.service.finishStep(installer, finishOf(two))).toEqual({ kind: "accepted" });
+  await expect
+    .poll(async () => (await second.service.viewRun(two.run.runId, installer))?.ended)
+    .toBe("Done");
+  expect([...first.problems, ...second.problems]).toEqual([]);
 });
 
 /** The claims as every Host sees them. It outlives a daemon, as GitHub does. */

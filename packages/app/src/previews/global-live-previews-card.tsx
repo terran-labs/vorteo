@@ -11,6 +11,10 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { GlobalCard } from "@/components/sidebar/global-card-shell";
+import {
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { Button } from "@/components/ui/button";
 import {
@@ -265,6 +269,7 @@ function SidebarFilterPreviewsButton({
   onSortChange: (next: LivePreviewSortOption) => void;
 }) {
   const actionSize = useSidebarActionSize();
+  const fillRow = useSidebarRowActionFill();
   const [open, setOpen] = useState(false);
 
   const selectAll = useCallback(() => onFilterChange("all"), [onFilterChange]);
@@ -281,12 +286,12 @@ function SidebarFilterPreviewsButton({
 
   const buttonStyle = useMemo(
     () => [
-      styles.headerActionButton,
-      actionSize,
+      fillRow
+        ? sidebarTrailingActionStyles.kebabFullHeight
+        : [styles.headerActionButton, actionSize, styles.headerActionButtonHoverable],
       nonDefault ? styles.headerActionButtonActive : null,
-      styles.headerActionButtonHoverable,
     ],
-    [actionSize, nonDefault],
+    [actionSize, fillRow, nonDefault],
   );
   const triggerIcon = useMemo(() => {
     if (nonDefault) return <ThemedListFilter size={14} uniProps={accentIcon} />;
@@ -399,6 +404,7 @@ function SidebarCleanupPreviewsButton({
   onStopStale: (targets: LivePreviewRowItem[]) => void;
 }) {
   const actionSize = useSidebarActionSize();
+  const fillRow = useSidebarRowActionFill();
   const [open, setOpen] = useState(false);
   const [menuOpenedAt, setMenuOpenedAt] = useState(() => Date.now());
 
@@ -431,8 +437,11 @@ function SidebarCleanupPreviewsButton({
   }, [onStopStale, staleRunningItems]);
 
   const buttonStyle = useMemo(
-    () => [styles.headerActionButton, actionSize, styles.headerActionButtonHoverable],
-    [actionSize],
+    () =>
+      fillRow
+        ? sidebarTrailingActionStyles.kebabFullHeight
+        : [styles.headerActionButton, actionSize, styles.headerActionButtonHoverable],
+    [actionSize, fillRow],
   );
   const trashIcon = useMemo(
     () => <ThemedTrash size={14} uniProps={stoppedItems.length > 0 ? dangerIcon : mutedIcon} />,
@@ -711,6 +720,24 @@ function useCollectedGlobalLivePreviews(dismissedStopped: Readonly<Record<string
   }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
 }
 
+/** Compact live-previews count and state dot for the minimized sidebar rail icon. */
+export function useGlobalLivePreviewsSummary(): {
+  shown: boolean;
+  runningCount: number;
+  totalCount: number;
+  state: "success" | null;
+} {
+  const dismissedStopped = useLivePreviewCleanupStore((state) => state.dismissedStopped);
+  const { items } = useCollectedGlobalLivePreviews(dismissedStopped);
+  const runningCount = items.filter(isLivePreviewRunning).length;
+  return {
+    shown: items.length > 0,
+    runningCount,
+    totalCount: items.length,
+    state: runningCount > 0 ? "success" : null,
+  };
+}
+
 function PreviewPublications({ item }: { item: LivePreviewRowItem }) {
   const [expanded, setExpanded] = useState(false);
   const toggle = useCallback(() => setExpanded((value) => !value), []);
@@ -900,13 +927,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   headerActions: {
     flexDirection: "row",
+    alignSelf: "stretch",
     alignItems: "center",
-    gap: 2,
+    gap: 0,
     flexShrink: 0,
   },
-  // Matches `SidebarExpandQuestionsButton` in global-card.tsx (24x24 desktop, 44x44 touch).
   headerActionButton: {
-    borderRadius: theme.borderRadius.md,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,

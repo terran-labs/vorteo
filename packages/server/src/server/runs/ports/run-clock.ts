@@ -1,5 +1,4 @@
-/** A longer delay overflows the timer, which then fires at once. */
-const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
+import { LONGEST_TIMEOUT_MS } from "./schedule.js";
 
 /**
  * Timers that stand still while their run is paused, so no step runs out of time, tries for room
@@ -14,6 +13,7 @@ export interface RunClock {
    */
   whileGoing<T>(runId: string, work: (paused: AbortSignal) => Promise<T>): Promise<T>;
   setPaused(runId: string, paused: boolean): void;
+  isPaused(runId: string): boolean;
 }
 
 export interface RunClockOptions {
@@ -65,6 +65,7 @@ export function createRunClock({
   }
 
   return {
+    isPaused: (runId) => paused.has(runId),
     schedule(delayMs, expire, runId) {
       const timer: RunTimer = { runId, leftMs: delayMs, expire, halt: noop };
       timers.add(timer);

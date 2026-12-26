@@ -118,6 +118,8 @@ export interface RunDriver {
     summary: string,
     attachments?: string[],
   ): Promise<void>;
+  /** An existing thread has taken the step's brief out of its queue. Written once. */
+  briefReceived(runId: string, ticket: Ticket): Promise<void>;
   answer(runId: string, place: string, answer: TroubleAnswer): Promise<AnswerVerdict>;
   /**
    * Nothing new begins and nothing follows from a result until `resume`. Steps at work go on, and
@@ -647,6 +649,19 @@ export function createRunDriver({
         // The outcome is on disk, so a stop that failed must not hold up what follows from it.
         follow(runId);
       }
+    },
+    async briefReceived(runId, ticket) {
+      await inTurn(runId, () =>
+        appendWhen(
+          runId,
+          { move: "brief-received", ticket },
+          ({ moves }, { open }) =>
+            open.some((candidate) => sameTicket(candidate, ticket)) &&
+            !moves.some(
+              (move) => move.move === "brief-received" && sameTicket(move.ticket, ticket),
+            ),
+        ),
+      );
     },
     async answer(runId, place, answer) {
       const verdict = await inTurn(runId, async (): Promise<AnswerVerdict> => {

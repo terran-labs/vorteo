@@ -52,7 +52,11 @@ const test = base.extend<{}, { skillHome: string }>({
   ],
   e2eDaemonEnvironment: [
     async ({ skillHome }, provide) => {
-      await provide({ HOME: skillHome });
+      await provide({
+        HOME: skillHome,
+        CLAUDE_CONFIG_DIR: path.join(skillHome, ".claude"),
+        CODEX_HOME: path.join(skillHome, ".codex"),
+      });
     },
     { scope: "worker" },
   ],

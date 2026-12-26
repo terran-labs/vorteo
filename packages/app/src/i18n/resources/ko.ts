@@ -271,6 +271,7 @@ export const ko: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "프로필을 선택하려면 이 환경에 다시 연결하세요",
     provider: {
       fallback: "프로바이더",
       select: "에이전트 프로바이더 선택",
@@ -1247,7 +1248,7 @@ export const ko: TranslationResources = {
       actions: {
         exitFocusMode: "집중 모드 종료",
         newTab: "새 탭",
-        newAgent: "새 스레드",
+        newAgent: "탭에서 새 스레드",
         newTerminal: "새 터미널",
         preparingTerminal: "터미널 탭 준비 중",
         preparingTerminalTooltip: "터미널 준비 중...",
@@ -2514,6 +2515,7 @@ export const ko: TranslationResources = {
       initialPromptRequired: "초기 프롬프트가 필요합니다",
       noProviders: "선택한 호스트에 사용 가능한 프로바이더가 없습니다",
       modelDefaultsLoading: "모델 기본값을 아직 불러오는 중입니다",
+      waitingForModels: "모델을 모두 불러오면 메시지가 전송됩니다.",
       noModelAvailable: "선택한 프로바이더에 사용 가능한 모델이 없습니다",
       workspaceDirectoryNotFound: "워크스페이스 디렉터리를 찾을 수 없습니다",
       hostDisconnected: "호스트가 연결되어 있지 않습니다",
@@ -2962,6 +2964,8 @@ export const ko: TranslationResources = {
   },
   staleInterface: {
     title: "이 탭은 최신 상태가 아닙니다",
+    description:
+      "이 탭을 불러온 뒤 Vorteo가 변경되어 일부 버튼이 작동하지 않을 수 있습니다. 준비되면 새로고침하세요.",
     reload: "새로고침",
   },
   buildQueue: {

@@ -205,20 +205,21 @@ export function ChecklistCard({
       expanded,
     ],
   );
-  const countBadge = useMemo(
-    () => (
+  const countBadge = useMemo(() => {
+    const remaining = Math.max(0, progress.total - progress.completed);
+    return (
       <CountBadge
         count={progress.total}
         label={`${progress.completed} / ${progress.total}`}
+        narrowLabel={String(remaining > 0 ? remaining : progress.completed)}
         accessibilityLabel={t("message.todo.tasksProgress", {
           completed: progress.completed,
           total: progress.total,
         })}
         testID="checklist-count"
       />
-    ),
-    [progress.completed, progress.total, t],
-  );
+    );
+  }, [progress.completed, progress.total, t]);
   const open = useCallback((task: AgentTaskItem | null) => setEditor({ open: true, task }), []);
   const close = useCallback(() => setEditor({ open: false }), []);
   const add = useCallback(() => open(null), [open]);

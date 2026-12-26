@@ -194,12 +194,19 @@ function disclosureLayout(
   metadataWidth: number,
   displayTitle: string,
   hasCompactIndicator: boolean,
+  hasMetadata: boolean,
 ) {
   const tileCompact = tile.compact && tile.width < 190;
   const minWidthForTitle =
     COMPACT_TILE_CHROME_WIDTH + Math.ceil(displayTitle.length * COMPACT_TILE_CHAR_WIDTH);
-  const showTileTitle = tileCompact && !hasCompactIndicator && tile.width >= minWidthForTitle;
-  const showTileCount = showTileTitle && tile.width >= minWidthForTitle + COMPACT_TILE_CHIP_RESERVE;
+  // In narrow collapsed tiles, a primary actionable number takes priority over the card word,
+  // and icon + number stay side-by-side on one horizontal line (never stacked vertically).
+  const showTileTitle =
+    tileCompact &&
+    !hasCompactIndicator &&
+    (hasMetadata
+      ? tile.width >= minWidthForTitle + COMPACT_TILE_CHIP_RESERVE
+      : tile.width >= minWidthForTitle);
   const hideTitle = tile.compact
     ? tileCompact && !showTileTitle
     : width < DISCLOSURE_TITLE_AND_CHROME_RESERVE + metadataWidth;
@@ -210,14 +217,33 @@ function disclosureLayout(
     hideArrow,
     showTileTitle,
     tight,
-    stacked: tile.compact && !showTileTitle && tile.width < 100,
+    stacked: false,
     // Driven strictly by the container width (never by metadataWidth) so hiding metadata can
     // never collapse `metadataWidth` to 0 and oscillate back to visible.
-    hideMetadata: tile.compact
-      ? showTileTitle && !showTileCount
-      : width < MIN_METADATA_DISCLOSURE_WIDTH,
+    hideMetadata: tile.compact ? false : width < MIN_METADATA_DISCLOSURE_WIDTH,
     compactTile: tileCompact,
   };
+}
+
+function resolveDisclosureLayout(input: {
+  docked: boolean;
+  tile: React.ContextType<typeof CardTileContext>;
+  width: number;
+  metadataWidth: number;
+  displayTitle: string;
+  hasCompactIndicator: boolean;
+  hasMetadata: boolean;
+}) {
+  return input.docked
+    ? dockedDisclosureLayout(input.tile, input.width, input.metadataWidth)
+    : disclosureLayout(
+        input.tile,
+        input.width,
+        input.metadataWidth,
+        input.displayTitle,
+        input.hasCompactIndicator,
+        input.hasMetadata,
+      );
 }
 
 function triggerStyle({
@@ -323,12 +349,14 @@ function buildDisclosureCountLayout({
   tileCompact,
   showTileTitle,
   compactTile,
+  plain,
   tight,
   width,
 }: {
   tileCompact: boolean;
   showTileTitle: boolean;
   compactTile: boolean;
+  plain: boolean;
   tight: boolean;
   width: number;
 }): CompactCountBadgeLayout {
@@ -337,6 +365,7 @@ function buildDisclosureCountLayout({
   return {
     compact: tileCompact && !showTileTitle,
     narrow: compactTile,
+    plain,
     availableWidth: finiteWidth ? Math.max(0, width - fixedChromeOverhead) : undefined,
     disclosureWidth: finiteWidth ? width : undefined,
   };
@@ -439,7 +468,6 @@ export function CardDisclosure({
     if (event.nativeEvent.layout.width > 0) setWidth(event.nativeEvent.layout.width);
   }, []);
   const displayTitle = resolveDisplayTitle({ title, collapsedTitle, expanded, docked, tile });
-  const hasCompactIndicator = Boolean(compactIndicator && !triage);
   // Reserve the icon, insets and gaps before admitting text or trailing chips.
   const {
     hideTitle,
@@ -449,9 +477,15 @@ export function CardDisclosure({
     stacked,
     hideMetadata,
     compactTile,
-  } = docked
-    ? dockedDisclosureLayout(tile, width, metadataWidth)
-    : disclosureLayout(tile, width, metadataWidth, displayTitle, hasCompactIndicator);
+  } = resolveDisclosureLayout({
+    docked,
+    tile,
+    width,
+    metadataWidth,
+    displayTitle,
+    hasCompactIndicator: Boolean(compactIndicator && !triage),
+    hasMetadata: Boolean(triage || count),
+  });
   const hideArrow = layoutHidesArrow || fixed;
   const measureMetadata = useCallback(
     (event: LayoutChangeEvent) => {
@@ -469,10 +503,11 @@ export function CardDisclosure({
         tileCompact: tile.compact,
         showTileTitle,
         compactTile,
+        plain: !docked && !sidebarRow,
         tight,
         width,
       }),
-    [tile.compact, showTileTitle, compactTile, tight, width],
+    [tile.compact, showTileTitle, compactTile, docked, sidebarRow, tight, width],
   );
   const label = status ? `${title} (${status})` : title;
   const hintEnabled = disclosureHintEnabled({ expanded, hideTitle, displayTitle, title });
@@ -508,6 +543,7 @@ export function CardDisclosure({
             style={[
               taskCardStyles.heading,
               sidebarRow && styles.sidebarRowTitle,
+              compactTile && !docked && styles.compactTileTitle,
               styles.title,
               hideTitle && styles.collapsed,
             ]}
@@ -729,6 +765,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   compactMetadata: { marginLeft: 0, minWidth: 0, flexShrink: 1 },
   stackedMetadata: { maxWidth: "100%", justifyContent: "center", flexWrap: "wrap", gap: 2 },
+  compactTileTitle: {
+    color: theme.colors.foregroundMuted,
+    fontWeight: theme.fontWeight.normal,
+  },
   hoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   status: {
     fontSize: Math.round(theme.fontSize.sm * 0.8),

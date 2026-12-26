@@ -16,7 +16,14 @@ import {
   type SavedGraph,
   type StepDoer,
 } from "../graph/schema.js";
-import { isPaused, type Move, type RunStart, type StepLink, type Ticket } from "../record/moves.js";
+import {
+  isPaused,
+  threadOfLink,
+  type Move,
+  type RunStart,
+  type StepLink,
+  type Ticket,
+} from "../record/moves.js";
 import type { RunRecordProblem } from "../record/store.js";
 
 /**
@@ -70,6 +77,7 @@ function isStopping(moves: Move[]): boolean {
   return moves.some((move) => move.move === "stop-pressed" || move.move === "claim-lost");
 }
 
+/** Not one the run borrowed: an app puts these under the run, and that one keeps its place. */
 function threadsOf(moves: Move[]): string[] {
   const threads = new Set<string>();
   for (const move of moves) {
@@ -176,11 +184,12 @@ export function detailOfRun(run: RunToShow): GraphRunDetail {
     if (!current) return { ...shown, state: "not-started" };
     const { ticket, finished, closed } = current;
     const link = linkOf(moves, ticket);
+    const threadId = threadOfLink(link);
     const started = {
       ...shown,
       try: ticket.try,
       attempt: ticket.attempt,
-      ...(link?.kind === "thread" ? { threadId: link.agentId } : {}),
+      ...(threadId ? { threadId } : {}),
     };
     if (finished) {
       const failed = isTrouble(finished.outcome);

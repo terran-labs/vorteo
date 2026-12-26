@@ -1,4 +1,4 @@
-import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { CARD_GAP } from "./columns/geometry";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
 import React, {
   type CSSProperties,
@@ -63,7 +63,12 @@ const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1;
 const HISTORY_START_SETTLE_FRAMES = 2;
 const HISTORY_START_SLOT_HEIGHT_PX = 32;
 const CONTENT_PADDING_TOP_PX = 16;
-const UPWARD_INPUT_EVIDENCE_TIMEOUT_MS = 100;
+// How long an upward key, wheel or touch explains a scroll that has not arrived yet. The browser
+// animates it apart from the page, so a busy page can receive it several long frames later. Both
+// limits must pass. The evidence ends sooner once it has stopped the chat from following, or when a
+// downward wheel or touch arrives.
+const UPWARD_INPUT_EVIDENCE_TIMEOUT_MS = 1000;
+const UPWARD_INPUT_EVIDENCE_FRAMES = 10;
 const VIRTUALIZER_SCROLL_MARGIN_PX = HISTORY_START_SLOT_HEIGHT_PX + CONTENT_PADDING_TOP_PX;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -355,7 +360,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }
     | null
   >(null);
-  const upwardInputEvidenceUntilRef = useRef(0);
+  /** The frame that ends the evidence of upward input. Null when there is none. */
+  const upwardInputEvidenceFrameRef = useRef<number | null>(null);
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
@@ -637,13 +643,26 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, []);
 
   const clearUpwardInputEvidence = useCallback(() => {
-    upwardInputEvidenceUntilRef.current = 0;
+    if (upwardInputEvidenceFrameRef.current !== null) {
+      window.cancelAnimationFrame(upwardInputEvidenceFrameRef.current);
+    }
+    upwardInputEvidenceFrameRef.current = null;
   }, []);
 
   const markUpwardInputEvidence = useCallback(() => {
-    upwardInputEvidenceUntilRef.current =
-      window.performance.now() + UPWARD_INPUT_EVIDENCE_TIMEOUT_MS;
-  }, []);
+    clearUpwardInputEvidence();
+    const markedAt = window.performance.now();
+    let frames = 0;
+    // A frame delivers its scroll events before this callback.
+    const passFrame = () => {
+      frames += 1;
+      const isOver =
+        frames >= UPWARD_INPUT_EVIDENCE_FRAMES &&
+        window.performance.now() - markedAt >= UPWARD_INPUT_EVIDENCE_TIMEOUT_MS;
+      upwardInputEvidenceFrameRef.current = isOver ? null : window.requestAnimationFrame(passFrame);
+    };
+    upwardInputEvidenceFrameRef.current = window.requestAnimationFrame(passFrame);
+  }, [clearUpwardInputEvidence]);
 
   useLayoutEffect(() => {
     if (isActive) {
@@ -809,6 +828,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   const stopFollowingOutputFromUserIntent = useStableEvent(() => {
     cancelPendingStickToBottom();
+    clearUpwardInputEvidence();
     if (followOutputRef.current) {
       setFollowOutput(false);
     }
@@ -817,11 +837,15 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   const hasUpwardInput = useStableEvent(() => {
     const mouseGesture = mouseScrollGestureRef.current;
+    // Browsers scroll near the viewport's edges while a drag selects text. A press that has
+    // selected nothing scrolls nothing, so a resize under it is not the reader's.
+    const isSelectingText =
+      selectionRef.current?.dragging === true && document.getSelection()?.isCollapsed === false;
     return (
-      selectionRef.current?.dragging === true ||
+      isSelectingText ||
       mouseGesture?.kind === "scrollbar" ||
       (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
-      window.performance.now() < upwardInputEvidenceUntilRef.current
+      upwardInputEvidenceFrameRef.current !== null
     );
   });
 
@@ -839,7 +863,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
     if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
       setFollowOutput(true);
-    } else if (followOutputRef.current && scrolledUp && hasUpwardInput()) {
+    } else if (followOutputRef.current && scrolledUp && !isAtBottom && hasUpwardInput()) {
+      // A chat that grew taller or lost content also scrolls up, but ends at its bottom.
       stopFollowingOutputFromUserIntent();
     }
 
@@ -1065,6 +1090,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }
     };
     const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY > 0) clearUpwardInputEvidence();
       if (
         !event.ctrlKey &&
         event.deltaY < 0 &&
@@ -1148,6 +1174,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         return;
       }
       const previousTouchY = lastTouchClientYRef.current;
+      if (previousTouchY !== null && touch.clientY < previousTouchY - 1) clearUpwardInputEvidence();
       if (
         previousTouchY !== null &&
         touch.clientY > previousTouchY + 1 &&
@@ -1205,6 +1232,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       focus: () => scrollContainerRef.current?.focus({ preventScroll: true }),
       scrollToBottom: () => {
         clearSelection();
+        clearUpwardInputEvidence();
         setFollowOutput(true);
         cancelPendingStickToBottom();
         forceStickToBottom();
@@ -1235,6 +1263,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, [
     cancelPendingStickToBottom,
     clearSelection,
+    clearUpwardInputEvidence,
     forceStickToBottom,
     readingAnchor,
     scheduleStickToBottom,
@@ -1248,8 +1277,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       flexDirection: "column",
       minHeight: "100%",
       paddingTop: CONTENT_PADDING_TOP_PX,
-      // Match the horizontal gutter between the sidebar and composer cards (two panel insets).
-      paddingBottom: isMobileBreakpoint ? 1 : FLOATING_PANEL_INSET * 2,
+      // Match the gap between the lower thread cards (`BottomCardStack` / `CardGrid`).
+      paddingBottom: isMobileBreakpoint ? 1 : CARD_GAP,
       paddingLeft: 8,
       paddingRight: 8,
       boxSizing: "border-box",

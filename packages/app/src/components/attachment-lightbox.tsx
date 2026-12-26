@@ -1,6 +1,14 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { Pressable, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
@@ -9,12 +17,12 @@ import { Download, ExternalLink, ChevronLeft, ChevronRight, X } from "lucide-rea
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { SPACING } from "@/styles/theme";
-import { WindowChromeRootRegion } from "@/utils/desktop-window";
+import { useOwnedWindowChromeObstruction, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import type { ViewportSize } from "@/components/zoomable-viewport/geometry";
-import { useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { downloadImage, openImage } from "./lightbox-file";
 import type { ZoomableViewportAction } from "./zoomable-viewport/types";
 
@@ -152,6 +160,18 @@ export function AttachmentLightbox({ source, onClose, reviewAction }: Attachment
   }, [fileName, multiple, navigate, onClose, reviewAction, t, url]);
 
   const handleImageError = useCallback(() => setErrored(true), []);
+  const webPortalStyle = useMemo<CSSProperties>(
+    () => ({
+      position: "fixed",
+      inset: 0,
+      zIndex: modalLayer,
+      display: "flex",
+      pointerEvents: "auto",
+      // Keep the full-screen lightbox out of any underlying Electron/PWA titlebar drag region.
+      WebkitAppRegion: "no-drag",
+    }),
+    [modalLayer],
+  );
 
   if (!source) {
     return null;
@@ -159,66 +179,89 @@ export function AttachmentLightbox({ source, onClose, reviewAction }: Attachment
 
   const hasError = errored || !url;
 
+  const content = (
+    <ModalRoot style={styles.root}>
+      {/* The modal is its own window: its insets are the window's, not the ones left where the
+          image was opened (inside a sheet tab, the bottom one is already spent). */}
+      <SafeAreaProvider>
+        <WindowChromeRootRegion corners="both">
+          <View ref={setOverlayScope} style={styles.root}>
+            <Pressable
+              testID="attachment-lightbox-backdrop"
+              accessibilityRole="button"
+              accessibilityLabel={t("message.attachments.dismissImage")}
+              onPress={onClose}
+              style={styles.backdrop}
+            />
+            <LightboxImageArea>
+              {hasError ? (
+                <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
+              ) : (
+                <ZoomableImage
+                  key={url}
+                  onSwipe={multiple ? navigate : undefined}
+                  accessibilityLabel={t("composer.attachments.openImage")}
+                  actions={actions}
+                  contentSize={contentSize}
+                  fit={LIGHTBOX_FIT}
+                  onError={handleImageError}
+                  onPressOutsideContent={onClose}
+                  style={styles.imageViewport}
+                  testID="attachment-lightbox"
+                  uri={url}
+                />
+              )}
+            </LightboxImageArea>
+            {actionError && (
+              <Text accessibilityRole="alert" style={styles.errorText}>
+                {actionError}
+              </Text>
+            )}
+          </View>
+        </WindowChromeRootRegion>
+      </SafeAreaProvider>
+    </ModalRoot>
+  );
+
+  if (isWeb && typeof document !== "undefined") {
+    return createPortal(
+      <OverlayLayerProvider layer={modalLayer}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("composer.attachments.openImage")}
+          data-testid="attachment-lightbox-portal"
+          style={webPortalStyle}
+        >
+          {content}
+        </div>
+      </OverlayLayerProvider>,
+      getOverlayRoot(),
+    );
+  }
+
   return (
     <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
-      <ModalRoot style={styles.root}>
-        {/* The modal is its own window: its insets are the window's, not the ones left where the
-            image was opened (inside a sheet tab, the bottom one is already spent). */}
-        <SafeAreaProvider>
-          <WindowChromeRootRegion corners="both">
-            <View ref={setOverlayScope} style={styles.root}>
-              <Pressable
-                testID="attachment-lightbox-backdrop"
-                accessibilityRole="button"
-                accessibilityLabel={t("message.attachments.dismissImage")}
-                onPress={onClose}
-                style={styles.backdrop}
-              />
-              <LightboxImageArea>
-                {hasError ? (
-                  <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
-                ) : (
-                  <ZoomableImage
-                    key={url}
-                    onSwipe={multiple ? navigate : undefined}
-                    accessibilityLabel={t("composer.attachments.openImage")}
-                    actions={actions}
-                    contentSize={contentSize}
-                    fit={LIGHTBOX_FIT}
-                    onError={handleImageError}
-                    onPressOutsideContent={onClose}
-                    style={styles.imageViewport}
-                    testID="attachment-lightbox"
-                    uri={url}
-                  />
-                )}
-              </LightboxImageArea>
-              {actionError && (
-                <Text accessibilityRole="alert" style={styles.errorText}>
-                  {actionError}
-                </Text>
-              )}
-            </View>
-          </WindowChromeRootRegion>
-        </SafeAreaProvider>
-      </ModalRoot>
+      {content}
     </Modal>
   );
 }
 
 function LightboxImageArea({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets();
+  const topRightChrome = useOwnedWindowChromeObstruction("top-right");
   const style = useMemo(
     () => [
       styles.contentLayer,
       {
-        paddingTop: insets.top,
+        // Clear top-right window controls vertically (like PreviewWindow) so the image stays centered.
+        paddingTop: Math.max(insets.top, topRightChrome?.height ?? 0),
         paddingRight: insets.right,
         paddingBottom: insets.bottom,
         paddingLeft: insets.left,
       },
     ],
-    [insets.bottom, insets.left, insets.right, insets.top],
+    [insets.bottom, insets.left, insets.right, insets.top, topRightChrome?.height],
   );
   return (
     <View pointerEvents="box-none" style={style}>

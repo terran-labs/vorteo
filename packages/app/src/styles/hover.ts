@@ -77,17 +77,31 @@ export function groupHoverStyle(
  * Keeps controls mounted but invisible and click-through until their `hoverGroup(name)` ancestor
  * is hovered or holds keyboard focus (`:focus-visible`, so a mouse click does not pin it). Returns no style without hover, so touch layouts always
  * show the controls; also leave it out of the style array for compact layouts.
+ *
+ * `gap` is the space the row puts before the controls. Given it, hidden controls take no room, so
+ * a neighbour that grows, such as a title, has all of it until they show.
  */
-export function revealOnGroupHover(name: string): {
+export function revealOnGroupHover(
+  name: string,
+  { gap }: { gap?: number } = {},
+): {
   opacity?: number;
   _web?: WebStyle;
 } {
   if (!CAN_HOVER) return {};
-  const shown: PseudoStyle = { opacity: 1, pointerEvents: "auto" };
+  const collapses = gap !== undefined;
+  const shown: PseudoStyle = {
+    opacity: 1,
+    pointerEvents: "auto",
+    ...(collapses ? { maxWidth: "none", marginLeft: 0, overflow: "visible" } : {}),
+  };
   const hovered: `_is(${string})` = `_is(.vorteo-hover-${name}:hover *)`;
   // Keyboard focus only: a mouse click focuses the row, which must not pin its actions open.
   const focused: `_is(${string})` = `_is(.vorteo-hover-${name}:has(:focus-visible) *)`;
-  const web: WebStyle = { pointerEvents: "none" };
+  const web: WebStyle = {
+    pointerEvents: "none",
+    ...(collapses ? { maxWidth: 0, marginLeft: -gap, overflow: "hidden" } : {}),
+  };
   web[hovered] = shown;
   web[focused] = shown;
   web["_has(:focus-visible)"] = shown;

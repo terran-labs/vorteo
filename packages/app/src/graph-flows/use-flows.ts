@@ -1,7 +1,9 @@
 import { useEffect, useMemo } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { refetchAfterPush } from "@/data/push-router";
 import { useFetchQuery } from "@/data/query";
+import { createSharedFollow } from "@/data/shared-follow";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { i18n } from "@/i18n/i18next";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -29,7 +31,8 @@ function flowsKey(serverId: string) {
   return ["graph-flows", serverId] as const;
 }
 
-function clientOf(serverId: string) {
+/** Throws while the Host is disconnected. */
+export function clientOf(serverId: string) {
   const client = getHostRuntimeStore().getClient(serverId);
   if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
   return client;
@@ -47,10 +50,10 @@ export function useFlowStore(serverId: string): FlowStore {
 }
 
 /** Asks again for what the Host says has changed. An open editor keeps its own copy. */
-function followHost(serverId: string, queryClient: QueryClient): () => void {
+function followHost(serverId: string, client: DaemonClient, queryClient: QueryClient): () => void {
   const refetch = (...what: string[]) =>
     refetchAfterPush(queryClient, [...flowsKey(serverId), "host", ...what]);
-  const observation = clientOf(serverId).observeEvents(["graph.changed"]);
+  const observation = client.observeEvents(["graph.changed"]);
   const stopFollowing = observation.subscribe({
     // Also after a reconnect: what changed meanwhile was not pushed.
     snapshot: () => ["list", "versions", "newest", "check"].forEach((what) => refetch(what)),
@@ -70,21 +73,29 @@ function followHost(serverId: string, queryClient: QueryClient): () => void {
   };
 }
 
+// A page has several readers of its flows. Each change is asked about once for all of them.
+const shareHost = createSharedFollow<DaemonClient>();
+const shareTabs = createSharedFollow<string>();
+
 /**
  * Where a page reads flows, kept as the Host and the other tabs say they are. `ready` is false
  * while the Host that keeps them is disconnected; what was read before then stays on the page.
  */
-function useFlowSource(serverId: string) {
+function useFlowSource(serverId: string, enabled = true) {
   const store = useFlowStore(serverId);
   const refresh = useRefreshFlows(serverId);
   const queryClient = useQueryClient();
   const connected = useHostRuntimeIsConnected(serverId);
   const onHost = store.keeper === "host";
-  useEffect(() => watchOtherTabs(serverId, refresh), [refresh, serverId]);
-  useEffect(
-    () => (onHost && connected ? followHost(serverId, queryClient) : undefined),
-    [connected, onHost, queryClient, serverId],
-  );
+  useEffect(() => {
+    if (!enabled) return undefined;
+    return shareTabs(serverId, queryClient, () => watchOtherTabs(serverId, refresh));
+  }, [enabled, queryClient, refresh, serverId]);
+  useEffect(() => {
+    if (!enabled || !onHost || !connected) return undefined;
+    const client = clientOf(serverId);
+    return shareHost(client, queryClient, () => followHost(serverId, client, queryClient));
+  }, [connected, enabled, onHost, queryClient, serverId]);
   return { store, ready: !onHost || connected, key: [...flowsKey(serverId), store.keeper] };
 }
 
@@ -94,12 +105,12 @@ export function useFlowsOutOfReach(serverId: string): boolean {
   return useFlowKeeper(serverId) === "host" && !connected;
 }
 
-export function useFlows(serverId: string) {
-  const { store, ready, key } = useFlowSource(serverId);
+export function useFlows(serverId: string, enabled = true) {
+  const { store, ready, key } = useFlowSource(serverId, enabled);
   return useFetchQuery<FlowSummary[]>({
     queryKey: [...key, "list"],
     queryFn: () => store.list(),
-    enabled: ready,
+    enabled: enabled && ready,
     dataShape: "list",
     staleTimeMs: 0,
   });
@@ -118,14 +129,20 @@ export function useOpenFlow(serverId: string, flowId: string) {
   });
 }
 
-/** The newest saved version of a flow, or its draft while it was never saved. */
+export interface NewestFlow {
+  /** The newest saved version, or the draft of a flow that was never saved. */
+  graph: SavedGraph | null;
+  /** The number of the newest saved version, also when that one cannot be read. */
+  version: number | null;
+}
+
 export function useNewestFlow(serverId: string, flowId: string, enabled: boolean) {
   const { store, ready, key } = useFlowSource(serverId);
-  return useFetchQuery<SavedGraph | null>({
+  return useFetchQuery<NewestFlow>({
     queryKey: [...key, "newest", flowId],
     queryFn: async () => {
-      const { newest, draft } = await store.open(flowId);
-      return newest ?? draft?.graph ?? null;
+      const { newest, draft, unread = null } = await store.open(flowId);
+      return { graph: newest ?? draft?.graph ?? null, version: newest?.version ?? unread };
     },
     enabled: enabled && ready,
     dataShape: "value",
