@@ -281,6 +281,7 @@ describe("what a drop in the folder sidebar does", () => {
           placement,
           parents: parents ?? BUILT.parents,
           entries: (folderId) => folderTreeEntries(BUILT, folderId),
+          everyEntry: (folderId) => folderTreeEntries(BUILT, folderId),
           topFolderId: topFolderId ?? null,
           threadsStay: threadsStay ?? true,
         }),
@@ -329,6 +330,7 @@ describe("where the existing drop resolver lands a folder-sidebar row", () => {
         placement: placement!,
         parents: BUILT.parents,
         entries: (folderId) => folderTreeEntries(BUILT, folderId),
+        everyEntry: (folderId) => folderTreeEntries(BUILT, folderId),
         topFolderId: null,
         threadsStay: true,
       }),
@@ -336,6 +338,24 @@ describe("where the existing drop resolver lands a folder-sidebar row", () => {
       kind: "thread",
       moves: [{ targetFolderId: null }],
     });
+  });
+  test("P6 a row dropped last under a project filter lands before the folders it hides", () => {
+    const every = [folderKey("roof"), folderKey("kitchen"), folderKey("hidden"), folderKey("far")];
+    const drawn = every.slice(0, 2);
+    const plan = (dragged: string, beforeKey: string | null) =>
+      planFolderDrop({
+        dragged: row(folderKey(dragged)),
+        placement: between(null, beforeKey),
+        parents: BUILT.parents,
+        entries: () => drawn,
+        everyEntry: () => every,
+        topFolderId: null,
+        threadsStay: true,
+      });
+    expect(plan("roof", null)).toMatchObject({
+      move: { position: { before: folderKey("hidden") } },
+    });
+    expect(plan("kitchen", null)).toBeNull();
   });
   test("P5 no drop line crosses the pinned rows' boundary, in either direction", () => {
     const pinnedTree = buildFolderTree({

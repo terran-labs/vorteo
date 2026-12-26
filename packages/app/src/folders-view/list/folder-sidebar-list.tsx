@@ -717,6 +717,7 @@ export function FolderSidebarList({
   const treeDrop = useFolderTreeDrop({
     rows,
     tree: sidebar.tree,
+    everyFolder: sidebar.everyFolder,
     topFolderId: focus.folder?.folder.id ?? null,
     actions: sidebar.actions,
     baseLevel: focus.levelOffset,

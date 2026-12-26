@@ -231,7 +231,8 @@ function withSpaceFacts({
     below.set(id, spaces);
     const sum = sums.get(id);
     if (own) sums.set(id, { ...(sum ?? NOTHING), ...factsOf([own]), ofSpace: true });
-    else if (sum) sums.set(id, { ...sum, ...factsOf(spaces) });
+    // Pinned draws an open folder folded; what its threads add up to stays with their own rows.
+    else if (sum || node.pinned) sums.set(id, { ...(sum ?? NOTHING), ...factsOf(spaces) });
   }
   return sums;
 }

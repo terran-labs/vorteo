@@ -207,8 +207,8 @@ function useFolderSidebarActions(shown: {
 const NONE_MADE: readonly string[] = [];
 
 /**
- * The folders made here while this filter is on. They stay in view until the filter changes, so a
- * new folder never seems to vanish.
+ * The folders made here while this filter is on. They stay in view under it, so a new folder never
+ * seems to vanish.
  */
 function useFoldersMadeUnder(filterKey: string) {
   const [made, setMade] = useState({ filterKey, ids: NONE_MADE });

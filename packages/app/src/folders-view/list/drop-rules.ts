@@ -126,6 +126,20 @@ function staysPut(entries: readonly string[], key: string, beforeKey: string | n
 }
 
 /**
+ * The entry a row put last goes before. Under a project filter that is the hidden entry after the
+ * last drawn one, so the row stays beside what it was put under; null for the end of the list.
+ */
+function afterLastDrawn(
+  drawn: readonly string[],
+  every: readonly string[],
+  key: string,
+): string | null {
+  const last = drawn.findLast((entry) => entry !== key);
+  if (last === undefined) return null;
+  return every.slice(every.indexOf(last) + 1).find((entry) => entry !== key) ?? null;
+}
+
+/**
  * What a drop does, judged against the tree as it is when the row lands, which may have changed
  * while it was dragged. A thread dropped in another folder is re-filed by its label and then
  * placed, and the threads drawn under it show there with it; a thread or folder dropped in its own
@@ -141,6 +155,8 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
   parents: ReadonlyMap<string, string | null>;
   /** A container's entries as drawn now (`folderTreeEntries`). */
   entries: (folderId: string | null) => readonly string[];
+  /** The same with the folders a project filter hides, which is the list a move is placed in. */
+  everyEntry: (folderId: string | null) => readonly string[];
   /** The folder the list's top level stands for: the focused folder, or null for the top. */
   topFolderId: string | null;
   /** False when threads are sorted and the Host cannot store where the owner puts one. */
@@ -149,7 +165,10 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
   const { dragged, placement, parents } = input;
   const to = landingFolder(placement.container, input.topFolderId);
   if (to === undefined) return { kind: "refused", words: MOVE_TARGET_GONE };
-  const position = { before: placement.beforeKey };
+  const position = {
+    before:
+      placement.beforeKey ?? afterLastDrawn(input.entries(to), input.everyEntry(to), dragged.key),
+  };
   if (dragged.kind === "thread") {
     const { node, under } = dragged;
     if (node.thread.isRun) return null;
