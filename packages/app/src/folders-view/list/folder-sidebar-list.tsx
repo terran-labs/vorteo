@@ -13,6 +13,11 @@ import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
+  ActiveFocusScopeContext,
+  activeFocusSpaceKey,
+  type ActiveFocusScope,
+} from "@/components/sidebar/active-focus-scope";
+import {
   useSidebarListReachReporter,
   useSidebarScrollTopController,
 } from "@/components/sidebar/list-reach";
@@ -27,6 +32,7 @@ import { useToast } from "@/contexts/toast-context";
 import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
+import { collectFocusedSpaceKeys } from "@/folders-view/model/focus-world";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
 import {
   buildFolderTree,
@@ -69,7 +75,7 @@ import { showMoveUndo } from "./folder-dialog-host";
 import { useFoldersOpenedByDrag } from "./drag-open";
 import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
-import { useFolderRequestControls } from "./folder-sidebar-controls";
+import { useFolderRequestControls, useFolderRowControls } from "./folder-sidebar-controls";
 import { FinishedThreadsLine } from "./finished-threads-line";
 import { MoreThreadsLine, ThreadFilterLine } from "./started-thread-lines";
 import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
@@ -353,8 +359,7 @@ function FolderSidebarRows({
   setFolderCollapsed,
   treeDrop,
 }: FolderSidebarRowsProps) {
-  const { levelOffset, trail } = focus;
-  const focused = focus.folder;
+  const { levelOffset } = focus;
   const openedThreads = useFolderThreadFoldStore((state) => state.opened);
   const workspaceBySpaceKey = useMemo(() => {
     const map = new Map<string, SidebarWorkspaceEntry>();
@@ -445,24 +450,12 @@ function FolderSidebarRows({
   const { setScrollRef, onScroll } = useSidebarScrollTopController(undefined, !plainRows);
   const showOpenThread = useShowOpenThread({ rows: drawnRows, plainRows, setScrollRef });
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
-  const breadcrumb =
-    trail === null ? null : (
-      <SidebarFocusBreadcrumb
-        trail={trail}
-        actions={
-          focused
-            ? renderFolderMenu?.({
-                folder: focused.folder,
-                pinned: focused.pinned,
-                collapsed: focused.collapsed,
-                hasChildren: focused.children.length > 0,
-                ...folderMenuFacts(focused.folder.id),
-              })
-            : undefined
-        }
-        persistentActions={focused ? renderNewButton?.(focused.folder.id) : undefined}
-      />
-    );
+  const breadcrumb = buildFocusBreadcrumb({
+    focus,
+    folderMenuFacts,
+    renderFolderMenu,
+    renderNewButton,
+  });
   const loadingSkeleton = showLoadingBars ? <SidebarAgentListSkeleton /> : null;
   const header =
     listTopComponent == null &&
@@ -501,6 +494,186 @@ function FolderSidebarRows({
       onLayout={reach.onLayout}
       onContentSizeChange={reach.onContentSizeChange}
     />
+  );
+}
+
+function buildFocusBreadcrumb(input: {
+  focus: Pick<FolderFocus<FolderSidebarThread>, "trail" | "folder">;
+  folderMenuFacts: (folderId: string) => FolderMenuFacts;
+  renderFolderMenu?: FolderSidebarRenderers["renderFolderMenu"];
+  renderNewButton?: FolderSidebarRenderers["renderNewButton"];
+}): ReactNode {
+  const { focus, folderMenuFacts, renderFolderMenu, renderNewButton } = input;
+  if (focus.trail === null) return null;
+  const focused = focus.folder;
+  return (
+    <SidebarFocusBreadcrumb
+      trail={focus.trail}
+      actions={
+        focused
+          ? renderFolderMenu?.({
+              folder: focused.folder,
+              pinned: focused.pinned,
+              collapsed: focused.collapsed,
+              hasChildren: focused.children.length > 0,
+              ...folderMenuFacts(focused.folder.id),
+            })
+          : undefined
+      }
+      persistentActions={focused ? renderNewButton?.(focused.folder.id) : undefined}
+    />
+  );
+}
+
+/**
+ * Provides the folder sidebar's focus breadcrumb and workspace scope while Active view is open,
+ * so switching between Active and All keeps the exact same breadcrumb trail and focused area.
+ */
+export function FolderActiveFocusScope({
+  workspaceEntries,
+  projects,
+  projectNames,
+  onBeforeNavigate,
+  children,
+}: Omit<FolderSidebarListProps, "listTopComponent"> & { children: ReactNode }) {
+  const setupInFlight = useFolderSetupInFlight();
+  const sidebar = useFolderSidebar();
+  const supported = useThreadFoldersSupported();
+  const focus = useFolderFocus({
+    tree: sidebar.tree,
+    projectNames,
+    workspaceEntries,
+    rows: sidebar.rows,
+  });
+  const { controller, folder, thread, trail, projectFolders } = focus;
+  useRevealOnOpen({
+    tree: sidebar.tree,
+    ready: supported && !setupInFlight,
+    focusedFolderId: folder?.folder.id ?? null,
+    focusedThread: thread,
+    finished: sidebar.finished,
+    projectFolders,
+    leaveFocus: () => controller.focusOn(null),
+  });
+  const controls = useFolderRowControls({
+    treeState: sidebar.treeState,
+    tree: sidebar.tree,
+    actions: sidebar.actions,
+    projects,
+    onBeforeNavigate,
+  });
+  const breadcrumb = useMemo(
+    () =>
+      buildFocusBreadcrumb({
+        focus: { trail, folder },
+        folderMenuFacts: controls.folderMenuFacts,
+        renderFolderMenu: controls.renderFolderMenu,
+        renderNewButton: controls.renderNewButton,
+      }),
+    [controls.folderMenuFacts, controls.renderFolderMenu, controls.renderNewButton, folder, trail],
+  );
+  const spaceByFolder = useMemo(
+    () => spacesByFolderId(workspaceEntries.values()),
+    [workspaceEntries],
+  );
+  const focusedSpaceKeys = useMemo(
+    () =>
+      collectFocusedSpaceKeys({
+        target: controller.focus,
+        folder,
+        thread,
+        spaceByFolder,
+        spaceKey: activeFocusSpaceKey,
+      }),
+    [controller.focus, folder, spaceByFolder, thread],
+  );
+  const scope = useMemo<ActiveFocusScope>(
+    () => ({ breadcrumb, focusedSpaceKeys }),
+    [breadcrumb, focusedSpaceKeys],
+  );
+  return (
+    <SidebarFocusProvider value={controller}>
+      <ActiveFocusScopeContext.Provider value={scope}>{children}</ActiveFocusScopeContext.Provider>
+    </SidebarFocusProvider>
+  );
+}
+
+export function FolderActiveFocusScopeForDemo({
+  serverId,
+  workspaceEntries,
+  projects,
+  spaces,
+  threads,
+  children,
+}: {
+  serverId: string;
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: SetupProject[];
+  spaces: SetupSpace[];
+  threads: FolderSidebarThread[];
+  children: ReactNode;
+}) {
+  const treeState = useMemo(
+    () => buildDemoFolderTree({ serverId, at: "2026-01-01T00:00:00.000Z", projects, spaces }),
+    [projects, serverId, spaces],
+  );
+  const projectNames = useMemo(
+    () => new Map(projects.map(({ key, name }) => [key, name])),
+    [projects],
+  );
+  const threadOrder = useThreadOrder(threads);
+  const drawnState = useDrawnTreeState(treeState);
+  const tree = useMemo(
+    () => buildFolderTree({ tree: drawnState, threads, threadOrder }),
+    [drawnState, threadOrder, threads],
+  );
+  const presentation = useMemo(() => {
+    return presentFolderSidebar(tree, (folderId) => {
+      const place = treeState.folderPlaces[folderId];
+      if (!place || place.serverId !== serverId) return null;
+      const space = spaces.find(({ directory }) => directory === place.path);
+      if (space) return space.projectKey;
+      return projects.find(({ directory }) => directory === place.path)?.key ?? null;
+    });
+  }, [projects, serverId, spaces, tree, treeState]);
+  const focus = useFolderFocus({ tree, projectNames, workspaceEntries, rows: presentation.rows });
+  const { controller, folder, thread, trail, projectFolders } = focus;
+  useRevealOnOpen({
+    tree,
+    ready: true,
+    focusedFolderId: folder?.folder.id ?? null,
+    focusedThread: thread,
+    finished: presentation.finished,
+    projectFolders,
+    leaveFocus: () => controller.focusOn(null),
+  });
+  const breadcrumb = useMemo(
+    () => (trail === null ? null : <SidebarFocusBreadcrumb trail={trail} />),
+    [trail],
+  );
+  const spaceByFolder = useMemo(
+    () => spacesByFolderId(workspaceEntries.values()),
+    [workspaceEntries],
+  );
+  const focusedSpaceKeys = useMemo(
+    () =>
+      collectFocusedSpaceKeys({
+        target: controller.focus,
+        folder,
+        thread,
+        spaceByFolder,
+        spaceKey: activeFocusSpaceKey,
+      }),
+    [controller.focus, folder, spaceByFolder, thread],
+  );
+  const scope = useMemo<ActiveFocusScope>(
+    () => ({ breadcrumb, focusedSpaceKeys }),
+    [breadcrumb, focusedSpaceKeys],
+  );
+  return (
+    <SidebarFocusProvider value={controller}>
+      <ActiveFocusScopeContext.Provider value={scope}>{children}</ActiveFocusScopeContext.Provider>
+    </SidebarFocusProvider>
   );
 }
 

@@ -1,4 +1,5 @@
 import { useIsDockedChrome } from "@/appearance/shape";
+import { activeFocusSpaceKey, useActiveFocusScope } from "./active-focus-scope";
 import { ActiveRowContent, useActiveRowFrame } from "./active-row-content";
 import { sidebarIndentStyle } from "./indent";
 import { useWorkspaceRowDepthLimit } from "./workspace-row-budget";
@@ -226,15 +227,32 @@ export function SidebarStatusWorkspaceList({
       }),
     [renderPinnedWorkspaceRow],
   );
+  const activeFocus = useActiveFocusScope();
+  const isFocused = activeFocus.breadcrumb !== null || activeFocus.focusedSpaceKeys !== null;
+  const visibleGroups = useMemo(() => {
+    const allowed = activeFocus.focusedSpaceKeys;
+    if (allowed === null) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        rows: group.rows.filter((row) =>
+          allowed.has(activeFocusSpaceKey(row.serverId, row.workspaceId)),
+        ),
+      }))
+      .filter((group) => group.rows.length > 0);
+  }, [activeFocus.focusedSpaceKeys, groups]);
+  const effectiveActiveEmpty =
+    activeEmpty ||
+    (!sidebarFilterEmpty && activeFocus.focusedSpaceKeys !== null && visibleGroups.length === 0);
   let body: ReactNode;
   if (sidebarFilterEmpty) {
     body = <SidebarFilterEmptyState />;
-  } else if (activeEmpty) {
+  } else if (effectiveActiveEmpty) {
     body = <SidebarActiveEmptyState />;
   } else {
     body = (
       <StatusGroupList
-        groups={groups}
+        groups={visibleGroups}
         collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         shortcutIndex={statusShortcutIndex}
@@ -249,8 +267,8 @@ export function SidebarStatusWorkspaceList({
   const content = (
     <>
       {listTopComponent}
-      <AllFactoriesSection onBeforeNavigate={onWorkspacePress} />
-      {pinnedWorkspaces.length > 0 ? (
+      <AllFactoriesSection focused={isFocused} onBeforeNavigate={onWorkspacePress} />
+      {!isFocused && pinnedWorkspaces.length > 0 ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
           <PinnedSectionRow
             count={pinnedWorkspaces.length}
@@ -282,6 +300,7 @@ export function SidebarStatusWorkspaceList({
         </View>
       ) : null}
       {listHeaderComponent}
+      {activeFocus.breadcrumb}
       {body}
     </>
   );
