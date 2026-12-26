@@ -537,6 +537,65 @@ describe("OpenQuestionsCard postponed deep links and answered option previews", 
       act(() => root.unmount());
     }
 
+    // Clicking the Questions heading/tile directly opens the modal when all questions are answered.
+    const answeredOnly: AgentQuestion = {
+      ...postponed,
+      id: "q-answered-only",
+      status: "answered",
+      postponedAt: undefined,
+      answer: "Keep current name",
+      answeredAt: "2026-12-25T16:15:00.000Z",
+    };
+    useSessionStore.setState({
+      sessions: {
+        "srv-1": {
+          ...session,
+          agents: new Map([
+            [
+              "agent-1",
+              {
+                id: "agent-1",
+                title: "Answered thread",
+                status: "idle",
+                questions: [answeredOnly],
+                tasks: [],
+              },
+            ],
+          ]),
+        } as unknown as ReturnType<typeof useSessionStore.getState>["sessions"][string],
+      },
+    });
+    const containerAnswered = document.createElement("div");
+    document.body.appendChild(containerAnswered);
+    const rootAnswered = createRoot(containerAnswered);
+    try {
+      act(() => {
+        rootAnswered.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestionsCard serverId="srv-1" agentId="agent-1" />
+          </QueryClientProvider>,
+        );
+      });
+      expect(
+        containerAnswered.querySelector('[data-testid="mock-expanded-questions-modal"]'),
+      ).toBeNull();
+      const toggleBtn = containerAnswered.querySelector<HTMLElement>(
+        '[data-testid="open-questions-toggle"]',
+      );
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn?.getAttribute("aria-disabled")).not.toBe("true");
+      act(() => {
+        toggleBtn?.click();
+      });
+      expect(
+        containerAnswered.querySelector('[data-testid="mock-expanded-questions-modal"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => rootAnswered.unmount());
+      containerAnswered.remove();
+    }
+    useSessionStore.setState({ sessions: { "srv-1": session } });
+
     // Pressing the question's own inline row sets opensFullView and opens the modal directly.
     const container2 = document.createElement("div");
     document.body.appendChild(container2);

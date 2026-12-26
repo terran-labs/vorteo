@@ -323,9 +323,9 @@ export function quotaWindowLengthMs(
   window: Pick<ProviderUsageWindow, "id" | "label">,
 ): number | null {
   if (window.label.startsWith("Weekly")) return WEEK_MS;
-  if (window.label === "Daily") return DAY_MS;
-  if (window.label === "Session") return 5 * HOUR_MS;
-  const duration = /^(\d+)-(day|hour|minute|second)$/.exec(window.label);
+  if (/^Daily(?:\s|$|·)/u.test(window.label)) return DAY_MS;
+  if (/^Session(?:\s|$|·)/u.test(window.label)) return 5 * HOUR_MS;
+  const duration = /^(\d+)-(day|hour|minute|second)(?:\s|$|·)/u.exec(window.label);
   if (duration) {
     const units: Record<string, number> = {
       day: DAY_MS,
@@ -379,6 +379,34 @@ export function splitWindowRows(windows: readonly QuotaWindowRow[]) {
 /** The windows that stop ordinary work on the whole account, with a reported percent left. */
 export function accountWideWindows(windows: readonly QuotaWindowRow[]): ReadRow[] {
   return splitWindowRows(windows).accountWide;
+}
+
+/**
+ * Filters an account's account-wide windows to its weekly (longer than 24h) windows when any
+ * exist, so visual usage charts always plot weekly capacity instead of dipping to a 5-hour burst
+ * window. Falls back to the account unchanged when no weekly window is reported, and preserves
+ * model-specific windows so dashed model overlays still render.
+ */
+export function weeklyChartAccount(account: QuotaAccount): QuotaAccount {
+  const wide = account.windows.filter((window) => !window.separate && !window.modelFamily);
+  const weeklyWide = wide.filter((window) => {
+    if (window.remaining === null) return false;
+    const length = quotaWindowLengthMs(window);
+    return length !== null && length > DAY_MS;
+  });
+  if (weeklyWide.length === 0 || weeklyWide.length === wide.length) return account;
+  const kept = new Set(weeklyWide);
+  const nextWindows = account.windows.filter(
+    (window) => window.separate || Boolean(window.modelFamily) || kept.has(window),
+  );
+  const remaining = limitingRemaining(nextWindows, account.balances);
+  const limiting = accountWideWindows(nextWindows).find((row) => row.remaining === remaining);
+  return {
+    ...account,
+    windows: nextWindows,
+    remaining,
+    resetsAt: limiting?.resetsAt ?? null,
+  };
 }
 
 function limitingRemaining(

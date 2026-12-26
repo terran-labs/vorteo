@@ -3,7 +3,8 @@ import { bestChoice, rankedRows } from "./best-account";
 import { deriveProfileRouteSummary } from "./multi-limit";
 import { quotaReading } from "./quota-reading";
 import { accountRunway } from "./runway";
-import { attentionCount, quotaAccounts, quotaFreshness } from "./global-quota";
+import { attentionCount, quotaAccounts, quotaFreshness, weeklyChartAccount } from "./global-quota";
+import { hourPlot } from "./hour-view";
 import { quotaCellLayout, quotaCellSeries } from "./quota-timeline";
 import type { ProviderUsage, ProviderUsageView } from "./types";
 
@@ -378,4 +379,60 @@ it("letters the footer's accounts by their app, or by the lab that makes it when
   expect(placed(5, 170, 260)).toEqual({ placement: "beside", rows: 1, fits: true });
   expect(placed(8, 170, 260)).toEqual({ placement: "below", rows: 1, fits: true });
   expect(placed(30, 170, 260)).toEqual({ placement: "below", rows: 4, fits: true });
+});
+
+it("always plots the weekly allowance in Hour view and sidebar mini-charts when both 5-hour and weekly exist", () => {
+  const antigravity = provider("antigravity-a1", {
+    displayName: "Antigravity A1",
+    windows: [
+      {
+        id: "gemini_5h",
+        label: "5-hour · Gemini",
+        remainingPct: 22,
+        resetsAt: inHours(0.3),
+        antigravityModelGroup: "gemini",
+      },
+      {
+        id: "gemini_weekly",
+        label: "Weekly · Gemini",
+        remainingPct: 51,
+        resetsAt: inHours(13),
+        antigravityModelGroup: "gemini",
+      },
+    ],
+  });
+  const shortOnly = provider("short-only", {
+    displayName: "Burst only",
+    windows: [{ id: "session", label: "5-hour", remainingPct: 35, resetsAt: inHours(2) }],
+  });
+  const [agAccount, shortAccount] = quotaAccounts(view([antigravity, shortOnly]), now);
+
+  const weeklyOnly = weeklyChartAccount(agAccount!);
+  expect(weeklyOnly.remaining).toBe(51);
+  expect(weeklyOnly.windows.map((w) => w.id)).toEqual(["gemini_weekly"]);
+
+  const plot = hourPlot(agAccount!, now);
+  expect(plot.label).toBe("Weekly · Gemini");
+  expect(plot.range).toEqual([0, 100]);
+  expect(plot.runway.segments[0]?.from).toBe(51);
+
+  const cell = quotaCellSeries([agAccount!], now)[0];
+  expect(cell?.runway.segments[0]?.from).toBe(51);
+  expect(cell?.summary).toContain("51% left");
+
+  // Accounts without any weekly window still fall back to their reported window.
+  expect(weeklyChartAccount(shortAccount!)).toBe(shortAccount);
+
+  // When a weekly window is temporarily updating without a reading after a reset, fall back to
+  // the full account so the account never disappears from the sidebar chart.
+  const updatingWeekly = provider("updating-weekly", {
+    displayName: "Resetting",
+    windows: [
+      { id: "session", label: "5-hour", remainingPct: 40, resetsAt: inHours(2) },
+      { id: "weekly", label: "Weekly", updating: true, resetsAt: inHours(168) },
+    ],
+  });
+  const [updatingAccount] = quotaAccounts(view([updatingWeekly]), now);
+  expect(weeklyChartAccount(updatingAccount!)).toBe(updatingAccount);
+  expect(quotaCellSeries([updatingAccount!], now)).toHaveLength(1);
 });
