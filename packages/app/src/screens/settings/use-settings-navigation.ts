@@ -1,4 +1,4 @@
-import { matchPanes, settingsLink, sectionForPath } from "./navigation-model";
+import { addressForActiveSection, matchPanes, settingsLink } from "./navigation-model";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NativeSyntheticEvent, TextInputKeyPressEventData } from "react-native";
 import { useRouter, type Href } from "expo-router";
@@ -6,7 +6,6 @@ import { isWeb } from "@/constants/platform";
 import type { SettingsView } from "@/navigation/settings-navigation";
 import { providerRowAnchorId } from "./settings-focus";
 import { SYSTEM_HEALTH_ANCHOR_ID, type SettingsJumpTarget } from "./settings-jump";
-import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { getPane, resolveSettingsTarget, type SettingsSectionId } from "@/settings-catalog/catalog";
 import { searchSettings } from "@/settings-catalog/search";
 import type {
@@ -15,9 +14,6 @@ import type {
   SettingsScrollRequest,
   SettingsSearchControls,
 } from "./settings-scroll-page";
-
-/** `/settings/<section>` and deeper, as opposed to the settings list at `/settings`. */
-const SECTION_ADDRESS = /^\/settings\/[^/]+/;
 
 /** Results the arrow keys can reach; matches the result list's length. */
 const KEYBOARD_RESULTS = 8;
@@ -170,16 +166,8 @@ export function useSettingsNavigation({
       // Keep the address on the section being read, so a reload or a copied
       // link returns here, without adding a history entry per section.
       if (!preserveAddress && isWeb && view.kind === "section" && typeof window !== "undefined") {
-        const path = window.location.pathname;
-        // Only a section address belongs to this page. A compact section page that is opening
-        // or being popped can report its top section while the address is still the settings
-        // list's; rewriting it then leaves Back on the list under a section address.
-        if (!SECTION_ADDRESS.test(path)) return;
-        // An address that already opens this section keeps its precision, such
-        // as /settings/connections landing on the Connections pane.
-        if (sectionForPath(path) !== section) {
-          window.history.replaceState(window.history.state, "", buildSettingsSectionRoute(section));
-        }
+        const address = addressForActiveSection(window.location, section);
+        if (address) window.history.replaceState(window.history.state, "", address);
       }
     },
     [view.kind, preserveAddress],
