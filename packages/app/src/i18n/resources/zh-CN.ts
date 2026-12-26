@@ -2547,6 +2547,7 @@ export const zhCN: TranslationResources = {
       initialPromptRequired: "初始 prompt 必填",
       noProviders: "所选 Host 上没有可用的 provider",
       modelDefaultsLoading: "模型默认值仍在加载",
+      waitingForModels: "模型加载完成后将发送您的消息。",
       noModelAvailable: "所选 provider 没有可用模型",
       workspaceDirectoryNotFound: "Workspace 目录未找到",
       hostDisconnected: "Host 未连接",

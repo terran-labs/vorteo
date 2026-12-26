@@ -2582,6 +2582,7 @@ export const fr: TranslationResources = {
       initialPromptRequired: "Un prompt initial est requis",
       noProviders: "Aucun fournisseur disponible sur l’hôte sélectionné",
       modelDefaultsLoading: "Les valeurs par défaut du modèle sont en cours de chargement",
+      waitingForModels: "Votre message sera envoyé une fois les modèles chargés.",
       noModelAvailable: "Aucun modèle disponible pour le fournisseur sélectionné",
       workspaceDirectoryNotFound: "Répertoire de l’espace de travail introuvable",
       hostDisconnected: "L’hôte n’est pas connecté",

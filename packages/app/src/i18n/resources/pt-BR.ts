@@ -2586,6 +2586,7 @@ export const ptBR: TranslationResources = {
       initialPromptRequired: "O prompt inicial é obrigatório",
       noProviders: "Nenhum provedor disponível no host selecionado",
       modelDefaultsLoading: "Os modelos padrão ainda estão carregando",
+      waitingForModels: "Sua mensagem será enviada quando os modelos terminarem de carregar.",
       noModelAvailable: "Nenhum modelo disponível para o provedor selecionado",
       workspaceDirectoryNotFound: "Diretório do workspace não encontrado",
       hostDisconnected: "Host não está conectado",

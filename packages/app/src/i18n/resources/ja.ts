@@ -2532,6 +2532,7 @@ export const ja: TranslationResources = {
       initialPromptRequired: "初期プロンプトが必要です",
       noProviders: "選択したホストで利用可能なプロバイダーがありません",
       modelDefaultsLoading: "モデルのデフォルトをまだ読み込んでいます",
+      waitingForModels: "モデルの読み込みが完了すると、メッセージが送信されます。",
       noModelAvailable: "選択したプロバイダーで利用可能なモデルがありません",
       workspaceDirectoryNotFound: "ワークスペースディレクトリが見つかりません",
       hostDisconnected: "ホストが接続されていません",

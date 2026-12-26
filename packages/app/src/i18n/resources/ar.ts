@@ -2530,6 +2530,7 @@ export const ar: TranslationResources = {
       initialPromptRequired: "مطلوب موجه الأولي",
       noProviders: "لا يوجد موفري خدمة متاحين على المضيف المحدد",
       modelDefaultsLoading: "لا يزال يتم تحميل الإعدادات الافتراضية للنموذج",
+      waitingForModels: "ستُرسل رسالتك عند انتهاء تحميل النماذج.",
       noModelAvailable: "لا يوجد نموذج متاح للموفر المحدد",
       workspaceDirectoryNotFound: "لم يتم العثور على دليل Workspace",
       hostDisconnected: "Host غير متصل",
