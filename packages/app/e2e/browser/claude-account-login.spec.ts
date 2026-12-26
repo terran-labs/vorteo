@@ -80,12 +80,13 @@ for (const width of [1280, 402]) {
       expect(usage.providers.find((entry) => entry.providerId === account[0])?.status).toBe(
         "unavailable",
       );
-      await expect(page.getByTestId(`provider-connect-${account[0]}`)).toBeHidden();
+      // The usage card repeats the Connect action, so both copies must go.
+      await expect(page.getByTestId(`provider-connect-${account[0]}`)).toHaveCount(0);
       await page.reload();
       await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
       await expect(page.getByTestId("catalog-provider-claude")).toBeVisible();
       expect((await client.getDaemonConfig()).config.providers[account[0]].label).toBe(name);
-      await expect(page.getByTestId(`provider-connect-${account[0]}`)).toBeHidden();
+      await expect(page.getByTestId(`provider-connect-${account[0]}`)).toHaveCount(0);
       // A subsequent sign-out must restore the action on the same account. Since 7c8e78ac7 the
       // account signs in with a setup token saved under .vorteo-auth, so removing it signs out.
       await rm(path.join(environment.CLAUDE_CONFIG_DIR, ".vorteo-auth"), {
