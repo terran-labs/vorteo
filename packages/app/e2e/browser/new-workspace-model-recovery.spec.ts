@@ -60,6 +60,8 @@ test("restores the remembered profile when a provider recovers after New workspa
   );
   const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "model-recovery" });
   try {
+    // Claude's SDK bundles its own CLI, so the built-in account would take the profile instead.
+    await client.patchDaemonConfig({ providers: { claude: { enabled: false } } });
     await startWithLastUsedProfile(page, PROFILE);
     await gotoWorkspace(page, workspace.workspaceId);
     await waitForSidebarHydration(page);
@@ -79,6 +81,7 @@ test("restores the remembered profile when a provider recovers after New workspa
     await setProviderAvailability(client, workspace.repoPath, true);
     await expectRememberedProfile(page, PROFILE);
   } finally {
+    await client.patchDaemonConfig({ providers: { claude: { enabled: true } } });
     await profiles.restore();
     await client.close();
     await provider.restore();
