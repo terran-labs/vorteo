@@ -10,7 +10,7 @@ export async function expectMenuHasFocus(menu: Locator): Promise<void> {
 
 /** Closes the open desktop menu from the keyboard. */
 export async function closeMenuWithEscape(page: Page): Promise<void> {
-  await expect(page.locator('[data-menu-item="true"]:focus')).toHaveCount(1);
+  await expectMenuHasFocus(page.locator('[data-menu-surface="true"]'));
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menuitem")).toHaveCount(0);
 }

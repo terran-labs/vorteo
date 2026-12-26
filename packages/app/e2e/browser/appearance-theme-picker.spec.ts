@@ -273,6 +273,8 @@ test("previews compact theme swatches without saving and commits only on activat
   await page.goto("/settings/appearance");
   const root = page.locator("html");
   const card = page.getByTestId("theme-preview-ember");
+  // Plugin themes join the row once loaded and move the built-in ones, so wait for the last of them.
+  await expect(page.getByRole("radio", { name: "Strata Light", exact: true })).toBeVisible();
   await expect(card).toBeVisible();
   await card.hover();
   await expect(page.getByRole("tooltip")).toBeVisible();

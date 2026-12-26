@@ -276,7 +276,9 @@ test("keeps Vorteo notes readable when Paseo fails and retries upstream", async 
   await page.unroute(url);
   // Date the fixture ahead of every real release so it sorts first and is rendered.
   await serveChangelog(page, ["## 9.1.0 - 2030-01-01", "", "- Upstream recovered"]);
-  await sheet.getByTestId("changelog-retry").click();
+  // Scrolling down to the button also loads older releases above it, which can move it from under a
+  // pointer halfway through a click, so press it from the keyboard.
+  await sheet.getByTestId("changelog-retry").press("Enter");
   await expect(sheet.getByText("Upstream recovered")).toBeVisible();
   await expect(release(sheet, latestCustomRelease.version).first()).toBeVisible();
 });

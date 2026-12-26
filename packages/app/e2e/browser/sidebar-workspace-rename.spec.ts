@@ -3,11 +3,7 @@ import { gotoAppShell } from "../support/helpers/app";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
-import {
-  closeSidebarDisplayPreferences,
-  openSidebarDisplayPreferences,
-  selectSidebarStatusGrouping,
-} from "../support/helpers/sidebar";
+import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 
 function workspaceRowTestId(workspaceId: string): string {
   return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
@@ -80,13 +76,6 @@ test.describe("Sidebar workspace rename", () => {
   });
 });
 
-async function toggleBackgroundWorkspaces(page: Page): Promise<void> {
-  // View preferences live in the sidebar's main menu since 469492c4e.
-  await openSidebarDisplayPreferences(page);
-  await page.getByRole("menuitem", { name: "Show background", exact: true }).click();
-  await closeSidebarDisplayPreferences(page);
-}
-
 async function expectWorkspaceInSidebar(page: Page, workspaceId: string): Promise<void> {
   // Rows have no single accessible role: their nested title and actions share this container.
   await expect(page.getByTestId(workspaceRowTestId(workspaceId))).toBeVisible({ timeout: 30_000 });
@@ -109,7 +98,9 @@ async function expectWorkerOpen(page: Page): Promise<void> {
   await expect(page.getByText("Background review prompt", { exact: true }).first()).toBeVisible();
 }
 
-test("background workspace stays directly accessible across sidebar toggles and reconnect", async ({
+// The sidebar's Show background switch was removed on 2026-12-23 at the owner's request
+// (1d778b93c), so background work stays out of the sidebar and opens directly.
+test("background workspace stays directly accessible across reconnect", async ({
   page,
 }, testInfo) => {
   const workspace = await seedWorkspace({
@@ -117,6 +108,7 @@ test("background workspace stays directly accessible across sidebar toggles and 
     title: "Background review",
     background: true,
   });
+  const ordinary = await seedWorkspace({ repoPrefix: "sidebar-ordinary-", title: "Ordinary work" });
   try {
     const worker = await workspace.client.createAgent({
       provider: "mock",
@@ -129,26 +121,22 @@ test("background workspace stays directly accessible across sidebar toggles and 
     });
     await test.step("Default sidebar hides background work", async () => {
       await gotoAppShell(page);
+      // The list has loaded once the ordinary workspace shows.
+      await expectWorkspaceInSidebar(page, ordinary.workspaceId);
       await expectWorkspaceHidden(page, workspace.workspaceId);
     });
-    await test.step("Show background exposes the fully replicated workspace", async () => {
-      await toggleBackgroundWorkspaces(page);
-      await expectWorkspaceInSidebar(page, workspace.workspaceId);
-      await reconnectApp(page);
-      await expectWorkspaceInSidebar(page, workspace.workspaceId);
-    });
-    await test.step("Direct agent navigation survives hiding and reconnect", async () => {
-      await toggleBackgroundWorkspaces(page);
-      await expectWorkspaceHidden(page, workspace.workspaceId);
+    await test.step("Direct agent navigation survives reconnect", async () => {
       await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: worker.id });
       await expectWorkerOpen(page);
       await expectWorkspaceHidden(page, workspace.workspaceId);
       await reconnectApp(page);
       await expectWorkerOpen(page);
+      await expectWorkspaceInSidebar(page, ordinary.workspaceId);
       await expectWorkspaceHidden(page, workspace.workspaceId);
       await page.screenshot({ path: testInfo.outputPath("background-direct-open.png") });
     });
   } finally {
+    await ordinary.cleanup();
     await workspace.cleanup();
   }
 });
