@@ -150,7 +150,11 @@ async function expectForkFailureWithoutOverlappingStatus(page: Page) {
   await expect(page.getByRole("alert").filter({ hasText: "Transport not connected" })).toHaveCount(
     0,
   );
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  // The message queue reports a request the lost connection cut off inside its own card.
+  const alertOutsideQueue = page
+    .getByRole("alert")
+    .and(page.locator(':not([data-testid="shared-message-queue"] *)'));
+  await expect(alertOutsideQueue).toHaveCount(0);
   await expect(connectionToast(page, "Reconnecting host")).toHaveCount(1);
   await expectReconnectingToastVisible(page);
   await expectContinuousToast();

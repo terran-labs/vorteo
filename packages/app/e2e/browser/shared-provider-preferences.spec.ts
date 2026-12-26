@@ -288,7 +288,7 @@ test("a new draft keeps the remembered account when another account owns the def
       );
     });
     await gotoWorkspace(page, workspace.workspaceId);
-    await runWorkspaceActionFromCommandCenter(page, "New thread");
+    await runWorkspaceActionFromCommandCenter(page, "New thread in a tab");
     await waitForDraftComposer(page);
     await expectRememberedProfile(page, { provider: "mock", profileId: "everyday" });
     await submitDraftAgent(page, "Launch with the remembered account workflow");
