@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsDockedChrome } from "@/appearance/shape";
 import {
@@ -62,7 +63,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -586,6 +587,16 @@ const ProfileRowItem = memo(function ProfileRowItem({
     </PressHighlight>
   );
 });
+
+/** Why nothing in the menu can be chosen while the Host is unreachable. */
+function OfflineNotice() {
+  const { t } = useTranslation();
+  return (
+    <Text style={styles.offlineNotice} accessibilityRole="alert" testID="unified-offline-notice">
+      {t("agentControls.offline")}
+    </Text>
+  );
+}
 
 const ProfilesPanel = memo(function ProfilesPanel({
   rows,
@@ -2045,6 +2056,7 @@ function UnifiedSelectorPopover(props: {
   useTwoColumns: boolean;
   popoverWidth: number;
   maxPopoverHeight: number;
+  isOffline: boolean;
   selectionDisabled: boolean;
   selectorProps: UnifiedComposerSelectorProps;
   view: ProviderUsageView;
@@ -2061,6 +2073,7 @@ function UnifiedSelectorPopover(props: {
     useTwoColumns,
     popoverWidth,
     maxPopoverHeight,
+    isOffline,
     selectionDisabled,
     selectorProps,
   } = props;
@@ -2146,6 +2159,7 @@ function UnifiedSelectorPopover(props: {
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
               >
+                {isOffline ? <OfflineNotice /> : null}
                 <UnifiedPopoverMainContent
                   showProfilesTab={showProfilesTab}
                   open={popover.open}
@@ -2188,6 +2202,7 @@ function UnifiedSelectorPopover(props: {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
+              {isOffline ? <OfflineNotice /> : null}
               <UnifiedPopoverMainContent
                 showProfilesTab={showProfilesTab}
                 open={popover.open}
@@ -2250,6 +2265,17 @@ function resolvePopoverGeometry(input: {
     : Math.min(380, Math.max(280, input.width - 32));
   const maxPopoverHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(240, input.windowHeight - 120));
   return { useTwoColumns, popoverWidth, maxPopoverHeight };
+}
+
+/** The menu still opens while its Host is offline, to say why nothing in it can be chosen. */
+function useSelectorAvailability(input: { serverId: string | null; disabled: boolean }) {
+  const isConnected = useHostRuntimeIsConnected(input.serverId ?? "");
+  const isOffline = Boolean(input.serverId) && !isConnected;
+  return {
+    isOffline,
+    triggerDisabled: input.disabled,
+    selectionDisabled: input.disabled || isOffline,
+  };
 }
 
 export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
@@ -2316,7 +2342,10 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
   });
 
   const isApplying = Boolean(props.profiles?.isApplying);
-  const selectionDisabled = Boolean(props.disabled) || isApplying;
+  const { isOffline, triggerDisabled, selectionDisabled } = useSelectorAvailability({
+    serverId: props.serverId,
+    disabled: Boolean(props.disabled) || isApplying,
+  });
   const showWarning = Boolean(props.currentProvider && reading.authRecovery);
   const showRing = Boolean(props.currentProvider && reading.window);
   const faceWaiting = isApplying || (!summary.isProfileMode && Boolean(props.isModelLoading));
@@ -2335,9 +2364,9 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
       styles.triggerPill,
       hasUsageCapsule && styles.triggerPillWithCapsule,
       summary.isProfileMode ? styles.pillProfile : styles.pillManual,
-      !selectionDisabled && !docked && styles.triggerPillHoverable,
+      !triggerDisabled && !docked && styles.triggerPillHoverable,
     ],
-    [docked, hasUsageCapsule, selectionDisabled, summary.isProfileMode],
+    [docked, hasUsageCapsule, triggerDisabled, summary.isProfileMode],
   );
   const accessibilityLabel = useMemo(() => {
     let label = buildSelectorAccessibilityLabel({
@@ -2405,7 +2434,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           accessibilityLabel={accessibilityLabel}
-          disabled={selectionDisabled}
+          disabled={triggerDisabled}
           onPress={popover.handleOpenPress}
           // A held press shows the ring's detail instead of opening the menu; a tap still opens it.
           onLongPress={ringDetail.hold}
@@ -2467,6 +2496,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
         useTwoColumns={useTwoColumns}
         popoverWidth={popoverWidth}
         maxPopoverHeight={maxPopoverHeight}
+        isOffline={isOffline}
         selectionDisabled={selectionDisabled}
         selectorProps={props}
         view={view}
@@ -2708,6 +2738,12 @@ const styles = StyleSheet.create((theme) => ({
   profileRowSubtitle: {
     fontSize: 11,
     color: theme.colors.foregroundMuted,
+  },
+  offlineNotice: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.statusWarning,
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: theme.spacing[2],
   },
   emptyText: {
     fontSize: 11,

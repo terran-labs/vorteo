@@ -271,6 +271,7 @@ export const ko: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "프로필을 선택하려면 이 환경에 다시 연결하세요",
     provider: {
       fallback: "프로바이더",
       select: "에이전트 프로바이더 선택",

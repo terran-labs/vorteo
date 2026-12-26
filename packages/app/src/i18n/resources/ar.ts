@@ -297,6 +297,7 @@ export const ar: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "أعد الاتصال بهذه البيئة لاختيار ملف تعريف",
     provider: {
       fallback: "مزود",
       select: "حدد مزود الوكيل",

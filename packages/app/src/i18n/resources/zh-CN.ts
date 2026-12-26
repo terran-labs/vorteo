@@ -367,6 +367,7 @@ export const zhCN: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "请重新连接此环境，然后选择配置",
     provider: {
       fallback: "Provider",
       select: "选择 Agent Provider",
