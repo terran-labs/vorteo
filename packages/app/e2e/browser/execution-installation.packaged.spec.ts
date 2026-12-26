@@ -2590,6 +2590,9 @@ test("shared metadata save failure stays visible and retry updates both environm
       await client.close();
     }
   }
+  // While a change is still on its way the page rereads settings every few seconds, and would notice
+  // the lock below before the press that has to be refused.
+  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/metadata`);
   await expect(page.getByRole("radio", { name: "Manual", exact: true })).toBeChecked();
   const lock = await page.request.post(`${origin}/api/installation/owner/lock`, {
@@ -2666,6 +2669,7 @@ test("shared plugins preserve source review on failure and project one catalog t
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
+  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/plugins`);
   await expect(page.getByTestId("shared-plugins-page")).toBeVisible();
   await page.getByTestId("shared-plugin-add").click();
@@ -3149,6 +3153,7 @@ test("personal skill exclusions retain files and recover from expired owner acce
   const dev = config.public.environments.find((environment) => environment.kind === "container");
   const host = config.public.environments.find((environment) => environment.kind === "host");
   if (!skill || !dev || !host) throw new Error("Missing shared skill fixture");
+  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/environments`);
   const available = (await openSettingsEnvironmentExceptions(page, host.serverId)).getByTestId(
     `resource-availability-${host.serverId}-skillIdentities-${skill.identity}`,
@@ -3253,6 +3258,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
+  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/skills`);
   await expect(page.getByTestId("shared-skill-host-personal")).toBeVisible();
   await expect(page.getByTestId("shared-skill-container-personal")).toBeVisible();
