@@ -174,7 +174,8 @@ describe("TaskCardHeader full-width hover ownership", () => {
       '[data-testid="skills-toggle-metadata"]',
     );
     expect(tightTitle?.textContent).toBe("Skills");
-    expect(tightTitle?.style.display).not.toBe("none");
-    expect(tightMeta?.style.display).toBe("none");
+    expect(tightTitle?.style.display).toBe("none");
+    expect(tightMeta?.style.display).not.toBe("none");
+    expect(container.querySelector('[data-testid="skills-count"]')?.textContent).toBe("41");
   });
 });

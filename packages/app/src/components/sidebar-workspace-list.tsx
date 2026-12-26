@@ -35,7 +35,13 @@ import {
   diffStatExplanation,
   projectWorkspacesExplanation,
 } from "@/components/sidebar/explanations";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
+import {
+  SidebarRowFullHeightActions,
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "./sidebar/trailing-actions";
 
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
@@ -164,6 +170,7 @@ import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reor
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
+import { useHasThreadSections } from "@/components/sidebar/thread-sections";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
   SidebarWorkspaceContextMenu,
@@ -603,13 +610,15 @@ function ProjectRowTrailingActions({
   removeProjectBlockedReason?: string | null;
 }) {
   const vortonTouch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const fillRow = !vortonTouch && !docked;
 
   // Touch and compact layouts have no hover, so their actions always show. Elsewhere CSS reveals
   // them while the project row is hovered; an expanded project keeps New workspace shown.
   const menuAlwaysShown = platformIsNative || isMobileBreakpoint || vortonTouch;
   const actionsAlwaysShown = expanded || menuAlwaysShown;
-  return (
-    <View style={[styles.projectTrailingActions, styles.projectTrailingActionsVorton]}>
+  const buttons = (
+    <>
       {worktreeTarget ? (
         <NewWorktreeButton
           displayName={displayName}
@@ -620,7 +629,12 @@ function ProjectRowTrailingActions({
         />
       ) : null}
       {onRemoveProject ? (
-        <View style={!menuAlwaysShown && styles.projectActionReveal}>
+        <View
+          style={[
+            fillRow && styles.projectActionSlotFullHeight,
+            !menuAlwaysShown && styles.projectActionReveal,
+          ]}
+        >
           <ProjectKebabMenu
             projectViewKey={projectViewKey}
             projectName={displayName}
@@ -640,6 +654,16 @@ function ProjectRowTrailingActions({
           testID={`sidebar-project-focus-${projectViewKey}`}
         />
       ) : null}
+    </>
+  );
+  return (
+    <View
+      style={[
+        styles.projectTrailingActions,
+        fillRow ? styles.projectTrailingActionsFullHeight : styles.projectTrailingActionsVorton,
+      ]}
+    >
+      {fillRow ? <SidebarRowFullHeightActions>{buttons}</SidebarRowFullHeightActions> : buttons}
     </View>
   );
 }
@@ -680,13 +704,20 @@ function ProjectKebabMenu({
 }) {
   const { t } = useTranslation();
   const actionSize = useSidebarActionSize();
-  const actionStyle = useMemo(() => [styles.projectKebabButton, actionSize], [actionSize]);
+  const fillRow = useSidebarRowActionFill();
+  const actionStyle = useMemo(
+    () =>
+      fillRow
+        ? sidebarTrailingActionStyles.kebabFullHeight
+        : [styles.projectKebabButton, actionSize],
+    [actionSize, fillRow],
+  );
   return (
     <DropdownMenu compactMode="sheet">
       <Tooltip enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger
-            hitSlop={actionSize ? 0 : 8}
+            hitSlop={fillRow || actionSize ? 0 : 8}
             style={actionStyle}
             accessibilityRole="button"
             accessibilityLabel={t("sidebar.project.actions.menu")}
@@ -1057,15 +1088,22 @@ function NewWorktreeButton({
   const { t } = useTranslation();
   const newWorktreeKeys = useShortcutKeys("new-worktree");
   const actionSize = useSidebarActionSize();
+  const fillRow = useSidebarRowActionFill();
 
   const pressableStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.projectIconActionButton,
-      actionSize,
-      !loading && styles.projectIconActionButtonHoverable,
-      pressed && !loading && styles.projectIconActionButtonPressed,
-    ],
-    [loading, actionSize],
+    ({ pressed }: PressableStateCallbackType) =>
+      fillRow
+        ? [
+            sidebarTrailingActionStyles.kebabFullHeight,
+            pressed && !loading && styles.projectIconActionButtonPressed,
+          ]
+        : [
+            styles.projectIconActionButton,
+            actionSize,
+            !loading && styles.projectIconActionButtonHoverable,
+            pressed && !loading && styles.projectIconActionButtonPressed,
+          ],
+    [actionSize, fillRow, loading],
   );
 
   const handlePress = useCallback(
@@ -1080,8 +1118,9 @@ function NewWorktreeButton({
     <View
       dataSet={VORTON_ACTION_SLOT}
       style={[
-        styles.projectTrailingControlSlot,
-        actionSize,
+        fillRow
+          ? styles.projectTrailingControlSlotFullHeight
+          : [styles.projectTrailingControlSlot, actionSize],
         revealOnHover && styles.projectActionReveal,
       ]}
     >
@@ -1276,8 +1315,20 @@ function projectTitleStyle(calm: boolean) {
   return calm ? [styles.projectTitle, styles.calmTitle] : styles.projectTitle;
 }
 
-function projectTrailingStyle(calm: boolean) {
-  return calm ? [styles.projectTrailingGroup, styles.calmTrailing] : styles.projectTrailingGroup;
+function projectTrailingStyle(calm: boolean, fillTrailingActions: boolean) {
+  return [
+    styles.projectTrailingGroup,
+    calm && styles.calmTrailing,
+    fillTrailingActions && styles.projectTrailingGroupFullHeight,
+  ];
+}
+
+function shouldFillProjectRowTrailing(
+  taskSummary: ProjectTaskSummary | null | undefined,
+  touch: boolean,
+  docked: boolean,
+): boolean {
+  return !taskSummary && !touch && !docked;
 }
 
 function ProjectHeaderRow({
@@ -1309,6 +1360,8 @@ function ProjectHeaderRow({
   const [isPressed, setIsPressed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const fillTrailingActions = shouldFillProjectRowTrailing(taskSummary, touch, docked);
   // Thread rows as marks also fade a long project name at its edge instead of an ellipsis.
   const fadeTitle = useLayoutSetting("sidebarRows") === "mark";
   const isMobileBreakpoint = useIsCompactFormFactor();
@@ -1375,6 +1428,7 @@ function ProjectHeaderRow({
       styles.projectRow,
       styles.projectRowGroup,
       density,
+      fillTrailingActions && styles.projectRowFlushRight,
       // CSS hover wins over the selected and dragging fills whatever the order, so the hover
       // entry goes first: the dragging and selected entries then override the resting surface it
       // publishes. The pressed fill wins over hover by leaving it out.
@@ -1383,7 +1437,7 @@ function ProjectHeaderRow({
       selected && styles.sidebarRowSelected,
       pressed && styles.projectRowPressed,
     ],
-    [isDragging, selected, hoverable, density],
+    [density, fillTrailingActions, hoverable, isDragging, selected],
   );
 
   const calm = isSidebarRowCalm({ selected, hovered: false, bucket: statusBucket });
@@ -1421,7 +1475,7 @@ function ProjectHeaderRow({
   // Actions are siblings of the project button so each has its own accessible target.
   const trailingContent = (
     <>
-      <View style={projectTrailingStyle(calm)}>
+      <View style={projectTrailingStyle(calm, fillTrailingActions)}>
         {taskSummary ? (
           <ProjectCollapsedTrailing
             summary={taskSummary}
@@ -2989,6 +3043,12 @@ function SidebarGroupedModeList({
   dragGestureHostActive?: boolean;
 }) {
   const showShortcutBadges = useShowShortcutBadges();
+  const hasThreadSections = useHasThreadSections();
+  const activeEmpty =
+    !sidebarFilterEmpty &&
+    hasThreadSections &&
+    workspaceGroups.length === 0 &&
+    workspaceEntriesByKey.size > 0;
   const pinnedWorkspaces = useMemo(
     () =>
       pinnedGroups.pinnedChats.flatMap((workspace) => {
@@ -3014,6 +3074,7 @@ function SidebarGroupedModeList({
       listTopComponent={listTopComponent}
       listHeaderComponent={listHeaderComponent}
       sidebarFilterEmpty={sidebarFilterEmpty}
+      activeEmpty={activeEmpty}
       parentGestureRef={parentGestureRef}
       dragGestureHostActive={dragGestureHostActive}
     />
@@ -4113,6 +4174,31 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row-reverse",
     marginRight: 0,
     gap: 4,
+  },
+  projectTrailingActionsFullHeight: {
+    flexDirection: "row-reverse",
+    alignSelf: "stretch",
+    alignItems: "stretch",
+    marginRight: 0,
+    gap: 0,
+  },
+  projectActionSlotFullHeight: {
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "stretch",
+  },
+  projectRowFlushRight: {
+    paddingRight: 0,
+  },
+  projectTrailingGroupFullHeight: {
+    alignSelf: "stretch",
+    alignItems: "stretch",
+  },
+  projectTrailingControlSlotFullHeight: {
+    alignSelf: "stretch",
+    alignItems: "stretch",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   projectTrailingActions: {
     flexDirection: "row",

@@ -71,9 +71,10 @@ export function SidebarPageRow({
   testID,
   icon,
   afterTitle,
+  cellAfterTitle,
   trailing,
   persistentTrailing,
-  gridActions,
+  cellTrailing,
   hoverGroupName,
   fullWidth = false,
   total = 0,
@@ -89,12 +90,14 @@ export function SidebarPageRow({
   icon: ReactNode;
   /** Inline control placed immediately after the title on a full row (e.g., Questions chevron). */
   afterTitle?: ReactNode;
+  /** Compact inline control placed immediately after the title in a grid cell (stays beside the title even if an odd last cell grows to full width). */
+  cellAfterTitle?: ReactNode;
   /** Sits at a full row's right edge; a row too narrow for both drops it. */
   trailing?: ReactNode;
   /** Trailing controls kept on full rows even when the sidebar is too narrow for counts. */
   persistentTrailing?: ReactNode;
-  /** Compact inline actions shown in multi-column grid cells (e.g., Questions chevron + expand-all). */
-  gridActions?: ReactNode;
+  /** Compact trailing action pinned to the right edge of a grid cell (e.g., Expand-all). */
+  cellTrailing?: ReactNode;
   /** Optional CSS hover group attached to the row so a trailing action highlights on row hover. */
   hoverGroupName?: string;
   /** Forces a full grid row (1 column) when a cell would clip its title and inline controls. */
@@ -113,9 +116,10 @@ export function SidebarPageRow({
     countsFit,
     fullWidth,
     afterTitle,
+    cellAfterTitle,
     trailing,
     persistentTrailing,
-    gridActions,
+    cellTrailing,
     hoverGroupName,
     total,
     state,
@@ -180,7 +184,7 @@ export function SidebarPageRow({
       {slots.afterTitle ? (
         <PressHighlight
           onPress={onPress}
-          style={styles.spacerHit}
+          style={slots.cell ? styles.spacerHitCell : styles.spacerHit}
           accessible={false}
           aria-hidden
           accessibilityElementsHidden
@@ -188,7 +192,6 @@ export function SidebarPageRow({
           tabIndex={-1}
         />
       ) : null}
-      {slots.gridActions}
       {slots.trailing}
       {slots.persistentTrailing}
     </View>
@@ -229,26 +232,28 @@ function resolveRowSlots(input: {
   countsFit: boolean;
   fullWidth: boolean;
   afterTitle?: ReactNode;
+  cellAfterTitle?: ReactNode;
   trailing?: ReactNode;
   persistentTrailing?: ReactNode;
-  gridActions?: ReactNode;
+  cellTrailing?: ReactNode;
   hoverGroupName?: string;
   total: number;
   state: StatusBadgeVariant | null;
 }) {
   const effectiveColumns: 1 | 2 | 3 | null =
     input.fullWidth && input.columns !== null ? 1 : input.columns;
+  const inMultiColumnGrid = input.columns !== null && input.columns > 1;
   const cell = effectiveColumns !== null && effectiveColumns > 1;
-  const afterTitle = !cell ? input.afterTitle : null;
-  const trailing = input.countsFit && !cell ? input.trailing : null;
-  const persistentTrailing = !cell ? input.persistentTrailing : null;
-  const gridActions = cell ? input.gridActions : null;
-  // Mark the icon in multi-column cells, and also show a state dot when a narrow full row drops trailing counts.
-  const marked = isIconMarked(cell, input.countsFit, input.total, input.state);
-  const leadingTotal = cell ? input.total : 0;
-  const hasEndContent = Boolean(afterTitle || trailing || persistentTrailing || gridActions);
+  const afterTitle = cell ? input.cellAfterTitle : input.afterTitle;
+  const trailing = input.countsFit && !inMultiColumnGrid ? input.trailing : null;
+  const persistentTrailing = cell ? input.cellTrailing : input.persistentTrailing;
+  // Keep the leading count+dot icon across every row in a multi-column grid (including a full-width
+  // row like collapsed Questions), and show a state dot when a narrow 1-column row drops counts.
+  const marked = isIconMarked(inMultiColumnGrid, input.countsFit, input.total, input.state);
+  const leadingTotal = inMultiColumnGrid ? input.total : 0;
+  const hasEndContent = Boolean(afterTitle || trailing || persistentTrailing);
   const hasSiblingActions = Boolean(
-    afterTitle || gridActions || persistentTrailing || (input.hoverGroupName && trailing),
+    afterTitle || persistentTrailing || (input.hoverGroupName && trailing),
   );
   return {
     effectiveColumns,
@@ -256,7 +261,6 @@ function resolveRowSlots(input: {
     afterTitle,
     trailing,
     persistentTrailing,
-    gridActions,
     marked,
     leadingTotal,
     hasEndContent,
@@ -265,7 +269,7 @@ function resolveRowSlots(input: {
 }
 
 function resolveMainHitStyle(cell: boolean, hasAfterTitle: boolean) {
-  if (hasAfterTitle) return styles.mainHitTight;
+  if (hasAfterTitle) return cell ? styles.mainHitCellTight : styles.mainHitTight;
   return cell ? styles.mainHitCell : styles.mainHit;
 }
 
@@ -389,10 +393,23 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
     gap: theme.spacing[2],
   },
+  mainHitCellTight: {
+    flexShrink: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "stretch",
+    gap: theme.spacing[1.5],
+  },
   spacerHit: {
     flex: 1,
     alignSelf: "stretch",
     minWidth: 4,
+  },
+  spacerHitCell: {
+    flex: 1,
+    alignSelf: "stretch",
+    minWidth: 0,
   },
   markedIcon: {
     width: theme.iconSize.md,

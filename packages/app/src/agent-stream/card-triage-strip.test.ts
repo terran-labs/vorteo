@@ -28,16 +28,13 @@ describe("selectVisibleTriagePills", () => {
     ]);
   });
 
-  it("clamps compact tiles to the top 2 urgent buckets and never hides failures behind active", () => {
+  it("clamps compact tiles to the single highest-priority actionable bucket", () => {
     const dec14Fleet: CardTriagePill[] = [
       pill("failed", "41"),
       pill("running", "1"),
       pill("waiting", "28"),
     ];
-    expect(selectVisibleTriagePills(dec14Fleet, true)).toEqual([
-      pill("failed", "41"),
-      pill("running", "1"),
-    ]);
+    expect(selectVisibleTriagePills(dec14Fleet, true)).toEqual([pill("failed", "41")]);
 
     const withNeedsInput: CardTriagePill[] = [
       pill("running", "3"),
@@ -45,10 +42,7 @@ describe("selectVisibleTriagePills", () => {
       pill("failed", "41"),
       pill("needs_input", "1"),
     ];
-    expect(selectVisibleTriagePills(withNeedsInput, true)).toEqual([
-      pill("needs_input", "1"),
-      pill("failed", "41"),
-    ]);
+    expect(selectVisibleTriagePills(withNeedsInput, true)).toEqual([pill("needs_input", "1")]);
   });
 
   it("keeps quiet single pills intact when no urgent or live states exist", () => {

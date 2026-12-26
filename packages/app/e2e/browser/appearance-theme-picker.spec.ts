@@ -136,10 +136,10 @@ test("routes the browser zoom keys to interface zoom", async ({ page }) => {
   await expect(slider).toHaveValue("100");
   const html = page.locator("html");
   await page.keyboard.press("ControlOrMeta+Equal");
-  await expect(html).toHaveAttribute("data-interface-zoom", "110");
+  await expect(html).toHaveAttribute("data-interface-zoom", "105");
   await page.keyboard.press("ControlOrMeta+Minus");
   await page.keyboard.press("ControlOrMeta+Minus");
-  await expect(html).toHaveAttribute("data-interface-zoom", "90");
+  await expect(html).toHaveAttribute("data-interface-zoom", "95");
   await page.keyboard.press("ControlOrMeta+Digit0");
   await expect(html).toHaveAttribute("data-interface-zoom", "100");
   await expect(slider).toHaveValue("100");

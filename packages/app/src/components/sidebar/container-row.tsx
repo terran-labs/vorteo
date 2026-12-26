@@ -1,8 +1,10 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useVortonTouch } from "@/vorton-touch";
 import { hoverGroup, hoverStyle, rowSurface } from "@/styles/hover";
+import { SidebarRowFullHeightActions } from "./trailing-actions";
 import { sidebarIndentStyle } from "./indent";
 import { SidebarCountBadge } from "./sidebar-count-badge";
 import { foldExplanation, hiddenItemsExplanation } from "./explanations";
@@ -53,6 +55,7 @@ const SECTION_ROW_HOVER_GROUP = "sidebar-section-row";
 
 const sectionRowStyles = StyleSheet.create((theme) => ({
   group: hoverGroup([SECTION_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
+  rowFlushRight: { paddingRight: 0 },
   hoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   selected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
@@ -106,6 +109,8 @@ export function SidebarSectionRow({
 }) {
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const fillTrailing = !touch && !docked && Boolean(trailing);
   const [isHovered, setIsHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
   const accessibilityState = useMemo(
@@ -123,13 +128,14 @@ export function SidebarSectionRow({
       sidebarContainerRowStyles.row,
       sectionRowStyles.group,
       density,
+      fillTrailing && sectionRowStyles.rowFlushRight,
       sidebarIndentStyle(level),
       // Touch layouts never showed hover, and the pressed and selected fills win over it.
       !touch && !isPressed && !selected && sectionRowStyles.hoverable,
       selected && sectionRowStyles.selected,
       isPressed && sidebarContainerRowStyles.rowPressed,
     ],
-    [density, level, touch, isPressed, selected],
+    [density, fillTrailing, level, touch, isPressed, selected],
   );
   const countLabel = String(count ?? "");
 
@@ -176,7 +182,11 @@ export function SidebarSectionRow({
         ) : null}
       </Pressable>
       {accessory}
-      {trailing?.(isHovered)}
+      {fillTrailing ? (
+        <SidebarRowFullHeightActions>{trailing?.(isHovered)}</SidebarRowFullHeightActions>
+      ) : (
+        trailing?.(isHovered)
+      )}
     </View>
   );
 }

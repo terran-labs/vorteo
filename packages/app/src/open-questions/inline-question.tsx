@@ -28,8 +28,9 @@ import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
 import { formatTimeAgo } from "@/utils/time";
-import { AnsweredMediaStrip } from "./answer-media-strip";
+import { AnsweredMediaStrip, AnsweredOptionMediaStrip } from "./answer-media-strip";
 import {
+  AnswerProgressSpinner,
   AnswerWhereaboutsNote,
   UnsavedAnswerNotice,
   useAnswerProgress,
@@ -407,9 +408,12 @@ function InlineAnsweredQuestion({
           <Text style={styles.answeredQuestion} numberOfLines={1}>
             {question.question}
           </Text>
-          <Text style={styles.answeredAnswer} numberOfLines={1}>
-            {formatInlineAnsweredSummary(question, relativeTime)}
-          </Text>
+          <View style={styles.answeredAnswerRow}>
+            {progress ? <AnswerProgressSpinner size={12} accent /> : null}
+            <Text style={styles.answeredAnswer} numberOfLines={1}>
+              {formatInlineAnsweredSummary(question, relativeTime)}
+            </Text>
+          </View>
           {heldNote ? (
             <Text style={styles.answeredAnswer}>
               <AnswerWhereaboutsNote {...whereabouts} separator="" />
@@ -435,6 +439,11 @@ function InlineAnsweredQuestion({
         {supervisor ? `Answered by ${supervisor}: ` : "Answer: "}
         <LinkedText>{question.answer ?? ""}</LinkedText>
       </Text>
+      <AnsweredOptionMediaStrip
+        question={question}
+        serverId={serverId}
+        testIDPrefix={`inline-answered-option-media-${question.id}`}
+      />
       <AnsweredMediaStrip
         media={question.answerMedia}
         serverId={serverId}
@@ -478,7 +487,13 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
+  answeredAnswerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
   answeredAnswer: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },

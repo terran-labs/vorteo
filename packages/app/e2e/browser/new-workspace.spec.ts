@@ -53,7 +53,10 @@ import {
 import { getServerId } from "../support/helpers/server-id";
 import { seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
+import {
+  selectSidebarProjectGrouping,
+  selectSidebarStatusGrouping,
+} from "../support/helpers/sidebar";
 import {
   expectSidebarWorkspaceSelected,
   expectWorkspaceHeader,
@@ -79,7 +82,7 @@ interface WorkspaceStatusGroupEvent {
 
 async function switchSidebarToStatusGrouping(page: import("@playwright/test").Page) {
   await selectSidebarStatusGrouping(page);
-  await expect(page.getByTestId("sidebar-status-group-done")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
 }
 
 async function startTrackingSidebarStatusGroups(page: import("@playwright/test").Page) {
@@ -587,7 +590,7 @@ test.describe("New workspace flow", () => {
     }
   });
 
-  test("new workspace without an initial agent appears in the Done status group", async ({
+  test("new workspace without an initial agent stays out of Active status groups", async ({
     page,
   }) => {
     const serverId = getServerId();
@@ -623,24 +626,29 @@ test.describe("New workspace flow", () => {
         client,
         previousWorkspaceId: openedProject.workspaceId,
         projectDisplayName: openedProject.projectDisplayName,
+        assertSidebarRow: false,
+        assertHeader: false,
       });
       createdWorktreeDirectories.add(createdWorkspace.workspaceDirectory);
 
       const rowTestId = `sidebar-workspace-row-${serverId}:${createdWorkspace.workspaceId}`;
-      await expectWorkspaceStatusGroupEvents({
-        page,
-        rowTestId,
-        includes: "done",
-        excludes: "running",
-        excludesIndicator: "workspace-status-indicator-loading",
-      });
-      await expectWorkspaceStatusGroupEvents({
-        page,
-        rowTestId,
-        includes: "done",
-        excludes: "running",
-        excludesIndicator: "workspace-status-indicator-running",
-      });
+      // Confirm the sidebar has received the new idle workspace under All first, so the Active
+      // absence assertions below cannot pass before the row exists.
+      await selectSidebarProjectGrouping(page);
+      await expect(page.getByTestId(rowTestId)).toBeVisible({ timeout: 30_000 });
+
+      await switchSidebarToStatusGrouping(page);
+      await expect(page.getByTestId("sidebar-status-group-done")).toHaveCount(0);
+      await expect(page.getByTestId(rowTestId)).toHaveCount(0);
+      const events = await getTrackedSidebarStatusGroups(page);
+      const rowEvents = events.filter((event) => event.rowTestId === rowTestId);
+      expect(rowEvents.some((event) => event.bucket === "running")).toBe(false);
+      expect(
+        rowEvents.some((event) => event.indicatorTestId === "workspace-status-indicator-loading"),
+      ).toBe(false);
+      expect(
+        rowEvents.some((event) => event.indicatorTestId === "workspace-status-indicator-running"),
+      ).toBe(false);
     } finally {
       await tempRepo.cleanup();
     }

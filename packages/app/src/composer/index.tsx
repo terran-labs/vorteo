@@ -1822,10 +1822,11 @@ function ComposerContentImpl({
         result,
         outgoingAttachments,
       });
-      // A queued send says so and unfolds the Queue card, so it is not pressed again (#720).
+      // A queued send unfolds the Queue card and scrolls to it, so it is not pressed again (#720).
       if (result === "queued") {
         setQueuedAt(Date.now());
         requestQueueReview(serverId, agentId);
+        onMessageSent?.();
       }
     },
     [
@@ -1840,6 +1841,7 @@ function ComposerContentImpl({
       supportsMessageQueue,
       hasExternalContent,
       isAgentRunning,
+      onMessageSent,
       queueMessage,
       reportActionError,
       setSelectedAttachments,

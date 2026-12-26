@@ -231,6 +231,16 @@ test.describe("Pin workspace shortcut", () => {
     const workspace = await seedWorkspace({ repoPrefix: "pin-shortcut-status-" });
 
     try {
+      // Standard themes omit Idle workspaces from Active, so keep the workspace running in Working.
+      await workspace.client.createAgent({
+        provider: "mock",
+        model: "one-minute-stream",
+        modeId: "load-test",
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Status collapse pin worker",
+        initialPrompt: "stay busy",
+      });
       await gotoAppShell(page);
       await openWorkspace(page, workspace.workspaceId);
       await switchToStatusGrouping(page);

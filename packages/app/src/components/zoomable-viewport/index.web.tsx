@@ -289,6 +289,11 @@ export function ZoomableViewport({
   // root (canvas and toolbar together) is hovered or holds focus, which also survives modal
   // mounts that never deliver a pointer enter event.
   const controlsVisible = Boolean(onPressOutsideContent) || hasTouchInput || touchControls;
+  // Prevent mousedown on toolbar buttons from starting or modifying a text selection while keeping
+  // propagation intact so PressResponder pressed highlights still work.
+  const handleToolbarMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+  }, []);
 
   return (
     <View style={[styles.root, style]} testID={testID}>
@@ -307,7 +312,7 @@ export function ZoomableViewport({
       >
         <div style={renderedContentStyle}>{children}</div>
       </div>
-      <div style={toolbarDomStyle}>
+      <div onMouseDown={handleToolbarMouseDown} style={toolbarDomStyle}>
         <ViewportToolbar
           actions={actions}
           maxScale={maxScale}
@@ -353,8 +358,7 @@ const toolbarDomStyle: React.CSSProperties = {
   pointerEvents: "none",
   position: "absolute",
   top: 0,
+  left: 0,
   right: 0,
-  width: 200,
-  height: 48,
-  zIndex: 1,
+  zIndex: 2,
 };

@@ -95,9 +95,10 @@
          receives the app page instead and reports that the app cannot be installed. -->
     <link rel="manifest" href="/manifest-vorteo-a2d5836d6b64.json" crossorigin="use-credentials" />
     <script>
-      // An installed app always opens full screen on Android. The manifest's colour fills whatever
-      // Android still draws around it, so each built-in theme has its own pair of files. Keyed by the
-      // theme's canvas colour: [normal, full screen]. Written by scripts/generate-install-manifests.mjs.
+      // Pinned PWAs open standalone so Android keeps the themed top system status/title bar while
+      // the viewport fix in vorton-web.web.ts prevents any bottom gap. Each built-in theme has its
+      // own manifest pair keyed by canvas colour: [standalone, fullscreen]. Written by
+      // scripts/generate-install-manifests.mjs.
       // install-manifests:start
       var INSTALL_MANIFESTS = {
         default: ["a2d5836d6b64", "3a8275225520"],
@@ -109,15 +110,15 @@
       };
       // install-manifests:end
       var installCanvas = "default";
-      // An earlier version stored a choice here; full screen is now the rule.
+      // An earlier version stored a choice here; installed PWAs now always open standalone.
       try {
         localStorage.removeItem("vorteo-full-screen-install-v1");
       } catch (_) {
         /* Storage may be unavailable; nothing reads the old choice. */
       }
-      // Only Android draws its own bars around an installed web app. Chrome on a large Android
-      // screen may ask for the desktop site and then names itself Linux, so a touch-screen Linux
-      // browser counts too; a desktop install treats the full-screen file like the normal one.
+      // Detects Android browsers (including Chrome on large Android screens asking for the desktop
+      // site, which reports Linux with multi-touch + coarse pointer). Used by vorton-web.web.ts to
+      // anchor the standalone viewport edge-to-edge without a bottom gap.
       window.__vorteoCanInstallFullScreen = function () {
         try {
           var agent = navigator.userAgent || "";
@@ -134,13 +135,12 @@
           return false;
         }
       };
-      // Points the one manifest link at the theme's file; any other colour keeps the default. The
-      // app calls this again when the theme changes; see src/appearance/install-manifest.ts.
+      // Points the one manifest link at the theme's standalone file; any other colour keeps the
+      // default. The app calls this again when the theme changes; see src/appearance/install-manifest.ts.
       window.__vorteoLinkInstallManifest = function (canvas) {
         if (canvas) installCanvas = String(canvas).toLowerCase();
         var hashes = INSTALL_MANIFESTS[installCanvas] || INSTALL_MANIFESTS.default;
-        var fullScreen = window.__vorteoCanInstallFullScreen();
-        var href = "/manifest-vorteo-" + hashes[fullScreen ? 1 : 0] + ".json";
+        var href = "/manifest-vorteo-" + hashes[0] + ".json";
         var link = document.querySelector('link[rel="manifest"]');
         if (!link) return;
         // Any write makes the browser fetch the manifest again.

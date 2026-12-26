@@ -6,6 +6,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { shallow, useShallow } from "zustand/shallow";
 import { getThreadFolderLabel, THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { resolveAgentLabel } from "@/agent-presentation";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type {
   DraggableListDragHandleProps,
   DraggableRenderItemInfo,
@@ -40,6 +41,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { hoverGroup, hoverStyle, revealOnGroupHover, rowSurface } from "@/styles/hover";
+import { LIST_ROW_HEIGHT, LIST_ROW_SPACING } from "@/styles/list-row-metrics";
 import type { Theme } from "@/styles/theme";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { useVortonTouch } from "@/vorton-touch";
@@ -103,12 +105,19 @@ function UnpinButton({
   testID: string;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const compact = useIsCompactFormFactor();
   const size = useSidebarActionSize();
   const alwaysShown = touch || compact || isNative;
+  const fullHeight = !touch && !docked;
   const style = useMemo(
-    () => [sidebarTrailingActionStyles.kebab, size, !alwaysShown && styles.reveal],
-    [alwaysShown, size],
+    () => [
+      fullHeight
+        ? [sidebarTrailingActionStyles.kebabFullHeight, styles.unpinExactHeight]
+        : [sidebarTrailingActionStyles.kebab, size],
+      !alwaysShown && styles.reveal,
+    ],
+    [alwaysShown, fullHeight, size],
   );
   return (
     <Tooltip enabledOnMobile={false}>
@@ -203,18 +212,29 @@ function PinnedPlaceRow({
   const { t } = useTranslation();
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const unifiedSurface = !touch && !docked;
+  const outerRowStyle = useMemo(
+    () => [
+      styles.row,
+      unifiedSurface && styles.placeRowUnified,
+      unifiedSurface && (selected ? styles.rowSelected : styles.rowHoverable),
+    ],
+    [selected, unifiedSurface],
+  );
   const rowStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
       styles.rowMain,
       density,
+      unifiedSurface && styles.placeMainUnified,
       sidebarIndentStyle(0),
-      selected ? styles.rowSelected : !touch && styles.rowHoverable,
+      !unifiedSurface && (selected ? styles.rowSelected : !touch && styles.rowHoverable),
     ],
-    [density, selected, touch],
+    [density, selected, touch, unifiedSurface],
   );
   return (
-    <View style={styles.row}>
+    <View style={outerRowStyle}>
       {/* Holding a row on a touch screen starts its drag; there the unpin button always shows. */}
       <ContextMenu>
         <ContextMenuTrigger
@@ -567,6 +587,18 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     ...hoverGroup(PINNED_ROW_HOVER_GROUP),
+  },
+  placeRowUnified: {
+    borderRadius: theme.borderRadius.lg,
+    marginBottom: LIST_ROW_SPACING,
+  },
+  placeMainUnified: {
+    marginBottom: 0,
+    paddingRight: theme.spacing[1],
+  },
+  unpinExactHeight: {
+    alignSelf: "center",
+    height: LIST_ROW_HEIGHT,
   },
   rowMain: { flex: 1, minWidth: 0 },
   reveal: revealOnGroupHover(PINNED_ROW_HOVER_GROUP),

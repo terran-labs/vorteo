@@ -61,6 +61,7 @@ export function buildStatusGroups(
   projectNamesByViewKey: Map<string, string>,
   t: TFunction,
   rowStates?: ReadonlyMap<string, SidebarStatusKeyState>,
+  options?: { excludeDone?: boolean },
 ): StatusGroup[] {
   const bucketRows = new Map<StatusBucket, SidebarWorkspaceEntry[]>();
 
@@ -77,6 +78,7 @@ export function buildStatusGroups(
   const groups: StatusGroup[] = [];
 
   for (const bucket of STATUS_KEY_ORDER) {
+    if (options?.excludeDone && bucket === "done") continue;
     const rows = bucketRows.get(bucket);
     if (!rows || rows.length === 0) continue;
 

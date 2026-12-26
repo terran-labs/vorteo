@@ -2980,6 +2980,7 @@ export const zhCN: TranslationResources = {
   },
   staleInterface: {
     title: "此标签页已过期",
+    description: "自此标签页加载以来 Vorteo 已有更新，部分按钮可能无法使用。准备好后请重新加载。",
     reload: "重新加载",
   },
   buildQueue: {

@@ -3042,6 +3042,8 @@ export const ru: TranslationResources = {
   },
   staleInterface: {
     title: "Эта вкладка устарела",
+    description:
+      "Vorteo изменился с момента загрузки этой вкладки, поэтому некоторые кнопки могут не работать. Перезагрузите её, когда будете готовы.",
     reload: "Перезагрузить",
   },
   buildQueue: {

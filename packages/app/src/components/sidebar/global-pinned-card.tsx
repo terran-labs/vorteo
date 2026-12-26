@@ -133,6 +133,7 @@ const PinnedCard = memo(function PinnedCard({
         icon={HEADING_ICON}
         count={count}
         countLabel={`${count} pinned ${count === 1 ? "item" : "items"}`}
+        hideCount
         gridStackable={!aboveList}
         testID="global-pinned-card"
       >

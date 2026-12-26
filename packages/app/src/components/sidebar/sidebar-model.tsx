@@ -1,3 +1,4 @@
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarSync } from "@/sidebar-state/use-sidebar-sync";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useWorkspaceRowStates } from "@/workspace-status/use-workspace-row-states";
@@ -159,6 +160,9 @@ export function SidebarModelProvider({
     filteredWorkspaceEntriesByKey,
     modelActive && groupMode === "status",
   );
+  // Standard themes pair the status list with an Active / All switcher (`useHasThreadSections`),
+  // so Idle rows live under All while docked themes keep Idle in their standalone status view.
+  const excludeIdleInStatus = !useIsDockedChrome();
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
@@ -174,6 +178,7 @@ export function SidebarModelProvider({
       folderState,
       workspaceRowStates,
       workspaceItemOrder: manualSort ? ("saved" as const) : ("given" as const),
+      excludeIdleInStatus,
       t,
     }),
     [
@@ -190,6 +195,7 @@ export function SidebarModelProvider({
       filteredWorkspaceEntriesByKey,
       factorySupportedHosts,
       workspaceRowStates,
+      excludeIdleInStatus,
       t,
     ],
   );
