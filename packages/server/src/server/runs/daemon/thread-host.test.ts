@@ -1338,3 +1338,240 @@ it("propagates transient provider history read errors instead of enqueueing a du
   expect((await restarted.queue.read(agentId)).items).toEqual([]);
   expect(startedTurns).toEqual([]);
 });
+
+it("leaves a borrowed thread untouched without queueing when it becomes import-held before or during Stop", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-import-hold-stop-"));
+  const activeTurnRunning = Promise.withResolvers<void>();
+  const finishActiveTurn = Promise.withResolvers<void>();
+  const steeredPrompts: unknown[] = [];
+  const turnsAfterHold: unknown[] = [];
+  let held = false;
+
+  const agentStorage = new AgentStorage(join(root, "agents"), logger);
+  await agentStorage.initialize();
+  const agentManager = new AgentManager({
+    clients: {
+      codex: createTestAgentClient("codex", {
+        beforeTurnComplete: async (prompt) => {
+          if (String(prompt) === "working") {
+            activeTurnRunning.resolve();
+            await finishActiveTurn.promise;
+          }
+        },
+        steerActiveTurn: async (prompt) => {
+          steeredPrompts.push(prompt);
+          return { status: "accepted" };
+        },
+        onStartTurn(prompt) {
+          if (held) turnsAfterHold.push(prompt);
+        },
+      }),
+    },
+    registry: agentStorage,
+    logger,
+  });
+  const attachments = new QueueAttachmentStore(root);
+  const store = new MessageQueueStore(join(root, "queues"));
+  const queue = new MessageQueueService(store, attachments);
+  agentManager.setMessageQueueControl(queue);
+  await queue.startDelivery(
+    createAgentQueueDelivery({ attachments, agentManager, agentStorage, logger }),
+  );
+  const threads = createThreadHost({
+    create: {
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    },
+    pendingAdoption: () => false,
+    waitForResume: () => Promise.resolve(),
+  });
+  const borrowed = createBorrowedThreadHost({
+    threads,
+    agentManager,
+    agentStorage,
+    logger,
+    serverId: "server",
+  });
+  const clock = createRunClock({ schedule: () => () => {} });
+  const port = createBorrowedThreadPort({
+    host: borrowed,
+    report: { async briefReceived() {}, async trouble() {} },
+    isOpen: async () => true,
+    waitForTurn: async () => {},
+    onError(_runId, error) {
+      throw error;
+    },
+    schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
+  });
+  onTestFinished(async () => {
+    finishActiveTurn.resolve();
+    port.close();
+    queue.close();
+    for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+    await agentManager.flushForShutdown();
+    await agentStorage.flush();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const agent = await agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
+  const agentId = agent.id;
+  const briefId = "graph-run:run-1/0/1/1:brief";
+  await borrowed.queue(
+    { agentId, fromAgentId: agentId, messageId: briefId, text: "Install the build." },
+    new AbortController().signal,
+  );
+  const claimed = await store.claim(agentId);
+  if (claimed?.delivery.status === "dispatching") {
+    await store.settle({
+      agentId,
+      messageId: briefId,
+      attemptId: claimed.delivery.attemptId,
+      outcome: { status: "accepted", turnId: "turn-1" },
+    });
+  }
+
+  const firstTurn = agentManager.streamAgent(agentId, "working");
+  const firstDone = (async () => {
+    for await (const _ of firstTurn) {
+      // Drain active turn.
+    }
+  })();
+  await activeTurnRunning.promise;
+
+  // Place the thread under importHold right before steerOrReplaceActiveTurn runs, so the
+  // manager's hand-off refuses the steer. tell() must complete cleanly without queueing.
+  const hold = { since: "2026-12-25T00:00:00.000Z", modeId: "default" };
+  const realSteerOrReplace = agentManager.steerOrReplaceActiveTurn.bind(agentManager);
+  let appliedHold = false;
+  agentManager.steerOrReplaceActiveTurn = async (id, prompt, options, fallback) => {
+    if (!appliedHold && id === agentId) {
+      appliedHold = true;
+      held = true;
+      const live = agentManager.getAgent(agentId);
+      if (live) live.config.importHold = hold;
+    }
+    return realSteerOrReplace(id, prompt, options, fallback);
+  };
+
+  const step = stepFor(agentId, agentId, "run-1");
+  await port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect(appliedHold).toBe(true);
+  expect(steeredPrompts).toEqual([]);
+  expect((await queue.read(agentId)).items).toEqual([]);
+  expect((await queue.read(agentId)).deliveryError).toBeUndefined();
+  expect(turnsAfterHold).toEqual([]);
+
+  // Once idle while still held, look() reports the hold, tell() does not enqueue, and
+  // queue() refuses new graph messages instead of placing them in the held thread's queue.
+  finishActiveTurn.resolve();
+  await firstDone;
+  expect(await threads.look(agentId)).toEqual({ kind: "held", why: "import hold" });
+  await borrowed.tell({
+    agentId,
+    fromAgentId: agentId,
+    messageId: "graph-run:run-2/0/1/1:stopped",
+    text: "The step is no longer needed.",
+  });
+  await expect(
+    borrowed.queue(
+      {
+        agentId,
+        fromAgentId: agentId,
+        messageId: "graph-run:run-2/0/1/1:reminder-1",
+        text: "Please finish the step.",
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/held/i);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect((await queue.read(agentId)).items).toEqual([]);
+  expect((await queue.read(agentId)).deliveryError).toBeUndefined();
+  expect(turnsAfterHold).toEqual([]);
+});
+
+it("does not enqueue a graph brief when the run signal aborts during the unloaded import-hold lookup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-queue-abort-recheck-"));
+  const agentStorage = new AgentStorage(join(root, "agents"), logger);
+  await agentStorage.initialize();
+  const agentManager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex") },
+    registry: agentStorage,
+    logger,
+  });
+  const attachments = new QueueAttachmentStore(root);
+  const store = new MessageQueueStore(join(root, "queues"));
+  const queue = new MessageQueueService(store, attachments);
+  agentManager.setMessageQueueControl(queue);
+  const threads = createThreadHost({
+    create: {
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    },
+    pendingAdoption: () => false,
+    waitForResume: () => Promise.resolve(),
+  });
+  const borrowed = createBorrowedThreadHost({
+    threads,
+    agentManager,
+    agentStorage,
+    logger,
+    serverId: "server",
+  });
+  const inHoldLookup = Promise.withResolvers<void>();
+  const releaseHoldLookup = Promise.withResolvers<void>();
+  onTestFinished(async () => {
+    releaseHoldLookup.resolve();
+    queue.close();
+    for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+    await agentManager.flushForShutdown();
+    await agentStorage.flush();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const agent = await agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
+  const agentId = agent.id;
+  // Unload the thread so assertNotImportHeld() awaits agentStorage.get() during beforeCommit.
+  await agentManager.closeAgent(agentId);
+  expect(agentManager.getAgent(agentId)).toBeNull();
+
+  const realGet = agentStorage.get.bind(agentStorage);
+  let suspended = false;
+  agentStorage.get = async (id) => {
+    if (!suspended && id === agentId) {
+      suspended = true;
+      inHoldLookup.resolve();
+      await releaseHoldLookup.promise;
+    }
+    return realGet(id);
+  };
+
+  const controller = new AbortController();
+  const queued = borrowed.queue(
+    {
+      agentId,
+      fromAgentId: agentId,
+      messageId: "graph-run:run-1/0/1/1:brief",
+      text: "Install the build.",
+    },
+    controller.signal,
+  );
+  await inHoldLookup.promise;
+  controller.abort(new Error("run paused"));
+  releaseHoldLookup.resolve();
+
+  await expect(queued).rejects.toThrow("run paused");
+  expect((await queue.read(agentId)).items).toEqual([]);
+});

@@ -6,7 +6,8 @@ import { AgentNotFoundError, ensureAgentLoadedForTimeline } from "../../agent/ag
 import type { AgentManager } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
 import type { AgentTimelineItem } from "../../agent/agent-sdk-types.js";
-import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { AgentStorage, StoredAgentRecord } from "../../agent/agent-storage.js";
+import { ImportHoldError } from "../../agent/import-hold.js";
 import { isPaseoToolEnabled } from "../../agent/paseo-tool-policy.js";
 import { QueueStoreError } from "../../message-queue/store.js";
 import type { ThreadHost, ThreadMessage } from "../ports/agent-step.js";
@@ -54,6 +55,28 @@ export function createBorrowedThreadHost({
     return state.kind === "accepted" ? "given" : "absent";
   }
 
+  function isImportHeldRecord(
+    agentId: string,
+    record: StoredAgentRecord | null | undefined,
+  ): boolean {
+    return Boolean((agentManager.getAgent(agentId)?.config ?? record?.config)?.importHold);
+  }
+
+  async function isUnavailableForTell(agentId: string): Promise<boolean> {
+    const record = await agentStorage.get(agentId);
+    return !record || Boolean(record.archivedAt) || isImportHeldRecord(agentId, record);
+  }
+
+  async function assertNotImportHeld(agentId: string): Promise<void> {
+    const live = agentManager.getAgent(agentId);
+    const config = live?.config ?? (await agentStorage.get(agentId))?.config;
+    if (config?.importHold) {
+      throw new ImportHoldError(
+        "The thread that does this step was brought in from outside Vorteo, and is held until the owner lifts that.",
+      );
+    }
+  }
+
   async function queueMessage(message: ThreadMessage, signal?: AbortSignal): Promise<MessagePlace> {
     const { agentId, messageId } = message;
     const place = await placeOf(agentId, messageId);
@@ -68,7 +91,13 @@ export function createBorrowedThreadHost({
         text: envelopeOf(message),
       },
       // The queue does this last, when nothing else can come before the message is written.
-      { beforeCommit: async () => signal?.throwIfAborted() },
+      {
+        beforeCommit: async () => {
+          signal?.throwIfAborted();
+          await assertNotImportHeld(agentId);
+          signal?.throwIfAborted();
+        },
+      },
     );
     // Not in the pending list when it was already accepted or somebody took it out before.
     const placed = placeIn(items, messageId);
@@ -144,8 +173,7 @@ export function createBorrowedThreadHost({
       const record = await agentStorage.get(agentId);
       if (!record) return `This Host has no thread with the id "${agentId}".`;
       if (record.archivedAt) return "The thread that does this step is archived.";
-      const config = agentManager.getAgent(agentId)?.config ?? record.config;
-      if (config?.importHold) {
+      if (isImportHeldRecord(agentId, record)) {
         return "The thread that does this step was brought in from outside Vorteo, and is held until the owner lifts that.";
       }
       if (record.labels[GRAPH_RUN_LABEL]) {
@@ -181,8 +209,7 @@ export function createBorrowedThreadHost({
     },
 
     async tell(message) {
-      const record = await agentStorage.get(message.agentId);
-      if (!record || record.archivedAt) return;
+      if (await isUnavailableForTell(message.agentId)) return;
       if ((await placeOf(message.agentId, message.messageId)) !== "absent") return;
       try {
         if (await isInTimeline(message)) return;
@@ -190,16 +217,26 @@ export function createBorrowedThreadHost({
         if (error instanceof AgentNotFoundError) return;
         throw error;
       }
-      const latestRecord = await agentStorage.get(message.agentId);
-      if (!latestRecord || latestRecord.archivedAt) return;
-      const isTold = await joinTurn(message).catch((error: unknown) => {
+      if (await isUnavailableForTell(message.agentId)) return;
+      let isTold: boolean;
+      try {
+        isTold = await joinTurn(message);
+      } catch (error) {
+        if (error instanceof ImportHoldError) return;
         logger.warn(
           { err: error, agentId: message.agentId },
           "A graph run's message could not join the turn, so it waits in the thread's queue",
         );
-        return false;
-      });
-      if (!isTold) await queueMessage(message);
+        isTold = false;
+      }
+      if (!isTold) {
+        try {
+          await queueMessage(message);
+        } catch (error) {
+          if (error instanceof ImportHoldError) return;
+          throw error;
+        }
+      }
     },
 
     look: threads.look,
