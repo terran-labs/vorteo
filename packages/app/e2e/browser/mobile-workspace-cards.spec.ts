@@ -51,6 +51,8 @@ for (const width of [390, 680]) {
       await files.scrollIntoViewIfNeeded();
       await expect(files).toBeVisible();
       const queue = page.getByTestId("shared-message-queue").filter({ visible: true });
+      // The queue loads after the cards; it must be there before their order means anything.
+      await expect(queue).toBeAttached();
       expect(
         await files.evaluate((node) => {
           const queueNode = document.querySelector('[data-testid="shared-message-queue"]');
