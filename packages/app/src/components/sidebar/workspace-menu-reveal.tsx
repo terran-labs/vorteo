@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { isWeb } from "@/constants/platform";
 import { MenuTrigger } from "@/components/ui/menu/menu-root";
 import { followRowSurface } from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -14,20 +15,6 @@ import { useSidebarWorkspaceBudget } from "./workspace-row-budget";
 const FLEXIBLE_MARKS_DATA = { workspaceFlexibleMarks: "true" };
 const RESTING_MENU_DATA = { workspaceMenuResting: "true" };
 const OVERLAY_MENU_DATA = { workspaceMenuOverlay: "true" };
-
-export function SidebarWorkspaceFlexibleDetail({
-  children,
-  style,
-}: {
-  children: ReactNode;
-  style?: ComponentProps<typeof View>["style"];
-}) {
-  return (
-    <View dataSet={FLEXIBLE_MARKS_DATA} style={[styles.labelViewport, style]}>
-      {children}
-    </View>
-  );
-}
 
 /** The row's trailing marks, then the kebab in a place of its own at the row's edge. */
 export function SidebarWorkspaceTrailingActionSlot({ children }: { children: ReactNode }) {
@@ -149,13 +136,15 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
-    minWidth: "auto",
+    minWidth: 0,
   },
   markRail: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    flexShrink: 1,
+    // On web, labels give way before the counts beside this rail. The large factor leaves the counts'
+    // share too small to draw an ellipsis.
+    flexShrink: isWeb ? 1_000_000 : 1,
     minWidth: "auto",
   },
   markRailInset: { marginLeft: theme.spacing[1] },
