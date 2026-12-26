@@ -263,10 +263,10 @@ stops a silent one the same way after two seconds and still counts it as install
 The daemon remembers which models a Claude CLI advertises, so refreshes do not each start one. An
 answer is reused for ten minutes, or for one minute when the refresh is forced, as a reconnecting
 client's is. A failed attempt is not repeated for one minute. Each answer or failure belongs to the
-CLI version that gave it, so the next refresh after an upgrade in place asks the new CLI. If the
-version cannot be read, as with a wrapper that prints its own, the old list can stay for those
-times. While an account's sign-in is about to renew, no CLI is started, and the account keeps its
-last list whatever the version.
+CLI version that gave it, so the next forced refresh after an upgrade asks the new CLI. While the
+version cannot be read, the account's latest answer is reused for those times, so an upgrade behind
+a wrapper that prints its own version can take that long to show. While an account's sign-in is
+about to renew, no CLI is started, and the account keeps its last list whatever the version.
 
 ## Claude instructions across resumes
 

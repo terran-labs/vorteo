@@ -64,12 +64,15 @@ const CLAUDE_IDLE_RENEWAL_LOCK_MS = 90_000;
 
 const recentDiscoveries = new Map<string, { models: ClaudeAdvertisedModel[]; at: number }>();
 const recentFailures = new Map<string, { error: unknown; at: number }>();
+/** The key each account's latest answer is remembered under. */
+const latestAnswerKeys = new Map<string, string>();
 const idleRenewals = new Map<string, { at: number; holdMs: number; done: Promise<void> }>();
 
 /** Forgets every remembered answer, failure and idle renewal. For tests, which share this module. */
 export function forgetClaudeModelDiscoveries(): void {
   recentDiscoveries.clear();
   recentFailures.clear();
+  latestAnswerKeys.clear();
   idleRenewals.clear();
   resetClaudeDiscoveryCache();
 }
@@ -142,9 +145,23 @@ export async function claudeRenewalDue(
   return (await claudeRenewalState(env, options)) !== "none";
 }
 
-/** The key of the remembered answers and failures: one CLI version of one account. */
+/**
+ * The key of the remembered answers and failures: one CLI version of one account. A version that
+ * could not be read says nothing about an upgrade, so the account's latest answer stands for it;
+ * as a version of its own it could bring back a list from before an upgrade.
+ */
 function probeKey(account: string, cliVersion: string | undefined): string {
-  return JSON.stringify([account, cliVersion ?? null]);
+  const latest = cliVersion === undefined ? latestAnswerKeys.get(account) : undefined;
+  return latest ?? JSON.stringify([account, cliVersion ?? null]);
+}
+
+function rememberAnswer(
+  account: string,
+  probed: string,
+  answer: { models: ClaudeAdvertisedModel[]; at: number },
+): void {
+  recentDiscoveries.set(probed, answer);
+  latestAnswerKeys.set(account, probed);
 }
 
 type OpenDiscoveryQuery = (
@@ -212,7 +229,7 @@ export async function discoverClaudeModels(
       signal,
       probe.query.supportedModels(),
     )) as ClaudeAdvertisedModel[];
-    recentDiscoveries.set(probed, { models, at: now() });
+    rememberAnswer(account, probed, { models, at: now() });
     recentFailures.delete(probed);
     await recordDiscoveredClaudeModels(account, models, options.paseoHome);
     return models;
@@ -371,7 +388,7 @@ async function runIdleClaudeRenewal(
       | ClaudeAdvertisedModel[]
       | undefined;
     if (models) {
-      recentDiscoveries.set(probeKey(account, options.cliVersion), { models, at: now() });
+      rememberAnswer(account, probeKey(account, options.cliVersion), { models, at: now() });
       await recordDiscoveredClaudeModels(account, models, options.paseoHome);
     }
     const deadline = Date.now() + CLAUDE_IDLE_RENEWAL_SAVE_MS;

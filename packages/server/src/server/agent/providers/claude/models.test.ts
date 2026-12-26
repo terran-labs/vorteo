@@ -433,12 +433,16 @@ describe("Claude model discovery process", () => {
       "2.1.293": SAMPLE_ADVERTISED_MODELS,
     };
     let installed = "2.1.267";
+    let versionReadable = false;
     let now = 0;
     let probes = 0;
     const client = new ClaudeAgentClient({
       logger,
       runtimeSettings: { env: { CLAUDE_CONFIG_DIR: await makeTempDir("claude-upgrade-") } },
-      resolveVersion: async () => installed,
+      resolveVersion: async () => {
+        if (!versionReadable) throw new Error("no version");
+        return installed;
+      },
       resolveBinary: async () => "/claude",
       discoverModels: (options) =>
         discoverClaudeModels({ ...options, now: () => now }, () => {
@@ -452,17 +456,25 @@ describe("Claude model discovery process", () => {
     };
 
     expect(await refresh()).not.toContain("claude-opus-5-6");
-    now = 5_000;
-    await refresh();
     expect(probes).toBe(1);
+    versionReadable = true;
+    now = 5_000;
+    expect(await refresh()).not.toContain("claude-opus-5-6");
+    now = 10_000;
+    await refresh();
+    expect(probes).toBe(2);
 
     installed = "2.1.293";
-    now = 10_000;
-    expect(await refresh()).toContain("claude-opus-5-6");
-    expect(probes).toBe(2);
     now = 15_000;
     expect(await refresh()).toContain("claude-opus-5-6");
-    expect(probes).toBe(2);
+    expect(probes).toBe(3);
+    now = 20_000;
+    expect(await refresh()).toContain("claude-opus-5-6");
+    // A version that cannot be read again must not bring back the list from before the upgrade.
+    versionReadable = false;
+    now = 25_000;
+    expect(await refresh()).toContain("claude-opus-5-6");
+    expect(probes).toBe(3);
   });
 
   it("holds a failed probe back for a minute, but not a canceled one", async () => {
