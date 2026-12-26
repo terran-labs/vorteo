@@ -29,7 +29,7 @@ import type { StatusBadgeVariant } from "@/components/ui/status-badge";
 import { isWeb } from "@/constants/platform";
 import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
-import { CAN_HOVER, hoverGroup, hoverStyle } from "@/styles/hover";
+import { CAN_HOVER, hoverGroup, hoverSurface } from "@/styles/hover";
 import { LIST_ROW_HEIGHT, LIST_ROW_TOUCH_HEIGHT } from "@/styles/list-row-metrics";
 import { useVortonTouch } from "@/vorton-touch";
 import { sidebarContainerRowStyles } from "./container-row";
@@ -392,6 +392,7 @@ export function GlobalSectionHeader({
   trailing,
   hasTrailingActions = false,
   onRowPress,
+  rowAccessibilityLabel,
   ...disclosure
 }: Pick<
   ComponentProps<typeof CardDisclosure>,
@@ -403,6 +404,7 @@ export function GlobalSectionHeader({
   /** True when `trailing` ends with right-edge action buttons that should fill full row height. */
   hasTrailingActions?: boolean;
   onRowPress?: () => void;
+  rowAccessibilityLabel?: string;
 }) {
   const touch = useVortonTouch();
   const docked = useIsDockedChrome();
@@ -432,7 +434,9 @@ export function GlobalSectionHeader({
           style={styles.discreteTitleHit}
           highlightStyle={sidebarContainerRowStyles.rowPressed}
           accessibilityRole="button"
-          accessibilityLabel={`Expand all ${disclosure.title.toLowerCase()}`}
+          accessibilityLabel={
+            rowAccessibilityLabel ?? `Expand all ${disclosure.title.toLowerCase()}`
+          }
           testID={`${testID}-open-all`}
         >
           <SidebarLeadingSlot chevron={null}>{disclosure.icon}</SidebarLeadingSlot>
@@ -760,13 +764,18 @@ export function GlobalCard({
       <SidebarSectionRule testID={`${testID}-rule`} lineHidden={!showTopCutLine} />
       <SidebarSurfaceContext.Provider value>
         <TaskCard scrollBody={false} flushBody flushFrame testID={testID} style={styles.section}>
-          <TaskCardHeader hoverless>
+          <TaskCardHeader hoverless compactRow>
             <GlobalSectionHeader
               icon={icon}
               title={title}
               expanded={expanded}
               onPress={toggle}
               onRowPress={onRowPress}
+              rowAccessibilityLabel={
+                hideCount && onRowPress
+                  ? `Expand all ${title.toLowerCase()}, ${countLabel}`
+                  : undefined
+              }
               count={header.disclosureCount}
               countPlacement={countPlacement}
               titleTag={expanded ? undefined : foldedTag}
@@ -888,7 +897,7 @@ const styles = StyleSheet.create((theme) => ({
   headerRowTouch: {
     height: LIST_ROW_TOUCH_HEIGHT,
   },
-  headerRowHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  headerRowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   questionsRowGroup: hoverGroup(QUESTIONS_ROW_HOVER_GROUP),
   discreteTitleHit: {
     flexDirection: "row",

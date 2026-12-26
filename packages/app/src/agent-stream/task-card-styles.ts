@@ -132,6 +132,8 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       gap: 0,
       flexShrink: 0,
     },
+    // Matches the left sidebar's single-line row density so collapsible sidebar sections never shift vertically.
+    compactRowHeader: { height: LIST_ROW_HEIGHT },
     // A docked card insets its header, so the highlight keeps its own corners there.
     headerInteractive: {
       borderRadius: theme.docked ? theme.borderRadius.lg : theme.shape.panelRadius,

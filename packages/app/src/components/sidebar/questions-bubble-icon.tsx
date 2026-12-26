@@ -1,6 +1,8 @@
 import { Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { StyleSheet } from "react-native-unistyles";
+import type { StatusBadgeVariant } from "@/components/ui/status-badge";
+import { followRowSurface } from "@/styles/hover";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 // Squared-off speech bubble with a crisp bottom-left tail leaving a 15x13 interior for counts.
@@ -26,10 +28,15 @@ export function QuestionsBubbleIcon({
   count,
   size = 20,
   color,
+  state = null,
+  countTestID = "questions-bubble-count",
 }: {
   count: number;
   size?: number;
   color: string;
+  /** Optional subtle colored attention dot tucked into the bottom-right corner (opposite the tail). */
+  state?: StatusBadgeVariant | null;
+  countTestID?: string;
 }) {
   const label = formatBubbleCount(count);
   const countStyle = countStyleFor(label);
@@ -56,11 +63,23 @@ export function QuestionsBubbleIcon({
           style={[styles.countBase, countStyle, inlineUnistylesStyle({ color })]}
           numberOfLines={1}
           allowFontScaling={false}
-          testID="questions-bubble-count"
+          testID={countTestID}
         >
           {label}
         </Text>
       </View>
+      {state ? (
+        <View style={styles.stateCutout} testID={`${countTestID}-dot`}>
+          <View
+            style={[
+              styles.state,
+              state === "success" && styles.stateSuccess,
+              state === "warning" && styles.stateWarning,
+              state === "error" && styles.stateError,
+            ]}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -99,4 +118,21 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: 9,
     letterSpacing: -0.5,
   },
+  stateCutout: {
+    position: "absolute",
+    right: -3,
+    bottom: -1,
+    padding: 1.5,
+    borderRadius: theme.borderRadius.full,
+    ...followRowSurface(theme.colors.surfaceSidebar),
+  },
+  state: {
+    width: 6,
+    height: 6,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.foregroundMuted,
+  },
+  stateSuccess: { backgroundColor: theme.colors.statusSuccess },
+  stateWarning: { backgroundColor: theme.colors.statusWarning },
+  stateError: { backgroundColor: theme.colors.statusDanger },
 }));

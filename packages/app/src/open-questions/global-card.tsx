@@ -12,6 +12,7 @@ import {
   QUESTIONS_DISCRETE_HOVER_GROUP,
   questionsDefaultExpandHoverStyle,
 } from "@/components/sidebar/global-card-shell";
+import { QuestionsBubbleIcon } from "@/components/sidebar/questions-bubble-icon";
 import { Button } from "@/components/ui/button";
 import { FadeText } from "@/components/ui/fade-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -86,6 +87,7 @@ const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
 const FAULT_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
 const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
+const ThemedQuestionsBubble = withUnistyles(QuestionsBubbleIcon);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedSpinner = withUnistyles(LoadingSpinner);
 
@@ -823,24 +825,39 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   useEffect(() => {
     if (!hasMembers) setModal(null);
   }, [hasMembers]);
-  if (!hasMembers) return null;
   let gridState: "error" | "warning" | null = null;
   if (fault) gridState = "error";
   else if (count > 0) gridState = "warning";
+  const leadingIcon = useMemo(
+    () =>
+      docked ? (
+        HEADING_ICON
+      ) : (
+        <ThemedQuestionsBubble
+          count={count}
+          size={19}
+          color=""
+          state={gridState}
+          countTestID="global-open-questions-card-count"
+          uniProps={mutedIcon}
+        />
+      ),
+    [count, docked, gridState],
+  );
+  if (!hasMembers) return null;
   return (
     <>
       <GlobalCard
         kind="globalQuestions"
         title="Questions"
-        icon={HEADING_ICON}
+        icon={leadingIcon}
         count={count}
         countLabel={questionsCountLabel(count, active)}
         countTone={fault ? "attention" : undefined}
+        hideCount={!docked}
         actions={headerActions}
         onRowPress={openModal}
-        gridStackable
         gridState={gridState}
-        gridFullRowActions={fullRowActions}
         testID="global-open-questions-card"
       >
         {active.map((member) => (

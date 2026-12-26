@@ -532,16 +532,41 @@ function ContentTaskCard({
 }
 const contentCardStyle = { flexShrink: 0 } as const;
 
+function resolveHeaderInsetStyle(headerInset: number, flushRightAction: boolean) {
+  if (headerInset <= 0) return null;
+  return inlineUnistylesStyle(
+    flushRightAction
+      ? { paddingLeft: headerInset, paddingRight: 0 }
+      : { paddingHorizontal: headerInset },
+  );
+}
+
+function resolveHeaderHeightStyle(
+  compactRow: boolean,
+  docked: boolean,
+  touch: boolean,
+  stacked: boolean,
+) {
+  if (stacked) return { height: "auto" as const, minHeight: 44 };
+  if (touch) return taskCardStyles.touchHeader;
+  if (docked) return taskCardStyles.dockedHeader;
+  if (compactRow) return taskCardStyles.compactRowHeader;
+  return null;
+}
+
 /** Compact tiles reveal their actions by opening the full-width card. */
 export function TaskCardHeader({
   children,
   testID,
   hoverless = false,
+  compactRow = false,
 }: {
   children: ReactNode;
   testID?: string;
   /** Suppresses the header's own full-width hover pill when a nested row owns hover (e.g. GlobalCard). */
   hoverless?: boolean;
+  /** Uses sidebar single-line row height on desktop so collapsible sidebar headers never shift vertically. */
+  compactRow?: boolean;
 }) {
   const touch = useVortonTouch();
   const docked = useIsDockedChrome();
@@ -555,14 +580,8 @@ export function TaskCardHeader({
   const fullWidthHover = !staticHeading && !hoverless;
   const flushRightAction =
     !docked && !staticHeading && parts.length > 1 && !(tile.compact && tile.width < 320);
-  const headerInsetStyle =
-    headerInset > 0
-      ? inlineUnistylesStyle(
-          flushRightAction
-            ? { paddingLeft: headerInset, paddingRight: 0 }
-            : { paddingHorizontal: headerInset },
-        )
-      : null;
+  const headerInsetStyle = resolveHeaderInsetStyle(headerInset, flushRightAction);
+  const heightStyle = resolveHeaderHeightStyle(compactRow, docked, touch, stacked);
   return (
     <TaskCardHeaderHoverContext.Provider value={fullWidthHover}>
       <View
@@ -570,12 +589,10 @@ export function TaskCardHeader({
         style={[
           taskCardStyles.header,
           headerInsetStyle,
-          docked && !touch && !stacked && taskCardStyles.dockedHeader,
+          heightStyle,
           fullWidthHover && taskCardStyles.headerInteractive,
           fullWidthHover && taskCardStyles.headerHoverable,
           staticHeading && [taskCardStyles.staticHeader, touch && taskCardStyles.touchStaticHeader],
-          touch && taskCardStyles.touchHeader,
-          stacked && { height: "auto", minHeight: 44 },
         ]}
       >
         {children}
