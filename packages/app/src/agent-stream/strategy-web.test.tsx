@@ -111,6 +111,9 @@ describe("createWebStreamStrategy", () => {
       },
       configurable: true,
     });
+    // Frames are mocked as timeouts, which jsdom's own cancel ignores. A frame the viewport cancelled
+    // when it unmounted would still run, even after this file's window is gone.
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => clearTimeout(frame));
     originalScrollTo = HTMLElement.prototype.scrollTo;
     HTMLElement.prototype.scrollTo = vi.fn();
     originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
