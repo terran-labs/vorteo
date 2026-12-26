@@ -99,7 +99,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    borderBottomWidth: theme.borderWidth[1],
+    borderBottomWidth: theme.docked ? theme.borderWidth[1] : 0,
     borderBottomColor: theme.colors.border,
     userSelect: "none",
   },

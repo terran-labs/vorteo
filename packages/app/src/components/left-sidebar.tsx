@@ -127,6 +127,7 @@ import {
   SidebarStickyShortcuts,
   useHasStickyShortcuts,
 } from "@/components/sidebar/sticky-shortcuts";
+import { SidebarRailTopIcons } from "@/components/sidebar/rail-top-icons";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
@@ -455,6 +456,7 @@ export function LeftSidebar({ active }: { active: boolean }) {
 function ToolbarOrder({
   rail,
   search,
+  onExpand,
   history,
   schedules,
   newButton,
@@ -464,6 +466,7 @@ function ToolbarOrder({
   rail: boolean;
   /** Null where search sits beside the toggle instead. */
   search: ReactNode;
+  onExpand?: () => void;
   history: ReactNode;
   schedules: ReactNode;
   newButton: ReactNode;
@@ -475,6 +478,7 @@ function ToolbarOrder({
     return (
       <>
         {search}
+        <SidebarRailTopIcons includeDashboard={false} onExpand={onExpand} />
         {homePages}
         {newButton}
       </>
@@ -483,6 +487,7 @@ function ToolbarOrder({
     return (
       <>
         {search}
+        <SidebarRailTopIcons onExpand={onExpand} />
         {schedules}
         {history}
         {newButton}
@@ -1491,6 +1496,7 @@ function SidebarToolbar({
           <ToolbarOrder
             rail={rail}
             search={searchLeads ? null : search}
+            onExpand={onExpand}
             history={showHistory ? history : null}
             schedules={showSchedules ? schedules : null}
             newButton={showNew ? newButton : null}

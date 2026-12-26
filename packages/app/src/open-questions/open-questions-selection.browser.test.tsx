@@ -562,4 +562,83 @@ describe("OpenQuestionsCard postponed deep links and answered option previews", 
       act(() => root.unmount());
     }
   });
+
+  it("surfaces a watched sub-thread's bypass safety check in the parent thread's Questions card", () => {
+    const safetyRequest = {
+      id: "perm-safety-1",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool" as const,
+      description:
+        "Claude Code's safety check stopped this command because it would remove a dangerous target. Bypass mode does not skip this check.",
+      input: { command: "rm -f $B" },
+    };
+    const parentAgent = {
+      id: "parent-1",
+      title: "Mira :: Pico Factory",
+      workspaceId: "w1",
+      archivedAt: null,
+      parentAgentId: null,
+      status: "idle",
+      questions: [],
+      triageQuestions: [],
+      tasks: [],
+      pendingPermissions: [],
+    };
+    const childAgent = {
+      id: "child-1",
+      title: "Triage: lost-work red rows",
+      workspaceId: "w1",
+      archivedAt: null,
+      parentAgentId: "parent-1",
+      createdByAgentId: "parent-1",
+      permissionWatchedByCreator: true,
+      status: "idle",
+      questions: [],
+      triageQuestions: [],
+      tasks: [],
+      pendingPermissions: [safetyRequest],
+    };
+    useSessionStore.setState({
+      sessions: {
+        "srv-1": {
+          serverInfo: {
+            features: { agentQuestions: true, agentCreatedBy: true },
+          },
+          agents: new Map<string, unknown>([
+            [parentAgent.id, parentAgent],
+            [childAgent.id, childAgent],
+          ]),
+          agentDetails: new Map([[parentAgent.id, parentAgent]]),
+          workspaces: new Map(),
+        },
+      } as never,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestionsCard serverId="srv-1" agentId="parent-1" />
+          </QueryClientProvider>,
+        );
+      });
+
+      expect(container.querySelector('[data-testid="open-questions-count"]')?.textContent).toBe(
+        "1",
+      );
+      expect(
+        container.querySelector('[data-testid="sub-thread-approval-perm-safety-1"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="sub-thread-approval-safety-callout-perm-safety-1"]')
+          ?.textContent,
+      ).toContain("safety check stopped this command");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

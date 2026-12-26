@@ -55,10 +55,12 @@ export function ApprovalItem({
   approval,
   first,
   onBeforeNavigate,
+  testIDPrefix = "global-approval",
 }: {
   approval: ThreadApproval;
   first: boolean;
   onBeforeNavigate?: () => void;
+  testIDPrefix?: string;
 }) {
   const { request } = approval;
   const touchSize = useVortonTouch() ? styles.touch : undefined;
@@ -139,11 +141,16 @@ export function ApprovalItem({
   return (
     <View
       style={[styles.item, taskCardStyles.proseInset, !first && taskCardStyles.separator]}
-      testID={`global-approval-${request.id}`}
+      testID={`${testIDPrefix}-${request.id}`}
     >
-      <ApprovalContext approval={approval} onGoToThread={canAccept ? openThread : undefined} />
+      <ApprovalContext
+        approval={approval}
+        onGoToThread={canAccept ? openThread : undefined}
+        testIDPrefix={testIDPrefix}
+      />
       <ApprovalCommand
         requestId={request.id}
+        testIDPrefix={testIDPrefix}
         shown={shown}
         firstLine={firstLine}
         lineCount={lineCount}
@@ -173,7 +180,7 @@ export function ApprovalItem({
             style={touchSize}
             onPress={accept}
             disabled={isPending}
-            testID={`global-approval-accept-${request.id}`}
+            testID={`${testIDPrefix}-accept-${request.id}`}
           >
             Accept
           </Button>
@@ -185,7 +192,7 @@ export function ApprovalItem({
             leftIcon={ArrowUpRight}
             onPress={openThread}
             accessibilityLabel={goToThreadLabel(approval)}
-            testID={`global-approval-open-${request.id}`}
+            testID={`${testIDPrefix}-open-${request.id}`}
           >
             Go to thread
           </Button>
@@ -198,7 +205,7 @@ export function ApprovalItem({
             textStyle={styles.denyText}
             onPress={deny}
             disabled={isPending}
-            testID={`global-approval-deny-${request.id}`}
+            testID={`${testIDPrefix}-deny-${request.id}`}
           >
             Deny
           </Button>
@@ -211,6 +218,7 @@ export function ApprovalItem({
 /** The command: in full at once when short and clean, otherwise its first line with an expander. */
 function ApprovalCommand({
   requestId,
+  testIDPrefix,
   shown,
   firstLine,
   lineCount,
@@ -222,6 +230,7 @@ function ApprovalCommand({
   onBoxScroll,
 }: {
   requestId: string;
+  testIDPrefix: string;
   shown: string;
   firstLine: string;
   lineCount: string;
@@ -237,7 +246,7 @@ function ApprovalCommand({
       <Text
         style={styles.command}
         selectable={isNative || undefined}
-        testID={`global-approval-command-${requestId}`}
+        testID={`${testIDPrefix}-command-${requestId}`}
       >
         {shown}
       </Text>
@@ -253,7 +262,7 @@ function ApprovalCommand({
           onContentSizeChange={onContentSize}
           onScroll={onBoxScroll}
           scrollEventThrottle={64}
-          testID={`global-approval-command-${requestId}`}
+          testID={`${testIDPrefix}-command-${requestId}`}
         >
           <Text style={styles.command} selectable={isNative || undefined}>
             {shown}
@@ -268,7 +277,7 @@ function ApprovalCommand({
         variant="ghost"
         size="sm"
         onPress={onToggle}
-        testID={`global-approval-expand-${requestId}`}
+        testID={`${testIDPrefix}-expand-${requestId}`}
       >
         {expanded ? `Hide full command (${lineCount})` : `Show full command (${lineCount})`}
       </Button>
@@ -284,10 +293,12 @@ function goToThreadLabel(approval: ThreadApproval): string {
 function ApprovalContext({
   approval,
   onGoToThread,
+  testIDPrefix,
 }: {
   approval: ThreadApproval;
   /** Absent while going to the thread is the row's main action, below the command. */
   onGoToThread: (() => void) | undefined;
+  testIDPrefix: string;
 }) {
   const touch = useVortonTouch();
   const goToThreadStyle = useMemo(() => [styles.goToThread, touch && styles.touch], [touch]);
@@ -310,7 +321,7 @@ function ApprovalContext({
             leftIcon={ArrowUpRight}
             onPress={onGoToThread}
             accessibilityLabel={goToThreadLabel(approval)}
-            testID={`global-approval-open-${approval.request.id}`}
+            testID={`${testIDPrefix}-open-${approval.request.id}`}
           >
             Go to thread
           </Button>
@@ -328,6 +339,7 @@ function ApprovalContext({
       ) : null}
       <ApprovalReason
         requestId={approval.request.id}
+        testIDPrefix={testIDPrefix}
         safetyReason={isSafetyStop ? safetyReason : ""}
         description={approval.request.description}
       />
@@ -336,7 +348,7 @@ function ApprovalContext({
           <Text
             selectable={isNative || undefined}
             style={styles.deletes}
-            testID={`global-approval-deletes-${approval.request.id}`}
+            testID={`${testIDPrefix}-deletes-${approval.request.id}`}
           >
             {`Deletes: ${deleteFinding}`}
           </Text>
@@ -349,16 +361,18 @@ function ApprovalContext({
 /** Why the thread asks: a safety check's reason as a callout, otherwise the agent's description. */
 function ApprovalReason({
   requestId,
+  testIDPrefix,
   safetyReason,
   description,
 }: {
   requestId: string;
+  testIDPrefix: string;
   safetyReason: string;
   description: string | undefined;
 }) {
   if (safetyReason) {
     return (
-      <View style={styles.safetyCallout} testID={`global-approval-safety-callout-${requestId}`}>
+      <View style={styles.safetyCallout} testID={`${testIDPrefix}-safety-callout-${requestId}`}>
         <LinkedText selectable={isNative || undefined} style={styles.safetyCalloutText}>
           {safetyReason}
         </LinkedText>

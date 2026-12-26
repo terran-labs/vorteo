@@ -142,7 +142,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   headerContainer: {
     flexShrink: 0,
-    borderBottomWidth: 1,
+    borderBottomWidth: theme.docked ? 1 : 0,
     borderBottomColor: theme.colors.divider,
   },
   headerRow: {
@@ -289,7 +289,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    borderBottomWidth: 1,
+    borderBottomWidth: theme.docked ? 1 : 0,
     borderBottomColor: theme.colors.divider,
   },
   inlineTitle: {

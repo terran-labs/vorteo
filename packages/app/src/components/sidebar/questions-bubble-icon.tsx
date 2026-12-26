@@ -1,0 +1,102 @@
+import { Text, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
+import { StyleSheet } from "react-native-unistyles";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+
+// Squared-off speech bubble with a crisp bottom-left tail leaving a 15x13 interior for counts.
+const BUBBLE_PATH =
+  "M 3 14.5 V 7 A 4.5 4.5 0 0 1 7.5 2.5 H 16.5 A 4.5 4.5 0 0 1 21 7 V 14 A 4.5 4.5 0 0 1 16.5 18.5 H 8.4 L 4.1 21.4 A 0.7 0.7 0 0 1 3 20.8 Z";
+
+function formatBubbleCount(count: number): string {
+  const safe = Math.max(0, Math.floor(count));
+  return safe > 99 ? "99+" : String(safe);
+}
+
+function countStyleFor(label: string) {
+  if (label.length >= 3) return styles.countThree;
+  if (label.length === 2) return styles.countTwo;
+  return styles.countOne;
+}
+
+/**
+ * Line-art speech bubble icon with the open questions count centered inside. Slightly squared
+ * corners and a +2px size give 1-2 digit counts (and `99+`) clean breathing room inside the stroke.
+ */
+export function QuestionsBubbleIcon({
+  count,
+  size = 20,
+  color,
+}: {
+  count: number;
+  size?: number;
+  color: string;
+}) {
+  const label = formatBubbleCount(count);
+  const countStyle = countStyleFor(label);
+  return (
+    <View
+      style={[styles.wrap, inlineUnistylesStyle({ width: size, height: size })]}
+      aria-hidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path
+          d={BUBBLE_PATH}
+          stroke={color}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+      <View
+        pointerEvents="none"
+        style={[styles.countOverlay, inlineUnistylesStyle({ bottom: Math.round(size * 0.14) })]}
+      >
+        <Text
+          style={[styles.countBase, countStyle, inlineUnistylesStyle({ color })]}
+          numberOfLines={1}
+          allowFontScaling={false}
+          testID="questions-bubble-count"
+        >
+          {label}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  wrap: {
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  countOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  countBase: {
+    fontWeight: theme.fontWeight.semibold,
+    fontVariant: ["tabular-nums"],
+    textAlign: "center",
+    includeFontPadding: false,
+  },
+  countOne: {
+    fontSize: 10,
+    lineHeight: 11,
+  },
+  countTwo: {
+    fontSize: 8.5,
+    lineHeight: 10,
+    letterSpacing: -0.4,
+  },
+  countThree: {
+    fontSize: 7.5,
+    lineHeight: 9,
+    letterSpacing: -0.5,
+  },
+}));

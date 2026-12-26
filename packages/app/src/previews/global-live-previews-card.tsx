@@ -720,6 +720,24 @@ function useCollectedGlobalLivePreviews(dismissedStopped: Readonly<Record<string
   }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
 }
 
+/** Compact live-previews count and state dot for the minimized sidebar rail icon. */
+export function useGlobalLivePreviewsSummary(): {
+  shown: boolean;
+  runningCount: number;
+  totalCount: number;
+  state: "success" | null;
+} {
+  const dismissedStopped = useLivePreviewCleanupStore((state) => state.dismissedStopped);
+  const { items } = useCollectedGlobalLivePreviews(dismissedStopped);
+  const runningCount = items.filter(isLivePreviewRunning).length;
+  return {
+    shown: items.length > 0,
+    runningCount,
+    totalCount: items.length,
+    state: runningCount > 0 ? "success" : null,
+  };
+}
+
 function PreviewPublications({ item }: { item: LivePreviewRowItem }) {
   const [expanded, setExpanded] = useState(false);
   const toggle = useCallback(() => setExpanded((value) => !value), []);

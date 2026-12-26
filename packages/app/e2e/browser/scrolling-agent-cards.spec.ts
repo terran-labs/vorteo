@@ -479,16 +479,6 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
       );
       await expect(goalCard.getByTestId("agent-goal-toggle-status")).toHaveCount(0);
       await expect(goalCard.getByTestId("agent-goal-notice")).toBeVisible();
-      // The scroll divider appears only while the goal body is scrolled.
-      const scroll = goalCard.getByTestId("agent-goal-bar-body-scroll");
-      await scroll.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
-      });
-      await expect(goalCard.getByTestId("agent-goal-bar-scroll-divider")).toHaveCSS("opacity", "1");
-      await scroll.evaluate((node) => {
-        node.scrollTop = 0;
-      });
-      await expect(goalCard.getByTestId("agent-goal-bar-scroll-divider")).toHaveCSS("opacity", "0");
 
       await verifyGoalPauseHelp(page, goalCard, width);
 

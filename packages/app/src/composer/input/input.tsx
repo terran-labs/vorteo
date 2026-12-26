@@ -2368,12 +2368,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [buttonDisabled, isNewlineAction, highlightQueue, submitLabel, touch],
     );
     const overlayContainerStyle = useMemo(
-      () => [
-        styles.overlayContainer,
-        mobileComposer.enabled && styles.mobileOverlayContainer,
-        { opacity: surfacePresentation.overlay.opacity },
-      ],
-      [mobileComposer.enabled, surfacePresentation.overlay.opacity],
+      () => [styles.overlayContainer, { opacity: surfacePresentation.overlay.opacity }],
+      [surfacePresentation.overlay.opacity],
     );
 
     const renderAttachButtonIcon = useCallback(
@@ -3039,18 +3035,11 @@ const styles = StyleSheet.create((theme: Theme) => ({
     position: "absolute",
     display: "flex",
     alignItems: "center",
-    justifyContent: "center",
-    top: 0,
+    justifyContent: "flex-end",
     left: 0,
     width: "100%",
-    height: "100%",
     right: 0,
     bottom: 0,
-  },
-  mobileOverlayContainer: {
-    top: undefined,
-    height: undefined,
-    justifyContent: "flex-end",
   },
 })) as unknown as Record<string, object>;
 

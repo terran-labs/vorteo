@@ -1,25 +1,29 @@
 import type { ReactElement } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
+import {
+  TASK_CARD_ICON_CENTER,
+  TASK_CARD_TOUCH_ICON_CENTER,
+  taskCardStyles,
+} from "@/agent-stream/task-card-styles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { composerPillStyles } from "@/composer/pill-styles";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { ComposerTrackMark } from "@/composer/tracks";
-import { isWeb } from "@/constants/platform";
-import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import { useVortonTouch } from "@/vorton-touch";
 import { useParentAgent } from "./use-parent-agent";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-// On web the chevron inherits the pill's CSS color, so browser-owned hover can brighten it.
-const inheritedIconColorMapping = isWeb ? () => ({ color: "currentColor" }) : mutedColorMapping;
 
 /**
- * The way back from a subagent to the agent that started it. It leads the pill rail and names
- * the parent rather than saying "parent": in a stack of subagents the title is what tells you
- * where you will land.
+ * The way back from a subagent to the agent that started it. Leads the right-hand card rail in
+ * the same full-width row style as the cards beneath it, naming the parent rather than saying
+ * "parent" so stacks of subagents stay unambiguous.
  */
 export function ParentAgentPill({
   serverId,
@@ -29,47 +33,73 @@ export function ParentAgentPill({
   parentAgentId: string;
 }): ReactElement {
   const { t } = useTranslation();
+  const docked = useIsDockedChrome();
+  const touch = useVortonTouch();
   const parent = useParentAgent(serverId, parentAgentId);
   const label = parent.label ?? t("subagents.parent.backToParent");
 
   return (
-    <PressHighlight
-      testID="composer-parent-agent-pill"
-      accessibilityRole="button"
-      accessibilityLabel={t("subagents.parent.backTo", { label })}
-      onPress={parent.open}
-      style={[composerPillStyles.body, styles.body]}
-      highlightStyle={composerPillStyles.bodyActive}
-    >
-      <ThemedChevronLeft size={14} uniProps={inheritedIconColorMapping} />
-      <ComposerTrackMark bucket={parent.statusBucket} />
-      <Text style={[composerPillStyles.label, styles.label]} numberOfLines={1}>
-        {label}
-      </Text>
-    </PressHighlight>
+    // `scrollBody={false}` uses `ContentTaskCard`, which skips column height/tile registration so
+    // the enclosing `CardColumnAccessory` owns the single height budget and stays full-width.
+    <TaskCard scrollBody={false} bodyVisible={false} testID="parent-agent-card">
+      <TaskCardHeader>
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              testID="composer-parent-agent-pill"
+              accessibilityRole="button"
+              accessibilityLabel={t("subagents.parent.backTo", { label })}
+              onPress={parent.open}
+              style={[
+                taskCardStyles.accordionTrigger,
+                docked && !touch && taskCardStyles.dockedAccordionTrigger,
+                touch && taskCardStyles.touchAccordionTrigger,
+                styles.trigger,
+                touch && styles.touchTrigger,
+              ]}
+            >
+              <View style={styles.leadingIcon}>
+                <ThemedChevronLeft size={16} uniProps={mutedColorMapping} />
+              </View>
+              <ComposerTrackMark bucket={parent.statusBucket} />
+              <Text style={[taskCardStyles.heading, styles.label]} numberOfLines={1}>
+                {label}
+              </Text>
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="top" offset={8}>
+            <TooltipText
+              label={t("subagents.parent.backToParent")}
+              description={parent.label ?? undefined}
+            />
+          </TooltipContent>
+        </Tooltip>
+      </TaskCardHeader>
+    </TaskCard>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The chevron's box is wider than its stroke, so the pill pulls it toward the edge to keep the
-  // visible glyph on the same inset as other pills' leading marks.
-  body: {
-    flexShrink: 1,
+  trigger: {
+    flex: 1,
     minWidth: 0,
-    gap: theme.spacing[1.5],
-    paddingLeft: theme.spacing[2],
-    // Browser-owned hover matching `composerPillStyles.bodyActive`; `color` tints the chevron.
-    ...hoverGroup(
-      "parent-pill",
-      hoverStyle(
-        { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
-        { color: theme.colors.foregroundMuted },
-      )._web,
-    ),
+    overflow: "hidden",
+    borderRadius: theme.borderRadius.lg,
+    paddingLeft: TASK_CARD_ICON_CENTER - 10,
+    paddingRight: theme.spacing[2],
+  },
+  touchTrigger: {
+    paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10,
+  },
+  leadingIcon: {
+    width: 20,
+    height: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   label: {
     flexShrink: 1,
-    maxWidth: { xs: 140, md: 240 },
-    ...groupHoverStyle("parent-pill", { color: theme.colors.foreground }),
+    minWidth: 0,
   },
 }));

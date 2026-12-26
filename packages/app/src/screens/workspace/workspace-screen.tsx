@@ -4132,7 +4132,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 16,
   },
   tabsContainer: {
-    borderBottomWidth: 1,
+    borderBottomWidth: theme.docked ? 1 : 0,
     borderBottomColor: theme.colors.border,
     backgroundColor: theme.colors.surface0,
     flexDirection: "row",

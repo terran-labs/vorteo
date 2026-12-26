@@ -198,7 +198,7 @@ const styles = StyleSheet.create((theme) => ({
   // The same surface and divider as the open sidebar's toolbar.
   surface: {
     backgroundColor: theme.colors.surfaceWorkspace,
-    borderBottomWidth: 1,
+    borderBottomWidth: theme.docked ? 1 : 0,
     borderBottomColor: theme.colors.divider,
   },
   row: {

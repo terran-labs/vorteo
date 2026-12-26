@@ -93,16 +93,20 @@ import {
   type QuestionDisclosureTracker,
 } from "./model";
 import { useToggleQuestionPostponed } from "./postpone";
+import { isPostponedRequest } from "./postponed-store";
 import { PostponeButton } from "./postponed-ui";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
 import { deleteQuestion, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
 import { collapseThreadOpenQuestions } from "./single-slot";
-import type { SubThreadQuestions } from "./global-model";
+import type { SubThreadQuestions, ThreadApproval } from "./global-model";
 import {
+  SubThreadOpenApprovals,
   SubThreadOpenQuestions,
   subThreadAnswered,
+  subThreadApprovalModalEntries,
   subThreadModalEntries,
+  useSubThreadApprovals,
   useSubThreadQuestions,
 } from "./sub-thread-questions";
 
@@ -124,22 +128,31 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   const [expanded, setExpanded] = useCardDisclosure("questions");
   const visibleInline = useVisibleInlineQuestionIds(serverId, agentId);
   const dockOverrideIds = useTriageDockOverrideIds(serverId, agentId);
-  const { supported, questions, triageQuestions, tasks, readOnly, agent, workspaces } =
-    useSessionStore(
-      useShallow((state) => {
-        const session = state.sessions[serverId];
-        const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
-        return {
-          supported: session?.serverInfo?.features?.agentQuestions === true,
-          questions: current?.questions ?? EMPTY_QUESTIONS,
-          triageQuestions: current?.triageQuestions ?? EMPTY_QUESTIONS,
-          tasks: current?.tasks ?? EMPTY_TASKS,
-          readOnly: !current || current.archivedAt != null,
-          agent: current,
-          workspaces: session?.workspaces,
-        };
-      }),
-    );
+  const {
+    supported,
+    approvalsSupported,
+    questions,
+    triageQuestions,
+    tasks,
+    readOnly,
+    agent,
+    workspaces,
+  } = useSessionStore(
+    useShallow((state) => {
+      const session = state.sessions[serverId];
+      const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
+      return {
+        supported: session?.serverInfo?.features?.agentQuestions === true,
+        approvalsSupported: session?.serverInfo?.features?.agentCreatedBy === true,
+        questions: current?.questions ?? EMPTY_QUESTIONS,
+        triageQuestions: current?.triageQuestions ?? EMPTY_QUESTIONS,
+        tasks: current?.tasks ?? EMPTY_TASKS,
+        readOnly: !current || current.archivedAt != null,
+        agent: current,
+        workspaces: session?.workspaces,
+      };
+    }),
+  );
   const forgeContext = useMemo(
     () => resolveQuestionForgeContext(agent, workspaces),
     [agent, workspaces],
@@ -187,16 +200,25 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   }, [agentId, readOnly, serverId, triageQuestions]);
   const disclosureTrackerRef = useRef<QuestionDisclosureTracker | null>(null);
   const [autoCollapseNonce, setAutoCollapseNonce] = useState(0);
-  // Threads beneath this one lend their questions, so one waiting there opens this card too.
+  // Threads beneath this one lend their questions and owner-facing approvals (including safety
+  // stops), so anything waiting there opens this card too.
   const subThreads = useSubThreadQuestions(serverId, agentId);
+  const subApprovals = useSubThreadApprovals(serverId, agentId);
   const subOpenCount = useMemo(
     () =>
       subThreads.reduce((count, thread) => count + thread.open.filter(isWaitingQuestion).length, 0),
     [subThreads],
   );
-  // A question the owner put off neither opens the card nor keeps it open.
+  const subWaitingApprovals = useMemo(
+    () => subApprovals.filter((approval) => !isPostponedRequest(approval.request)),
+    [subApprovals],
+  );
+  // A question or approval the owner put off neither opens the card nor keeps it open.
   const activeOpenCount =
-    groups.open.filter(isWaitingQuestion).length + triageQuestions.length + subOpenCount;
+    groups.open.filter(isWaitingQuestion).length +
+    triageQuestions.length +
+    subOpenCount +
+    subWaitingApprovals.length;
   // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
@@ -207,7 +229,7 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
     const result = nextQuestionDisclosureTransition(previousTracker, {
       threadKey,
       openCount: activeOpenCount,
-      ready: supported && agent !== undefined,
+      ready: (supported || approvalsSupported) && agent !== undefined,
     });
     disclosureTrackerRef.current = result.tracker;
     if (result.action === "collapse") {
@@ -226,9 +248,19 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
     } else if (result.action === "expand") {
       setExpanded(true);
     }
-  }, [activeOpenCount, agent, agentId, groups.open, serverId, setExpanded, supported]);
+  }, [
+    activeOpenCount,
+    agent,
+    agentId,
+    approvalsSupported,
+    groups.open,
+    serverId,
+    setExpanded,
+    supported,
+  ]);
   const ownCount = groups.open.length + visibleTriage.length + groups.answered.length;
-  if (!supported || ownCount + subThreads.length === 0) {
+  const totalCount = ownCount + subThreads.length + subApprovals.length;
+  if ((!supported && subApprovals.length === 0) || totalCount === 0) {
     return null;
   }
   return (
@@ -245,6 +277,8 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       answered={groups.answered}
       subThreads={subThreads}
       subOpenCount={subOpenCount}
+      subApprovals={subApprovals}
+      subWaitingApprovals={subWaitingApprovals}
       tasks={tasks}
       readOnly={readOnly}
       forgeContext={forgeContext}
@@ -361,6 +395,8 @@ function OpenQuestionsContent({
   answered,
   subThreads,
   subOpenCount,
+  subApprovals,
+  subWaitingApprovals,
   tasks,
   readOnly,
   forgeContext,
@@ -378,6 +414,9 @@ function OpenQuestionsContent({
   /** Threads beneath this one with questions; theirs follow this thread's own. */
   subThreads: readonly SubThreadQuestions[];
   subOpenCount: number;
+  /** Owner-facing approvals (including safety stops) from threads beneath this one. */
+  subApprovals: readonly ThreadApproval[];
+  subWaitingApprovals: readonly ThreadApproval[];
   tasks: TodoEntry[];
   readOnly: boolean;
   forgeContext?: QuestionForgeContext | null;
@@ -469,10 +508,15 @@ function OpenQuestionsContent({
       tasks,
     ],
   );
-  // The full view lists sub-thread questions after this thread's own, and every answered one.
+  // The full view lists sub-thread approvals and questions after this thread's own, and every
+  // answered one.
   const modalEntries = useMemo(
-    () => [...ownModalEntries, ...subThreadModalEntries(serverId, subThreads, closeModal)],
-    [closeModal, ownModalEntries, serverId, subThreads],
+    () => [
+      ...ownModalEntries,
+      ...subThreadApprovalModalEntries(subApprovals, closeModal),
+      ...subThreadModalEntries(serverId, subThreads, closeModal),
+    ],
+    [closeModal, ownModalEntries, serverId, subApprovals, subThreads],
   );
   const lent = useMemo(() => subThreadAnswered(subThreads), [subThreads]);
   const allAnswered = useMemo(
@@ -484,12 +528,15 @@ function OpenQuestionsContent({
         : answered,
     [answered, lent.answered],
   );
-  const ownerCount = open.length + subOpenCount;
+  const ownerCount = open.length + subOpenCount + subWaitingApprovals.length;
   const postponedCount =
     allOpen.filter(isPostponed).length +
-    subThreads.reduce((count, thread) => count + thread.open.filter(isPostponed).length, 0);
-  // Postponed questions stay in the expanded modal only and never unfold inside the card.
-  const unansweredCount = open.length + triageQuestions.length + subOpenCount;
+    subThreads.reduce((count, thread) => count + thread.open.filter(isPostponed).length, 0) +
+    (subApprovals.length - subWaitingApprovals.length);
+  // Postponed questions and approvals stay in the expanded modal only and never unfold inside the
+  // card.
+  const unansweredCount =
+    open.length + triageQuestions.length + subOpenCount + subWaitingApprovals.length;
   const waitingSubThreads = useMemo(
     () => subThreads.filter((thread) => thread.open.some(isWaitingQuestion)),
     [subThreads],
@@ -578,12 +625,19 @@ function OpenQuestionsContent({
                   readOnly={readOnly}
                 />
               ))}
+              <SubThreadOpenApprovals
+                approvals={subWaitingApprovals}
+                first={open.length + triageQuestions.length === 0}
+              />
               {waitingSubThreads.map((thread, index) => (
                 <SubThreadOpenQuestions
                   key={thread.agentId}
                   serverId={serverId}
                   thread={thread}
-                  first={index === 0 && open.length + triageQuestions.length === 0}
+                  first={
+                    index === 0 &&
+                    open.length + triageQuestions.length + subWaitingApprovals.length === 0
+                  }
                 />
               ))}
               <AnswersOnTheirWay scope={scope} />
