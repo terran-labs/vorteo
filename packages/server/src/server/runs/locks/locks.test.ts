@@ -12,6 +12,7 @@ import type { KeySource } from "./claim-signature.js";
 import { elapsedClockOf } from "./elapsed-clock.js";
 import { createWorkItemStore } from "./git-refs.js";
 import { createJobClaimRepair, createJobClaims } from "./job-claims.js";
+import { createHostWorkClaims } from "./host-claims.js";
 import { whyLeanMayNotTurnOn, whyRunMayNotClaim } from "./lean-guard.js";
 import { createRunLocks, type RunClaim, type RunLocksOptions } from "./run-locks.js";
 import type { WorkClaims } from "./work-claims.js";
@@ -725,6 +726,86 @@ it("keeps Lean Factory and a run off the same issue on one Host", () => {
   // GitHub does not tell capital letters apart in a repository's name.
   expect(whyLeanMayNotTurnOn("Owner/Repo", [merge, elsewhere, issue])).not.toBeNull();
   expect(whyLeanMayNotTurnOn("Owner/Repo", [merge, elsewhere])).toBeNull();
+});
+
+it("serializes Host claims with Lean Factory mutual exclusion and caches one store per repo", async () => {
+  const issue = { kind: "issue", repository, number: 9 } as const;
+  let leanOn = false;
+  let createdStores = 0;
+  const takeStarted = Promise.withResolvers<void>();
+  const finishTake = Promise.withResolvers<void>();
+  const released: string[] = [];
+  const expiresAtMs = Date.parse("2026-01-02T05:00:00.000Z");
+
+  const hostClaims = createHostWorkClaims({
+    isLeanOn: () => leanOn,
+    now: () => new Date("2026-01-02T03:00:00.000Z"),
+    claimsFor() {
+      createdStores += 1;
+      return {
+        async take() {
+          takeStarted.resolve();
+          await finishTake.promise;
+          return { kind: "taken", expiresAtMs, continueFrom: null };
+        },
+        renew: async () => ({ kind: "held", expiresAtMs }),
+        check: async () => ({ kind: "held", expiresAtMs }),
+        push: async () => "pushed",
+        async release(item, generation) {
+          released.push(
+            `${item.repository}#${item.kind === "issue" ? item.number : item.name}:${generation}`,
+          );
+        },
+      };
+    },
+  });
+
+  const issueClaims = hostClaims.claimsFor(issue);
+  expect(issueClaims).not.toBeNull();
+  expect(hostClaims.claimsFor({ ...issue, repository: "OWNER/REPO" })).toBe(issueClaims);
+  expect(createdStores).toBe(1);
+
+  // While a run is mid-take, Lean cannot turn on for the same repository.
+  const taking = issueClaims!.take(issue, "gen-1");
+  await takeStarted.promise;
+  let leanTurnedOn = false;
+  const refusedWhileTaking = await hostClaims.guardLeanTurnOn("Owner/Repo", async () => {
+    leanTurnedOn = true;
+  });
+  expect(refusedWhileTaking.kind).toBe("refused");
+  expect(leanTurnedOn).toBe(false);
+  finishTake.resolve();
+  expect((await taking).kind).toBe("taken");
+  expect(await hostClaims.heldWorkItems()).toEqual([issue]);
+
+  // Even if Lean were forced on out of band, release still works and clears the hold.
+  leanOn = true;
+  expect((await issueClaims!.renew(issue, "gen-1")).kind).toBe("lost");
+  expect(
+    await issueClaims!.push(issue, "gen-1", {
+      ref: "refs/heads/x",
+      expectedHead: null,
+      head: "a".repeat(40),
+    }),
+  ).toBe("lost");
+  await issueClaims!.release(issue, "gen-1");
+  expect(released).toEqual(["owner/repo#9:gen-1"]);
+  expect(await hostClaims.heldWorkItems()).toEqual([]);
+
+  // With Lean on, a new issue take is refused while a job take still proceeds.
+  expect((await issueClaims!.take(issue, "gen-2")).kind).toBe("refused");
+  const mergeClaims = hostClaims.claimsFor(merge);
+  finishTake.resolve();
+  expect((await mergeClaims!.take(merge, "gen-job")).kind).toBe("taken");
+
+  // Once the issue hold is released, Lean can turn on cleanly.
+  leanOn = false;
+  const allowed = await hostClaims.guardLeanTurnOn("Owner/Repo", async () => {
+    leanOn = true;
+    return "enabled";
+  });
+  expect(allowed).toEqual({ kind: "allowed", value: "enabled" });
+  expect((await issueClaims!.take(issue, "gen-3")).kind).toBe("refused");
 });
 
 // The proof that a push cannot outlive its claim has to come from Git itself. The hook is a shell

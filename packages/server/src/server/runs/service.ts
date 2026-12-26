@@ -68,6 +68,7 @@ import {
 } from "./ports/step-queue.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
 import { elapsedMs } from "./locks/elapsed-clock.js";
+import { createHostWorkClaims, type GuardLeanTurnOnResult } from "./locks/host-claims.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
@@ -142,6 +143,12 @@ export interface RunServiceOptions {
    * names a work item starts only once it holds the claim. Left out, no run may name one.
    */
   claimsFor?: (item: WorkItem) => WorkClaims | null;
+  /**
+   * Whether Lean Factory is on for this repository on this Host (active, paused, rehearsing,
+   * dry-run, or still releasing its claims). Serialized with run claim acquisition and Lean
+   * turn-on through `guardLeanTurnOn`.
+   */
+  isLeanOn?: (repository: string) => Promise<boolean> | boolean;
   /**
    * Says whether other work under way plans to change the same files. Asked before a run that
    * names a work item and its planned files takes its lock. Left out, nothing is known to overlap.
@@ -276,6 +283,16 @@ export interface RunService {
   pauseRun(runId: string, by: PressedBy): Promise<PauseVerdict>;
   resumeRun(runId: string, by: PressedBy): Promise<PauseVerdict>;
   finishStep(thread: StepThread, finish: StepFinish): Promise<StepFinishVerdict>;
+  /**
+   * Serializes turning Lean Factory on for a repository against graph runs taking or holding
+   * issue claims on this Host. Refuses if any run holds or is taking an issue claim for it.
+   */
+  guardLeanTurnOn<T>(
+    repository: string,
+    turnOn: () => Promise<T>,
+  ): Promise<GuardLeanTurnOnResult<T>>;
+  /** Work items currently held (or provisionally taking) by runs on this Host. */
+  heldWorkItems(): Promise<WorkItem[]>;
   /** After a daemon start: carries on every run that had not ended. Never throws. */
   recover(): Promise<void>;
   /** Before a daemon shutdown. Runs carry on from their records at the next start. */
@@ -443,6 +460,8 @@ export function createRunService(options: RunServiceOptions): RunService {
   };
   /** Runs that ended with no step left to stop. They have no place in the queue again. */
   const over = new Set<string>();
+  /** Runs whose work-item claim has been confirmed released in this process. */
+  const releasedClaims = new Set<string>();
   /**
    * What `hasBegun` said of a start when this daemon first saw it. A start this daemon makes is not
    * asked about again: the queue remembers who has the turn until the tie is written down.
@@ -494,8 +513,45 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
   };
   const outside = options.outside(report, records.stepDirectory, facts);
-  const locks = createRunLocks({
+  async function recordedIssueItems(): Promise<WorkItem[]> {
+    const { starts, damaged } = await records.listStarts();
+    if (damaged.length) {
+      throw new Error(
+        `Run start records are damaged (${damaged.map((item) => item.runId).join(", ")}).`,
+      );
+    }
+    const items: WorkItem[] = [];
+    const nowMs = now().getTime();
+    for (const start of starts) {
+      if (start.workItem?.kind !== "issue" || releasedClaims.has(start.runId)) continue;
+      try {
+        const { moves } = await records.read(start.runId);
+        const ended = moves.findLast((move) => move.move === "ended");
+        if (!ended) {
+          items.push(start.workItem);
+          continue;
+        }
+        const endedAt = Date.parse(ended.at);
+        // After a crash between writing "ended" and releasing the claim, keep protecting the
+        // issue until recovery confirms release or the claim's TTL runs out.
+        if (!Number.isFinite(endedAt) || nowMs - endedAt < CLAIM_TTL_MS) {
+          items.push(start.workItem);
+        }
+      } catch {
+        // A damaged move log may still have a live claim on GitHub, so keep Lean off it.
+        items.push(start.workItem);
+      }
+    }
+    return items;
+  }
+  const hostClaims = createHostWorkClaims({
     claimsFor: options.claimsFor ?? (() => null),
+    isLeanOn: options.isLeanOn ?? (() => false),
+    now,
+    recordedIssueItems,
+  });
+  const locks = createRunLocks({
+    claimsFor: hostClaims.claimsFor,
     now,
     elapsedMs: elapsed,
     onLost(claim) {
@@ -530,7 +586,10 @@ export function createRunService(options: RunServiceOptions): RunService {
           holding.delete(run.runId);
           clock.setPaused(run.runId, false);
           const claim = claimOf(run);
-          if (claim) await locks.release(claim);
+          if (claim) {
+            await locks.release(claim);
+            releasedClaims.add(run.runId);
+          }
         }
       },
     },
@@ -1058,6 +1117,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       }
       return verdict;
     },
+
+    guardLeanTurnOn: hostClaims.guardLeanTurnOn,
+
+    heldWorkItems: hostClaims.heldWorkItems,
 
     async recover() {
       try {

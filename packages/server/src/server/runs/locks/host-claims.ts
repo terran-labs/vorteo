@@ -1,0 +1,251 @@
+import { CLAIM_TTL_MS } from "./claim-lock.js";
+import { whyLeanMayNotTurnOn, whyRunMayNotClaim } from "./lean-guard.js";
+import type { ClaimedPush, HoldVerdict, TakeVerdict, WorkClaims } from "./work-claims.js";
+import { workItemKey, type WorkItem } from "./work-item.js";
+
+/**
+ * Serializes work-item claim decisions and Lean Factory activation on one Host.
+ *
+ * Keeps one `WorkClaims` instance per `(kind, repository)` for the life of the daemon so
+ * unchanged-claim timers survive across calls, enforces `whyRunMayNotClaim` on take/renew/check/push
+ * (never on release), and checks `whyLeanMayNotTurnOn` atomically against both in-memory holdings
+ * and unended run records before Lean turns on.
+ */
+
+export type GuardLeanTurnOnResult<T> =
+  | { kind: "allowed"; value: T }
+  | { kind: "refused"; reason: string };
+
+export interface HostWorkClaimsOptions {
+  /**
+   * Builds the underlying claim store for a work item, called at most once per `(kind, repository)`
+   * so observation timers stay intact. Return null when this Host cannot claim items like it.
+   */
+  claimsFor(item: WorkItem): WorkClaims | null;
+  /**
+   * Whether Lean Factory is on for this repository on this Host (active, paused, rehearsing,
+   * dry-run, or still releasing claims).
+   */
+  isLeanOn(repository: string): Promise<boolean> | boolean;
+  now(): Date;
+  /**
+   * Reads issue work items from unended (or recently ended, not-yet-released) runs on disk,
+   * keeping Lean off those issues across a daemon restart even before `recover()` finishes.
+   */
+  recordedIssueItems?: () => Promise<readonly WorkItem[]>;
+}
+
+export interface HostWorkClaims {
+  claimsFor(item: WorkItem): WorkClaims | null;
+  /**
+   * Runs `turnOn` inside the Host guard turn only if no graph run on this Host holds (or is
+   * taking) an issue claim for `repository`.
+   */
+  guardLeanTurnOn<T>(
+    repository: string,
+    turnOn: () => Promise<T>,
+  ): Promise<GuardLeanTurnOnResult<T>>;
+  /** Deduplicated list of work items currently held (or provisionally taking) by runs here. */
+  heldWorkItems(): Promise<WorkItem[]>;
+}
+
+interface HeldEntry {
+  item: WorkItem;
+  generation: string;
+  expiresAtMs: number;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function cacheKeyOf(item: WorkItem): string {
+  return `${item.kind}:${item.repository.toLowerCase()}`;
+}
+
+function holdKeyOf(item: WorkItem, generation: string): string {
+  return `${workItemKey(item)}:${generation}`;
+}
+
+export function createHostWorkClaims(options: HostWorkClaimsOptions): HostWorkClaims {
+  const cached = new Map<string, WorkClaims>();
+  const held = new Map<string, HeldEntry>();
+  let turn: Promise<void> = Promise.resolve();
+
+  function inGuardTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = turn.then(work);
+    turn = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  function pruneExpired(): void {
+    const nowMs = options.now().getTime();
+    for (const [key, entry] of held) {
+      if (entry.expiresAtMs <= nowMs) held.delete(key);
+    }
+  }
+
+  async function allHeldItems(): Promise<WorkItem[]> {
+    pruneExpired();
+    const byKey = new Map<string, WorkItem>();
+    for (const entry of held.values()) byKey.set(workItemKey(entry.item), entry.item);
+    if (options.recordedIssueItems) {
+      for (const item of await options.recordedIssueItems()) {
+        byKey.set(workItemKey(item), item);
+      }
+    }
+    return [...byKey.values()];
+  }
+
+  function wrap(base: WorkClaims): WorkClaims {
+    return {
+      async take(item: WorkItem, generation: string): Promise<TakeVerdict> {
+        const key = holdKeyOf(item, generation);
+        const refusal = await inGuardTurn(async () => {
+          if (item.kind === "issue") {
+            let leanOn: boolean;
+            try {
+              leanOn = await options.isLeanOn(item.repository);
+            } catch (error) {
+              return `Could not verify whether Lean Factory is on for ${item.repository}: ${messageOf(error)}`;
+            }
+            const whyNot = whyRunMayNotClaim(item, leanOn);
+            if (whyNot) return whyNot;
+          }
+          // Marked before contacting the remote so a concurrent Lean turn-on sees it at once.
+          held.set(key, { item, generation, expiresAtMs: options.now().getTime() + CLAIM_TTL_MS });
+          return null;
+        });
+        if (refusal !== null) return { kind: "refused", reason: refusal };
+
+        // Ambiguous throws leave the provisional hold in place until it expires or is released.
+        const verdict = await base.take(item, generation);
+        await inGuardTurn(async () => {
+          if (verdict.kind === "taken") {
+            held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
+          } else {
+            held.delete(key);
+          }
+        });
+        return verdict;
+      },
+
+      async renew(item: WorkItem, generation: string): Promise<HoldVerdict> {
+        const key = holdKeyOf(item, generation);
+        const disallowed = await inGuardTurn(async () => {
+          if (item.kind === "issue") {
+            const leanOn = await options.isLeanOn(item.repository);
+            if (whyRunMayNotClaim(item, leanOn) !== null) return true;
+          }
+          const existing = held.get(key);
+          held.set(key, {
+            item,
+            generation,
+            expiresAtMs: Math.max(
+              existing?.expiresAtMs ?? 0,
+              options.now().getTime() + CLAIM_TTL_MS,
+            ),
+          });
+          return false;
+        });
+        if (disallowed) return { kind: "lost" };
+
+        const verdict = await base.renew(item, generation);
+        await inGuardTurn(async () => {
+          if (verdict.kind === "held") {
+            held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
+          } else {
+            held.delete(key);
+          }
+        });
+        return verdict;
+      },
+
+      async check(item: WorkItem, generation: string): Promise<HoldVerdict> {
+        const key = holdKeyOf(item, generation);
+        if (item.kind === "issue") {
+          const disallowed = await inGuardTurn(async () => {
+            const leanOn = await options.isLeanOn(item.repository);
+            return whyRunMayNotClaim(item, leanOn) !== null;
+          });
+          if (disallowed) return { kind: "lost" };
+        }
+        const verdict = await base.check(item, generation);
+        if (verdict.kind === "lost") {
+          await inGuardTurn(async () => {
+            held.delete(key);
+          });
+        }
+        return verdict;
+      },
+
+      async push(
+        item: WorkItem,
+        generation: string,
+        work: ClaimedPush,
+      ): Promise<"pushed" | "lost"> {
+        const key = holdKeyOf(item, generation);
+        if (item.kind === "issue") {
+          const disallowed = await inGuardTurn(async () => {
+            const leanOn = await options.isLeanOn(item.repository);
+            return whyRunMayNotClaim(item, leanOn) !== null;
+          });
+          if (disallowed) return "lost";
+        }
+        const outcome = await base.push(item, generation, work);
+        if (outcome === "lost") {
+          await inGuardTurn(async () => {
+            held.delete(key);
+          });
+        }
+        return outcome;
+      },
+
+      async release(item: WorkItem, generation: string): Promise<void> {
+        const key = holdKeyOf(item, generation);
+        // Never blocked by Lean: a run must always be able to give back its claim.
+        await base.release(item, generation);
+        await inGuardTurn(async () => {
+          held.delete(key);
+        });
+      },
+    };
+  }
+
+  return {
+    claimsFor(item) {
+      const key = cacheKeyOf(item);
+      const existing = cached.get(key);
+      if (existing) return existing;
+      const created = options.claimsFor(item);
+      if (!created) return null;
+      const wrapped = wrap(created);
+      cached.set(key, wrapped);
+      return wrapped;
+    },
+
+    guardLeanTurnOn(repository, turnOn) {
+      return inGuardTurn(async () => {
+        let items: WorkItem[];
+        try {
+          items = await allHeldItems();
+        } catch (error) {
+          return {
+            kind: "refused" as const,
+            reason: `Could not verify whether graph runs hold issues of ${repository}: ${messageOf(error)}`,
+          };
+        }
+        const refusal = whyLeanMayNotTurnOn(repository, items);
+        if (refusal !== null) return { kind: "refused" as const, reason: refusal };
+        return { kind: "allowed" as const, value: await turnOn() };
+      });
+    },
+
+    heldWorkItems() {
+      return inGuardTurn(() => allHeldItems());
+    },
+  };
+}

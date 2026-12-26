@@ -68,7 +68,10 @@ afterEach(async () => {
 });
 
 /** A daemon's life: the same home, a new process. */
-function boot(claims?: WorkClaims): Daemon {
+function boot(
+  claims?: WorkClaims,
+  isLeanOn?: (repository: string) => Promise<boolean> | boolean,
+): Daemon {
   const daemon = {
     starts: [],
     checks: [],
@@ -97,6 +100,7 @@ function boot(claims?: WorkClaims): Daemon {
     elapsedMs: () => elapsed,
     actions: new Set(FACTORY_ACTIONS),
     claimsFor: claims ? () => claims : undefined,
+    ...(isLeanOn ? { isLeanOn } : {}),
     onProblem: (problem) => daemon.problems.push(problem),
     schedule(delayMs, work) {
       daemon.waits.push(delayMs);
@@ -730,4 +734,76 @@ it("begins no step on a lock that ran out or may have, before it was renewed", a
     .poll(async () => (await daemon.service.viewRun(long, STARTER))?.ended)
     .toBe("Lost the claim");
   expect(daemon.starts.map((start) => start.step.name)).toEqual(["Build", "Tests", "Build"]);
+});
+
+it("keeps Lean Factory and a graph run off the same issue on one Host and releases cleanly on Stop and restart", async () => {
+  const { claims, state } = sharedClaims();
+  const issue: WorkItem = { kind: "issue", repository: "owner/repository", number: 7 };
+  let leanOn = true;
+
+  const first = boot(claims, () => leanOn);
+  await first.service.saveGraph(DRAFT);
+
+  // While Lean is on (active or paused), a run cannot claim an issue for that repository,
+  // while runs without a workItem remain completely unaffected.
+  expect(
+    (await first.service.startRun({ ...START, runKey: "blocked-issue", workItem: issue })).kind,
+  ).toBe("refused");
+  const plain = await first.service.startRun({ ...START, runKey: "no-work-item" });
+  expect(plain.kind).toBe("started");
+
+  // Once Lean is off, the run acquires the issue claim and blocks Lean from turning back on.
+  leanOn = false;
+  const startedRun = await first.service.startRun({ ...START, runKey: "issue-7", workItem: issue });
+  if (startedRun.kind !== "started") throw new Error(startedRun.kind);
+  await started(first, "Build");
+  const blockedLean = await first.service.guardLeanTurnOn("Owner/Repository", async () => {
+    leanOn = true;
+  });
+  expect(blockedLean.kind).toBe("refused");
+  expect(leanOn).toBe(false);
+
+  // Stop releases the claim cleanly, after which Lean can turn on again.
+  expect(await first.service.stopRun(startedRun.runId, { kind: "owner" })).toEqual({
+    kind: "stopping",
+  });
+  await expect
+    .poll(async () => (await first.service.viewRun(startedRun.runId, STARTER))?.ended)
+    .toBe("Stopped");
+  await expect.poll(() => state.held.size).toBe(0);
+  expect(state.released).toEqual([workItemKey(issue)]);
+
+  const allowedLean = await first.service.guardLeanTurnOn("Owner/Repository", async () => {
+    leanOn = true;
+    return "on";
+  });
+  expect(allowedLean).toEqual({ kind: "allowed", value: "on" });
+  await first.service.close();
+
+  // Start a fresh issue run, shut down without releasing, then turn Lean on before restart:
+  // recovery sees Lean is on, ends the run with "Lost the claim", and releases its claim.
+  leanOn = false;
+  const issue8: WorkItem = { kind: "issue", repository: "owner/repository", number: 8 };
+  const second = boot(claims, () => leanOn);
+  const run8 = await second.service.startRun({ ...START, runKey: "issue-8", workItem: issue8 });
+  if (run8.kind !== "started") throw new Error(run8.kind);
+  await started(second, "Build");
+  await second.service.close();
+  expect(state.held.has(workItemKey(issue8))).toBe(true);
+
+  // Even before recover() runs after restart, recorded unended runs keep Lean from turning on.
+  const third = boot(claims, () => leanOn);
+  const blockedBeforeRecover = await third.service.guardLeanTurnOn("owner/repository", async () => {
+    leanOn = true;
+  });
+  expect(blockedBeforeRecover.kind).toBe("refused");
+
+  // If Lean was turned on offline before recover(), recover() yields and releases the claim.
+  leanOn = true;
+  await third.service.recover();
+  await expect
+    .poll(async () => (await third.service.viewRun(run8.runId, STARTER))?.ended)
+    .toBe("Lost the claim");
+  await expect.poll(() => state.held.has(workItemKey(issue8))).toBe(false);
+  await third.service.close();
 });

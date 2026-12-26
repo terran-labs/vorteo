@@ -434,7 +434,8 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 | `claim-signature.ts`                         | Signs a claim, checks a signature, and reads the list of keys once for each claim              |
 | `git-refs.ts`                                | Claims as Git refs, and the one push that moves a claim and a branch together                  |
 | `job-claims.ts`                              | Claims on jobs such as merge, release and intake, under `refs/vorteo/jobs/<name>`              |
-| `lean-guard.ts`                              | Says when Lean Factory and a run would share an issue on one Host. Nothing calls it yet        |
+| `lean-guard.ts`                              | Says when Lean Factory and a run would share an issue on one Host                              |
+| `host-claims.ts`                             | Caches per-repository claim stores and serializes `lean-guard` with claim holds on this Host   |
 | `work-claims.ts`                             | What a run needs from any kind of claim                                                        |
 | `elapsed-clock.ts`                           | The clock that nobody can set and that counts sleep. Which one that is depends on the system   |
 | `run-locks.ts`                               | Holds the claims of this daemon's runs, renews them on a timer, and says when one is lost      |
@@ -489,7 +490,7 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 
 No Host supplies claims today, so none of this can go wrong yet. Each must be settled first.
 
-- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `lean-guard.ts` holds the two decisions: whether a run may be given a claim on an item, and whether Lean may be turned on for a repository. Jobs are not affected. **Neither is wired.** Still to do:
+- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `host-claims.ts` now wires `lean-guard.ts` into `runs/service.ts`, `runs/daemon/open.ts`, `bootstrap.ts` and `factory/project/service.ts` under one Host guard turn: `claimsFor` caches one store per repository and kind, checks `whyRunMayNotClaim` on take, renew (including restart recovery), check and push while always allowing release, tracks held and recorded issue claims, and `guardLeanTurnOn` checks `whyLeanMayNotTurnOn` before Lean records itself enabled. Remaining before live Host claims supply Git refs:
   - `claimsFor` must refuse with the first one's reason when a claim is taken. It must still answer for claims a run already holds, or the run could not give them back.
   - The first must also be asked at daemon start, when the configuration changes and when a run is resumed. Lean may have come on in between.
   - Turning Lean on for a repository must ask the second and be refused with its reason.
