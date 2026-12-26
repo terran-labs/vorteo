@@ -617,8 +617,8 @@ function OpenQuestionsContent({
               icon={hasUnanswered || postponedCount > 0 ? HEADING_ICON : ANSWERED_ICON}
               title="Questions"
               expanded={bodyVisible}
-              onPress={toggle}
-              fixed={!hasUnanswered}
+              onPress={hasUnanswered ? toggle : openModal}
+              actionOnly={!hasUnanswered}
               count={triage}
               testID="open-questions-toggle"
             />
