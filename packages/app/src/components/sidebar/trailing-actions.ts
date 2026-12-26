@@ -1,6 +1,7 @@
 import { createContext, createElement, useContext, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
+import { LIST_ROW_HEIGHT } from "@/styles/list-row-metrics";
 
 const SidebarRowActionFillContext = createContext(false);
 
@@ -20,9 +21,9 @@ export function useSidebarRowActionFill(): boolean {
 /**
  * The right-hand action rail of a sidebar row: focus, ⋮ and similar icon controls. Pair `kebab`
  * with `useSidebarActionSize()` so each control is a fixed, centered box (44px on touch), and add
- * `railTouch` on touch layouts. Inside a floating desktop hover overlay, use `kebabFullHeight`
- * (plus `kebabFullHeightEdge` on the rightmost button) so hit targets fill the full row height
- * flush to the right edge.
+ * `railTouch` on touch layouts. Inside a floating desktop row's full-height action area, use
+ * `kebabFullHeight` so hit targets fill the full row height (32px desktop) flush to the right edge
+ * with rounded corners matching the row.
  */
 export const sidebarTrailingActionStyles = StyleSheet.create((theme) => ({
   rail: {
@@ -53,9 +54,10 @@ export const sidebarTrailingActionStyles = StyleSheet.create((theme) => ({
   kebabFullHeight: {
     alignSelf: "stretch",
     height: "100%",
-    width: 32,
-    minWidth: 32,
-    borderRadius: 0,
+    minHeight: LIST_ROW_HEIGHT,
+    width: LIST_ROW_HEIGHT,
+    minWidth: LIST_ROW_HEIGHT,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,

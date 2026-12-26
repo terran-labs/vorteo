@@ -1381,15 +1381,14 @@ const styles = StyleSheet.create((theme) => ({
   promptCardText: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   promptCardDetail: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   promptCardActions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
   discreteActionGroup: hoverGroup(QUESTIONS_DISCRETE_HOVER_GROUP),
   expandActionButton: {
-    borderRadius: theme.borderRadius.md,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
   },
-  expandActionButtonDesktop: { width: 32, height: LIST_ROW_HEIGHT },
+  expandActionButtonDesktop: { width: LIST_ROW_HEIGHT, height: LIST_ROW_HEIGHT },
   expandActionButtonTouch: { width: 44, height: LIST_ROW_TOUCH_HEIGHT },
   expandActionButtonHoverable: questionsDefaultExpandHoverStyle(theme),
 }));

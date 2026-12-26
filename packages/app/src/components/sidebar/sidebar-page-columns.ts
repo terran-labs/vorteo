@@ -54,10 +54,11 @@ export function sidebarPageCountsFit({ width, inset, fontSize, titles }: PageLin
 
 /**
  * Chrome for a collapsed Questions tile: left inset + icon + tight gap (28px at `inset: 2`) plus
- * the two full-height inline buttons with zero wasted right padding (`paddingRight: 0`).
+ * the two full-height inline buttons (32px chevron + 32px expand-all on desktop) with zero right
+ * padding (`paddingRight: 0`).
  */
 const QUESTIONS_CELL_CHROME = 28;
-const QUESTIONS_ACTIONS_DESKTOP = 40;
+const QUESTIONS_ACTIONS_DESKTOP = 64;
 const QUESTIONS_ACTIONS_TOUCH = 88;
 
 /**

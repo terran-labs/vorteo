@@ -36,6 +36,7 @@ import { sidebarContainerRowStyles } from "./container-row";
 import { SIDEBAR_ROW_INSET } from "./indent";
 import { SidebarLeadingSlot } from "./leading-slot";
 import { SidebarInsetContext, SidebarSectionRule } from "./sidebar-separator";
+import { SidebarRowFullHeightActions } from "./trailing-actions";
 import { computeGlobalCardBudget, type GlobalCardAllocation } from "./global-card-budget";
 
 const ThemedChevronDown = withUnistyles(ChevronDown, (theme) => ({
@@ -389,6 +390,7 @@ function useCollapsedGridRegistration(input: {
 export function GlobalSectionHeader({
   testID,
   trailing,
+  hasTrailingActions = false,
   onRowPress,
   ...disclosure
 }: Pick<
@@ -398,9 +400,13 @@ export function GlobalSectionHeader({
   /** The section's test ID; the row and its button derive theirs from it. */
   testID: string;
   trailing?: ReactNode;
+  /** True when `trailing` ends with right-edge action buttons that should fill full row height. */
+  hasTrailingActions?: boolean;
   onRowPress?: () => void;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const fillTrailingActions = hasTrailingActions && !touch && !docked;
   const handleChevronPress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation?.();
@@ -475,7 +481,15 @@ export function GlobalSectionHeader({
       testID={`${testID}-header-row`}
     >
       <CardDisclosure {...disclosure} sidebarRow hoverless testID={`${testID}-toggle`} />
-      {trailing ? <View style={styles.headerTrailing}>{trailing}</View> : null}
+      {trailing ? (
+        <View style={[styles.headerTrailing, fillTrailingActions && styles.headerTrailingActions]}>
+          {fillTrailingActions ? (
+            <SidebarRowFullHeightActions>{trailing}</SidebarRowFullHeightActions>
+          ) : (
+            trailing
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -757,6 +771,7 @@ export function GlobalCard({
               countPlacement={countPlacement}
               titleTag={expanded ? undefined : foldedTag}
               trailing={header.trailing}
+              hasTrailingActions={showActions}
               testID={testID}
             />
           </TaskCardHeader>
@@ -899,7 +914,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   discreteChevron: {
-    borderRadius: theme.borderRadius.md,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -927,6 +942,10 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: theme.spacing[1],
     paddingRight: theme.spacing[2],
     flexShrink: 0,
+  },
+  headerTrailingActions: {
+    alignSelf: "stretch",
+    paddingRight: 0,
   },
   questionsHeaderTrailing: {
     flexDirection: "row",

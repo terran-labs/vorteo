@@ -242,13 +242,15 @@ function resolveRowSlots(input: {
 }) {
   const effectiveColumns: 1 | 2 | 3 | null =
     input.fullWidth && input.columns !== null ? 1 : input.columns;
+  const inMultiColumnGrid = input.columns !== null && input.columns > 1;
   const cell = effectiveColumns !== null && effectiveColumns > 1;
   const afterTitle = cell ? input.cellAfterTitle : input.afterTitle;
-  const trailing = input.countsFit && !cell ? input.trailing : null;
+  const trailing = input.countsFit && !inMultiColumnGrid ? input.trailing : null;
   const persistentTrailing = cell ? input.cellTrailing : input.persistentTrailing;
-  // Mark the icon in multi-column cells, and also show a state dot when a narrow full row drops trailing counts.
-  const marked = isIconMarked(cell, input.countsFit, input.total, input.state);
-  const leadingTotal = cell ? input.total : 0;
+  // Keep the leading count+dot icon across every row in a multi-column grid (including a full-width
+  // row like collapsed Questions), and show a state dot when a narrow 1-column row drops counts.
+  const marked = isIconMarked(inMultiColumnGrid, input.countsFit, input.total, input.state);
+  const leadingTotal = inMultiColumnGrid ? input.total : 0;
   const hasEndContent = Boolean(afterTitle || trailing || persistentTrailing);
   const hasSiblingActions = Boolean(
     afterTitle || persistentTrailing || (input.hoverGroupName && trailing),

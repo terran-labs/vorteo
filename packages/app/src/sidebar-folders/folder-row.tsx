@@ -23,9 +23,14 @@ import type { DraggableListDragHandleProps } from "@/components/draggable-list.t
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import {
+  SidebarRowFullHeightActions,
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "@/components/sidebar/trailing-actions";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { isNative, isWeb } from "@/constants/platform";
 import { useVortonTouch } from "@/vorton-touch";
 import { sidebarIndentStyle } from "@/components/sidebar/indent";
@@ -148,7 +153,14 @@ function FolderKebabMenu({
   // The project rows' kebab contract: a fixed, centered box, 44px on touch, so the glyph sits on
   // the row's centerline instead of the top of a box the touch rule enlarged.
   const actionSize = useSidebarActionSize();
-  const style = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
+  const fillRow = useSidebarRowActionFill();
+  const style = useMemo(
+    () =>
+      fillRow
+        ? sidebarTrailingActionStyles.kebabFullHeight
+        : [sidebarTrailingActionStyles.kebab, actionSize],
+    [actionSize, fillRow],
+  );
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <Tooltip delayDuration={300} enabledOnDesktop={!open}>
@@ -205,6 +217,7 @@ export function SidebarFolderRow({
 }) {
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const compact = useIsCompactFormFactor();
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -234,6 +247,7 @@ export function SidebarFolderRow({
     if (!touch) setIsHovered(true);
   }, [touch]);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const fillActions = !touch && !docked;
   // The fill is CSS hover so it clears when the row moves out from under a resting cursor. The
   // dragging fill must win, and `:hover` outranks it, so the hover entry steps aside while dragging.
   const rowStyle = useMemo(
@@ -241,12 +255,13 @@ export function SidebarFolderRow({
       sidebarContainerRowStyles.row,
       styles.rowGroup,
       density,
+      fillActions && styles.rowFlushRight,
       sidebarIndentStyle(level),
       contextMenuOpen && sidebarContainerRowStyles.rowHovered,
       !isDragging && styles.rowHoverable,
       isDragging && styles.rowDragging,
     ],
-    [density, level, contextMenuOpen, isDragging],
+    [density, fillActions, level, contextMenuOpen, isDragging],
   );
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
   // The kebab stays mounted and reveals through CSS while the row is hovered or focused.
@@ -302,24 +317,50 @@ export function SidebarFolderRow({
           ) : null}
         </ContextMenuTrigger>
         <View
-          style={[sidebarTrailingActionStyles.rail, touch && sidebarTrailingActionStyles.railTouch]}
+          style={[
+            fillActions ? styles.railFullHeight : sidebarTrailingActionStyles.rail,
+            touch && sidebarTrailingActionStyles.railTouch,
+          ]}
         >
-          {rowFocus.buttonAction ? (
-            <SidebarFocusButton
-              name={folder.name}
-              onPress={rowFocus.buttonAction}
-              testID={`sidebar-folder-focus-${folder.id}`}
-            />
-          ) : null}
-          <View style={alwaysShowActions ? undefined : styles.kebabReveal}>
-            <FolderKebabMenu
-              folder={folder}
-              scope={scope}
-              open={menuOpen}
-              onOpenChange={setMenuOpen}
-            />
-          </View>
-          {children}
+          {fillActions ? (
+            <SidebarRowFullHeightActions>
+              {rowFocus.buttonAction ? (
+                <SidebarFocusButton
+                  name={folder.name}
+                  onPress={rowFocus.buttonAction}
+                  testID={`sidebar-folder-focus-${folder.id}`}
+                />
+              ) : null}
+              <View style={[styles.kebabSlotFullHeight, !alwaysShowActions && styles.kebabReveal]}>
+                <FolderKebabMenu
+                  folder={folder}
+                  scope={scope}
+                  open={menuOpen}
+                  onOpenChange={setMenuOpen}
+                />
+              </View>
+              {children}
+            </SidebarRowFullHeightActions>
+          ) : (
+            <>
+              {rowFocus.buttonAction ? (
+                <SidebarFocusButton
+                  name={folder.name}
+                  onPress={rowFocus.buttonAction}
+                  testID={`sidebar-folder-focus-${folder.id}`}
+                />
+              ) : null}
+              <View style={alwaysShowActions ? undefined : styles.kebabReveal}>
+                <FolderKebabMenu
+                  folder={folder}
+                  scope={scope}
+                  open={menuOpen}
+                  onOpenChange={setMenuOpen}
+                />
+              </View>
+              {children}
+            </>
+          )}
         </View>
       </View>
       <ContextMenuContent align="start" width={220} testID={`sidebar-folder-context-${folder.id}`}>
@@ -338,6 +379,19 @@ const styles = StyleSheet.create((theme) => ({
     ...theme.shadow.md,
   },
   rowGroup: hoverGroup([FOLDER_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
+  rowFlushRight: { paddingRight: 0 },
+  railFullHeight: {
+    flexDirection: "row",
+    alignSelf: "stretch",
+    alignItems: "center",
+    gap: 0,
+    flexShrink: 0,
+  },
+  kebabSlotFullHeight: {
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "stretch",
+  },
   // A calm title regains full strength while the row is hovered.
   rowHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   kebabReveal: revealOnGroupHover(FOLDER_ROW_HOVER_GROUP),

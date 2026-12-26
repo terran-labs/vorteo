@@ -227,74 +227,30 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
     [entry],
   );
   const isQuestions = Boolean(entry.onExpandInline);
-  const cellChevronStyle = useMemo(
+  const chevronStyle = useMemo(
     () => [
-      gridCardStyles.cellIconButton,
+      gridCardStyles.chevronIconButton,
       touch && gridCardStyles.iconButtonTouch,
       gridCardStyles.discreteChevronHoverable,
     ],
     [touch],
   );
-  const fullChevronStyle = useMemo(
+  const expandStyle = useMemo(
     () => [
-      gridCardStyles.fullIconButton,
-      touch && gridCardStyles.iconButtonTouch,
-      gridCardStyles.discreteChevronHoverable,
-    ],
-    [touch],
-  );
-  const cellExpandStyle = useMemo(
-    () => [
-      gridCardStyles.cellIconButton,
+      gridCardStyles.expandIconButton,
       touch && gridCardStyles.iconButtonTouch,
       gridCardStyles.expandAllHoverable,
     ],
     [touch],
   );
-  const fullExpandStyle = useMemo(
-    () => [
-      gridCardStyles.fullIconButton,
-      touch && gridCardStyles.iconButtonTouch,
-      gridCardStyles.expandAllHoverable,
-    ],
-    [touch],
-  );
-  const cellChevron = useMemo(
+  const chevronButton = useMemo(
     () =>
       isQuestions ? (
         <Tooltip enabledOnDesktop enabledOnMobile={false}>
           <TooltipTrigger asChild>
             <PressHighlight
               onPress={handleExpandInline}
-              style={cellChevronStyle}
-              accessibilityRole="button"
-              accessibilityLabel={`Expand ${entry.title}`}
-              aria-expanded={false}
-              accessibilityState={COLLAPSED_A11Y_STATE}
-              testID={`${entry.testID}-toggle`}
-            >
-              {isWeb ? (
-                <ChevronRight size={13} color="currentColor" />
-              ) : (
-                <ThemedChevronRight size={13} uniProps={calmIconColor} />
-              )}
-            </PressHighlight>
-          </TooltipTrigger>
-          <TooltipContent side="top" offset={6}>
-            <TooltipText label={`Expand ${entry.title}`} />
-          </TooltipContent>
-        </Tooltip>
-      ) : null,
-    [cellChevronStyle, entry.testID, entry.title, handleExpandInline, isQuestions],
-  );
-  const fullChevron = useMemo(
-    () =>
-      isQuestions ? (
-        <Tooltip enabledOnDesktop enabledOnMobile={false}>
-          <TooltipTrigger asChild>
-            <PressHighlight
-              onPress={handleExpandInline}
-              style={fullChevronStyle}
+              style={chevronStyle}
               accessibilityRole="button"
               accessibilityLabel={`Expand ${entry.title}`}
               aria-expanded={false}
@@ -313,45 +269,16 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
           </TooltipContent>
         </Tooltip>
       ) : null,
-    [entry.testID, entry.title, fullChevronStyle, handleExpandInline, isQuestions],
+    [chevronStyle, entry.testID, entry.title, handleExpandInline, isQuestions],
   );
-  const cellExpandAll = useMemo(
+  const expandAllButton = useMemo(
     () =>
       isQuestions ? (
         <Tooltip enabledOnDesktop enabledOnMobile={false}>
           <TooltipTrigger asChild>
             <PressHighlight
               onPress={handleOpenAll}
-              style={cellExpandStyle}
-              accessibilityRole="button"
-              accessibilityLabel="Expand all open questions"
-              testID={`${entry.testID}-expand-grid`}
-            >
-              {isWeb ? (
-                <Maximize2 size={12} color="currentColor" />
-              ) : (
-                <ThemedMaximize size={12} uniProps={mutedIconColor} />
-              )}
-            </PressHighlight>
-          </TooltipTrigger>
-          <TooltipContent side="top" offset={6}>
-            <TooltipText
-              label="Expand all open questions"
-              description="Open in full-screen focus view"
-            />
-          </TooltipContent>
-        </Tooltip>
-      ) : null,
-    [cellExpandStyle, entry.testID, handleOpenAll, isQuestions],
-  );
-  const fullExpandAll = useMemo(
-    () =>
-      isQuestions ? (
-        <Tooltip enabledOnDesktop enabledOnMobile={false}>
-          <TooltipTrigger asChild>
-            <PressHighlight
-              onPress={handleOpenAll}
-              style={fullExpandStyle}
+              style={expandStyle}
               accessibilityRole="button"
               accessibilityLabel="Expand all open questions"
               testID={`${entry.testID}-expand-grid`}
@@ -371,7 +298,7 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
           </TooltipContent>
         </Tooltip>
       ) : null,
-    [entry.testID, fullExpandStyle, handleOpenAll, isQuestions],
+    [entry.testID, expandStyle, handleOpenAll, isQuestions],
   );
   // Counts drop when a 1-column row is too narrow; discrete chevron (after title) + Expand-all stay.
   const fullRowCounts = useMemo(
@@ -393,11 +320,11 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
       onPress={entry.onPress}
       testID={`${entry.testID}-grid-row`}
       icon={entry.icon}
-      afterTitle={fullChevron}
-      cellAfterTitle={cellChevron}
+      afterTitle={chevronButton}
+      cellAfterTitle={chevronButton}
       trailing={fullRowCounts}
-      persistentTrailing={fullExpandAll}
-      cellTrailing={cellExpandAll}
+      persistentTrailing={expandAllButton}
+      cellTrailing={expandAllButton}
       hoverGroupName={isQuestions ? QUESTIONS_ROW_HOVER_GROUP : undefined}
       fullWidth={isQuestions && !questionsFitsCell}
       total={entry.count}
@@ -413,18 +340,18 @@ const gridCardStyles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     flexShrink: 0,
   },
-  cellIconButton: {
-    width: 20,
+  chevronIconButton: {
+    width: LIST_ROW_HEIGHT,
     height: LIST_ROW_HEIGHT,
-    borderRadius: theme.borderRadius.md,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
   },
-  fullIconButton: {
-    width: 32,
+  expandIconButton: {
+    width: LIST_ROW_HEIGHT,
     height: LIST_ROW_HEIGHT,
-    borderRadius: theme.borderRadius.md,
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
