@@ -4,6 +4,9 @@ import { buildFolderTree } from "@/folders-view/model/rows";
 import { readTreeState } from "@/folders-view/model/tree-wire";
 import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
+import { treeFolderIdForProject, treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
+import { filterFolderTree } from "@/folders-view/model/project-filter";
+import { chosenFolders } from "./folder-projects";
 import { createShareReader, createSummaryKeeper, summarizeFoldedFolders } from "./folder-summaries";
 import { toFolderSidebarThreads } from "./folder-view-threads";
 
@@ -164,4 +167,98 @@ it("changes only the summary of the folder an update is in, and none for one tha
   const queued = keep(summarize([{ ...cabinets, queuedMessageCount: 3 }, measure, tiles]));
   expect(queued.get("kitchen")).not.toBe(first.get("kitchen"));
   expect(queued.get("bath")).toBe(first.get("bath"));
+});
+
+it("counts a directory's changes once, and says a Space's own on its folder while that is open", () => {
+  const changed = (id: string, directory: string, additions: number) =>
+    createSidebarWorkspaceEntry({
+      serverId: "host",
+      workspace: {
+        ...space(id, 4),
+        workspaceDirectory: directory,
+        diffStat: { additions, deletions: 1 },
+      },
+    });
+  const spaces = [
+    changed("oak", "/work/shared", 5),
+    changed("ash", "/work/shared", 5),
+    changed("elm", "/work/elm", 7),
+  ];
+  const oak = treeFolderIdForSpace("host", "oak");
+  const ash = treeFolderIdForSpace("host", "ash");
+  const elm = treeFolderIdForSpace("host", "elm");
+  const within = (id: string) => ({ ...folder(id), parentId: "jobs" });
+  const summaries = summarizeFoldedFolders({
+    tree: buildFolderTree({
+      tree: readTreeState({
+        treeFolders: {
+          jobs: folder("jobs"),
+          [oak]: within(oak),
+          [ash]: within(ash),
+          [elm]: within(elm),
+        },
+        treeCollapsed: { jobs: true },
+      }),
+      threads: [],
+    }),
+    shares: [],
+    pendingArchiveByServer: new Map(),
+    workspaceEntries: new Map(spaces.map((entry) => [entry.workspaceKey, entry])),
+  });
+  expect(summaries.get("jobs")).toMatchObject({ additions: 12, deletions: 2, ofSpace: false });
+  expect(summaries.get(elm)).toMatchObject({ additions: 7, deletions: 1, ofSpace: true });
+});
+
+it("leaves the chosen project's folders, those around them and hand-made ones inside", () => {
+  const project = (viewKey: string, workspaceIds: string[] = []) => ({
+    viewKey,
+    hosts: [
+      {
+        serverId: "host",
+        projectId: viewKey,
+        iconWorkingDir: `/work/${viewKey}`,
+        worktreeSupport: "unknown" as const,
+      },
+    ],
+    workspaces: workspaceIds.map((workspaceId) => ({
+      workspaceKey: `host:${workspaceId}`,
+      serverId: "host",
+      workspaceId,
+      projectViewKey: viewKey,
+      projectName: viewKey,
+      projectKind: "git" as const,
+      workspaceKind: "directory" as const,
+      name: workspaceId,
+    })),
+  });
+  const ids = {
+    redwood: treeFolderIdForProject("redwood"),
+    cedar: treeFolderIdForProject("cedar"),
+    oak: treeFolderIdForSpace("host", "oak"),
+  };
+  const under = (id: string, parentId: string | null) => ({ ...folder(id), parentId });
+  const state = readTreeState({
+    treeFolders: {
+      clients: under("clients", null),
+      [ids.redwood]: under(ids.redwood, "clients"),
+      later: under("later", ids.redwood),
+      [ids.oak]: under(ids.oak, null),
+      [ids.cedar]: under(ids.cedar, null),
+      "cedar-later": under("cedar-later", ids.cedar),
+      "by-directory": under("by-directory", null),
+      empty: under("empty", null),
+    },
+    folderPlaces: { "by-directory": { serverId: "host", path: "/work/redwood/" } },
+  });
+  const isChosen = chosenFolders({
+    // An empty project has no Space to be known by.
+    projects: [project("redwood"), project("cedar", ["oak"])],
+    workspaceEntries: new Map(),
+    chosenProjectKeys: ["redwood"],
+    places: state,
+  });
+  const shown = filterFolderTree(buildFolderTree({ tree: state, threads: [] }), isChosen);
+  expect([...shown.folders.keys()].toSorted()).toEqual(
+    ["clients", ids.redwood, "later", "by-directory"].toSorted(),
+  );
 });

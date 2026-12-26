@@ -211,6 +211,14 @@ function openThreadOf(
   return inOpenSpace && drawsIt ? open : NO_OPEN_THREAD;
 }
 
+/**
+ * A folded folder speaks for what is in it, and a Space's folder for its Space also while open. A
+ * folder held open during a drag is folded in the tree but not in its row.
+ */
+function rowSummary(summary: FolderSummary | undefined, collapsed: boolean): FolderSummary | null {
+  return summary && (collapsed || summary.ofSpace) ? summary : null;
+}
+
 export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[] {
   const { marks, rollups, summaries, projectNames } = input;
   const projectFolderIds = new Set(input.projectFolders.values());
@@ -237,8 +245,7 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
         hasChildren: children.length > 0,
         state: rollup?.state ?? null,
         threadCount: rollup?.threadCount ?? 0,
-        // A folder held open during a drag is folded in the tree but not in its row.
-        summary: collapsed ? (summaries.get(folder.id) ?? null) : null,
+        summary: rowSummary(summaries.get(folder.id), collapsed),
         // An open Project leaves it to the folders in it, as its row always did.
         wantsYou: rollup?.wantsYou === true && (collapsed || facts.project === undefined),
         ...facts,

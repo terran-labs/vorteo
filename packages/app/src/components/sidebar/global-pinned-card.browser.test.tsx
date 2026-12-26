@@ -95,6 +95,7 @@ const model = vi.hoisted(() => {
   const spaces = new Map<string, SidebarWorkspaceEntry>();
   return {
     allProjects: [],
+    resolvedProjectFilters: [],
     projects: [],
     pinnedGroups: { pinnedChats: [] as SidebarWorkspaceEntry[] },
     workspaceEntriesByKey: spaces,

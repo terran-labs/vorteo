@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { shallow } from "zustand/shallow";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { sumFoldedFolders } from "@/folders-view/model/rollup";
-import type { FolderTree } from "@/folders-view/model/rows";
+import { foldersTopDown, threadWithHelpers, type FolderTree } from "@/folders-view/model/rows";
+import { treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { openQuestionCount } from "@/open-questions/model";
 import type { Agent } from "@/stores/session-store";
@@ -12,13 +13,22 @@ import { isSystemManagedWorkspace } from "@/workspace/lifecycle/system-workspace
 import type { FolderSidebarThread } from "./folder-view-threads";
 import { createUnchangedKeeper } from "./keep-unchanged";
 
-/** What a folded folder's row says for everything in it; its checklist is every thread's, summed. */
+/**
+ * What a folded folder's row says for everything in it; its checklist is every thread's, summed. A
+ * Space's folder also says when its Space last changed and what changed there while it is open, for
+ * no row in it does.
+ */
 export interface FolderSummary extends ChecklistProgress {
   openQuestions: number;
   queuedMessages: number;
   workingHelpers: number;
-  /** When a Space with a thread in it last changed state, as the Space's own row dates it. */
+  /** When a Space in it, or with a thread in it, last changed state. */
   changedAt: number | null;
+  /** Lines changed in the Spaces in it, or in its own Space, each directory counted once. */
+  additions: number;
+  deletions: number;
+  /** A Space's own folder. */
+  ofSpace: boolean;
 }
 
 const NOTHING: FolderSummary = {
@@ -26,6 +36,9 @@ const NOTHING: FolderSummary = {
   queuedMessages: 0,
   workingHelpers: 0,
   changedAt: null,
+  additions: 0,
+  deletions: 0,
+  ofSpace: false,
   completed: 0,
   total: 0,
   active: 0,
@@ -141,14 +154,12 @@ export function summarizeFoldedFolders({
     byServer.set(serverId, members);
     return members;
   }
-  return sumFoldedFolders(tree, NOTHING, (sum, thread) => {
+  const sums = sumFoldedFolders(tree, NOTHING, (sum, thread) => {
     const members = membersOf(thread.serverId);
     const space = workspaceEntries.get(`${thread.serverId}:${thread.spaceId}`);
-    const changedAt = space?.statusEnteredAt?.getTime() ?? null;
     const next = {
       ...sum,
       workingHelpers: sum.workingHelpers + (members.workingHelpers.get(thread.id) ?? 0),
-      changedAt: changedAt === null ? sum.changedAt : Math.max(changedAt, sum.changedAt ?? 0),
     };
     // Workspaces the system runs stay out of completion progress, as on a thread's own row.
     const counted = !isSystemManagedWorkspace(space, true);
@@ -165,12 +176,69 @@ export function summarizeFoldedFolders({
     }
     return next;
   });
+  return withSpaceFacts({ tree, workspaceEntries, sums });
+}
+
+type SpaceFacts = Pick<FolderSummary, "changedAt" | "additions" | "deletions">;
+
+function factsOf(spaces: Iterable<SidebarWorkspaceEntry>): SpaceFacts {
+  let changedAt: number | null = null;
+  // Spaces that share a directory show the same changes.
+  const diffs = new Map<string, NonNullable<SidebarWorkspaceEntry["diffStat"]>>();
+  for (const { serverId, workspaceDirectory, workspaceKey, statusEnteredAt, diffStat } of spaces) {
+    if (statusEnteredAt) changedAt = Math.max(changedAt ?? 0, statusEnteredAt.getTime());
+    if (diffStat) {
+      diffs.set(workspaceDirectory ? `${serverId}:${workspaceDirectory}` : workspaceKey, diffStat);
+    }
+  }
+  let additions = 0;
+  let deletions = 0;
+  for (const diff of diffs.values()) {
+    additions += diff.additions;
+    deletions += diff.deletions;
+  }
+  return { changedAt, additions, deletions };
+}
+
+/** Adds what the Spaces say: to each folded folder those in it, and to a Space's folder its own. */
+function withSpaceFacts({
+  tree,
+  workspaceEntries,
+  sums,
+}: Pick<FolderSummariesInput, "tree" | "workspaceEntries"> & {
+  sums: Map<string, FolderSummary>;
+}): Map<string, FolderSummary> {
+  const spaceOfFolder = new Map<string, SidebarWorkspaceEntry>();
+  for (const space of workspaceEntries.values()) {
+    spaceOfFolder.set(treeFolderIdForSpace(space.serverId, space.workspaceId), space);
+  }
+  const below = new Map<string, Set<SidebarWorkspaceEntry>>();
+  // Innermost first, so each folder finds the Spaces of the folders inside it.
+  for (const node of foldersTopDown(tree).toReversed()) {
+    const { id } = node.folder;
+    const own = spaceOfFolder.get(id);
+    const spaces = new Set<SidebarWorkspaceEntry>(own ? [own] : []);
+    for (const child of node.children) {
+      if (child.kind === "folder") {
+        for (const space of below.get(child.folder.id) ?? []) spaces.add(space);
+        continue;
+      }
+      for (const { thread } of threadWithHelpers(child)) {
+        const space = workspaceEntries.get(`${thread.serverId}:${thread.spaceId}`);
+        if (space) spaces.add(space);
+      }
+    }
+    below.set(id, spaces);
+    const sum = sums.get(id);
+    if (own) sums.set(id, { ...(sum ?? NOTHING), ...factsOf([own]), ofSpace: true });
+    else if (sum) sums.set(id, { ...sum, ...factsOf(spaces) });
+  }
+  return sums;
 }
 
 export type FolderSummaries = ReadonlyMap<string, FolderSummary>;
 
 const NO_SHARES: readonly AgentShare[] = [];
-const NO_SUMMARIES: FolderSummaries = new Map();
 
 export function createSummaryKeeper() {
   const keep = createUnchangedKeeper<readonly [string, FolderSummary]>({
@@ -188,9 +256,9 @@ export function createSummaryKeeper() {
 }
 
 /**
- * The folded folders' summaries, beside the tree and not in it: a checklist tick or a queued message
+ * The folders' summaries, beside the tree and not in it: a checklist tick or a queued message
  * changes one folder's summary, and neither the tree nor any other row. Only the docked look draws
- * them, so nothing is added up without it.
+ * what the threads add up to, so without it no thread is read.
  */
 export function useFolderSummaries({
   tree,
@@ -207,11 +275,9 @@ export function useFolderSummaries({
   );
   return useMemo(
     () =>
-      docked
-        ? keepUnchangedSummaries(
-            summarizeFoldedFolders({ tree, shares, pendingArchiveByServer, workspaceEntries }),
-          )
-        : NO_SUMMARIES,
-    [docked, keepUnchangedSummaries, pendingArchiveByServer, shares, tree, workspaceEntries],
+      keepUnchangedSummaries(
+        summarizeFoldedFolders({ tree, shares, pendingArchiveByServer, workspaceEntries }),
+      ),
+    [keepUnchangedSummaries, pendingArchiveByServer, shares, tree, workspaceEntries],
   );
 }

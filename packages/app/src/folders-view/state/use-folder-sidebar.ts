@@ -9,6 +9,7 @@ import { markDirectories, type DirectoryMarks } from "@/folders-view/model/direc
 import { threadWantsYou } from "@/components/sidebar/thread-outline-model";
 import { rollUpFolders, type FolderRollup } from "@/folders-view/model/rollup";
 import { folderPlacesOf } from "@/folders-view/model/folder-places";
+import { filterFolderTree } from "@/folders-view/model/project-filter";
 import {
   buildFolderTree,
   finishedHelperFolds,
@@ -38,6 +39,7 @@ import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-ag
 import { folderCreations } from "./create-before-file";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { byThreadNeed, rollUpFolderStatus, threadNeedGroup } from "./folder-status";
+import { chosenFolders } from "./folder-projects";
 import { useFolderSummaries, type FolderSummaries } from "./folder-summaries";
 import { withGraphRuns } from "./folder-view-runs";
 import {
@@ -64,6 +66,8 @@ interface FolderSidebarPresentation {
 export interface FolderSidebar extends FolderSidebarPresentation {
   treeState: TreeState;
   tree: FolderTree<FolderSidebarThread>;
+  /** The folders a project filter leaves out of the tree. */
+  hiddenFolderIds: ReadonlySet<string>;
   /** What each folded folder says for everything in it, by folder id. */
   summaries: FolderSummaries;
   actions: FolderSidebarActions;
@@ -194,8 +198,11 @@ function useFolderSidebarActions(shown: {
 
 /** Works the folder sidebar out. `FolderSidebarProvider` calls it once for everything that draws it. */
 export function useBuiltFolderSidebar({
+  active,
   workspaceEntries,
 }: {
+  /** Off, no thread is read, so the project filter has nothing to go by and leaves every folder. */
+  active: boolean;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
 }): FolderSidebar {
   const folderStore = useSidebarFolderStore(
@@ -241,7 +248,7 @@ export function useBuiltFolderSidebar({
     () => new Map(serverIds.map((id) => [id, selectPendingArchiveAgentIds(pendingState, id)])),
     [pendingState, serverIds],
   );
-  const { allProjects } = useSidebarModel();
+  const { allProjects, allWorkspaceEntriesByKey, resolvedProjectFilters } = useSidebarModel();
   const managedWorkspaceIdsByKey = useMemo(() => managedWorkspaceIds(allProjects), [allProjects]);
   const runsByServer = useGraphRunLists(serverIds);
   const seenRunKeys = useSeenRunsStore((state) => state.seen);
@@ -296,7 +303,7 @@ export function useBuiltFolderSidebar({
   // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
   const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
   const drawnState = useDrawnTreeState(treeState);
-  const tree = useMemo(
+  const everyFolder = useMemo(
     () =>
       buildFolderTree({
         tree: drawnState,
@@ -307,6 +314,25 @@ export function useBuiltFolderSidebar({
         keepsSpots,
       }),
     [drawnState, groupsByNeed, keepsSpots, pinnedThreads, threadOrder, threads],
+  );
+  const tree = useMemo(
+    () =>
+      !active || resolvedProjectFilters.length === 0
+        ? everyFolder
+        : filterFolderTree(
+            everyFolder,
+            chosenFolders({
+              projects: allProjects,
+              workspaceEntries: allWorkspaceEntriesByKey,
+              chosenProjectKeys: resolvedProjectFilters,
+              places: treeState,
+            }),
+          ),
+    [active, allProjects, allWorkspaceEntriesByKey, everyFolder, resolvedProjectFilters, treeState],
+  );
+  const hiddenFolderIds = useMemo(
+    () => new Set([...everyFolder.folders.keys()].filter((id) => !tree.folders.has(id))),
+    [everyFolder, tree],
   );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();
@@ -350,5 +376,5 @@ export function useBuiltFolderSidebar({
   });
   const actions = useFolderSidebarActions({ tree, threads });
 
-  return { treeState, tree, ...presentation, summaries, actions };
+  return { treeState, tree, hiddenFolderIds, ...presentation, summaries, actions };
 }
