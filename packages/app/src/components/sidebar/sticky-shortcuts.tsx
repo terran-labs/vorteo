@@ -10,12 +10,13 @@ import {
   Workflow,
   type LucideIcon,
 } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   SIDEBAR_TOUCH_CONTROL_HEIGHT,
+  useIsDockedChrome,
   useIsHairlineAffordance,
   useThemeDimension,
 } from "@/appearance/shape";
@@ -36,11 +37,13 @@ import { sidebarContainerRowStyles } from "./container-row";
 import {
   GLOBAL_CARD_KINDS,
   expandGlobalCard,
+  openGlobalCardModal,
   useGlobalCardStates,
   useGlobalCardsPresence,
   type GlobalCardKind,
 } from "./global-card-shell";
 import { useSidebarScrollTop } from "./list-reach";
+import { QuestionsBubbleIcon } from "./questions-bubble-icon";
 import { useSidebarPageRows, type SidebarPageId } from "./sidebar-nav-rows";
 import { useSidebarWidth } from "./sidebar-width";
 
@@ -58,6 +61,7 @@ const SECTION_ICONS: Partial<Record<GlobalCardKind, LucideIcon>> = {
 };
 const GRAPHS_ICON = Workflow;
 const BUILD_QUEUE_ICON = ChartGantt;
+const ThemedQuestionsBubble = withUnistyles(QuestionsBubbleIcon);
 const THEMED_ICONS = new Map(
   [
     ...Object.values(PAGE_ICONS),
@@ -117,6 +121,8 @@ function resolveButtonMetrics(input: {
 
 function ShortcutButton({
   icon,
+  customIcon,
+  customIconSize,
   label,
   selected = false,
   state = null,
@@ -126,6 +132,9 @@ function ShortcutButton({
   testID,
 }: {
   icon: LucideIcon;
+  /** Optional custom icon element replacing the Lucide icon (e.g. Questions count bubble). */
+  customIcon?: ReactNode;
+  customIconSize?: number;
   label: string;
   selected?: boolean;
   state?: StatusBadgeVariant | null;
@@ -143,9 +152,10 @@ function ShortcutButton({
       }),
     [metrics.radius, metrics.size],
   );
+  const resolvedIconSize = customIconSize ?? metrics.iconSize;
   const iconBoxStyle = useMemo(
-    () => inlineUnistylesStyle({ width: metrics.iconSize, height: metrics.iconSize }),
-    [metrics.iconSize],
+    () => inlineUnistylesStyle({ width: resolvedIconSize, height: resolvedIconSize }),
+    [resolvedIconSize],
   );
   const buttonStyle = useMemo(
     () => [
@@ -160,11 +170,12 @@ function ShortcutButton({
   const Icon = icon;
   const Themed = THEMED_ICONS.get(icon);
   const glyph =
-    isWeb || !Themed ? (
+    customIcon ??
+    (isWeb || !Themed ? (
       <Icon size={metrics.iconSize} color="currentColor" />
     ) : (
       <Themed size={metrics.iconSize} uniProps={selected ? selectedColor : mutedColor} />
-    );
+    ));
   const dot = state ? (
     <View style={styles.stateCutout}>
       <View
@@ -248,6 +259,7 @@ function PageShortcut({
 function SectionShortcut({
   kind,
   icon,
+  count,
   state,
   detailLabel,
   toTop,
@@ -256,6 +268,7 @@ function SectionShortcut({
 }: {
   kind: GlobalCardKind;
   icon: LucideIcon;
+  count?: number;
   state: StatusBadgeVariant | null;
   detailLabel?: string;
   toTop: () => void;
@@ -263,10 +276,31 @@ function SectionShortcut({
   metrics: ButtonMetrics;
 }) {
   const { t } = useTranslation();
+  const docked = useIsDockedChrome();
   const open = useCallback(() => {
+    if (openGlobalCardModal(kind)) return;
     toTop();
     expandGlobalCard(kind, useGlobalCardsPresence.getState().exclusive);
   }, [kind, toTop]);
+  const bubbleSize = metrics.iconSize + 2;
+  const customIcon = useMemo(() => {
+    if (kind !== "globalQuestions" || docked) return undefined;
+    return isWeb ? (
+      <QuestionsBubbleIcon
+        count={count ?? 0}
+        size={bubbleSize}
+        color="currentColor"
+        countTestID="sidebar-shortcut-globalQuestions-count"
+      />
+    ) : (
+      <ThemedQuestionsBubble
+        count={count ?? 0}
+        size={bubbleSize}
+        uniProps={mutedColor}
+        countTestID="sidebar-shortcut-globalQuestions-count"
+      />
+    );
+  }, [bubbleSize, count, docked, kind]);
   let baseLabel = t("sidebar.pinned.title");
   if (kind === "globalPreviews") baseLabel = "Live previews";
   else if (kind === "globalQuestions") baseLabel = "Questions";
@@ -274,6 +308,8 @@ function SectionShortcut({
   return (
     <ShortcutButton
       icon={icon}
+      customIcon={customIcon}
+      customIconSize={customIcon ? bubbleSize : undefined}
       label={label}
       state={state}
       hidden={hidden}
@@ -399,6 +435,7 @@ export function SidebarStickyShortcuts() {
               key={kind}
               kind={kind}
               icon={SECTION_ICONS[kind] ?? Pin}
+              count={cardStates[kind]?.count}
               state={cardStates[kind]?.state ?? null}
               detailLabel={cardStates[kind]?.label}
               toTop={toTop}
