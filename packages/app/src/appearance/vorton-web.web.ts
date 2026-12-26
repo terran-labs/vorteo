@@ -86,7 +86,7 @@ html :is(button, a, [role="button"], [role="link"], [role="tab"], [role="menuite
     pointer-events: auto;
   }
 }
-/* Labels and counts can give up space without adding to the fixed marks' intrinsic minimum. */
+/* Labels and activity marks can give up space without adding to the fixed marks' intrinsic minimum. */
 [data-workspace-flexible-marks] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

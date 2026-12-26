@@ -468,16 +468,20 @@ function fullWorkspace(
 }
 
 const rowHoverGroupClass = `vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}`;
+// Stands in for the sidebar's edge, which cuts off whatever leaves the row.
+const clippedRowStyle = { overflow: "clip" } as const;
 const noopArchive = (): void => undefined;
 
 function ProductionSidebarRows({
   alpha,
   harbor,
   width = 320,
+  indentLevel = 0,
 }: {
   alpha: SidebarWorkspaceEntry;
   harbor: SidebarWorkspaceEntry;
   width?: number;
+  indentLevel?: number;
 }) {
   const [selectedId, setSelectedId] = useState(alpha.workspaceId);
   const [queryClient] = useState(
@@ -521,7 +525,7 @@ function ProductionSidebarRows({
                 />
                 <WorkspaceThreadLines workspace={alpha} indentLevel={0} />
               </div>
-              <div className={rowHoverGroupClass}>
+              <div className={rowHoverGroupClass} style={clippedRowStyle}>
                 <WorkspaceRowInner
                   workspace={harbor}
                   selected={selectedId === harbor.workspaceId}
@@ -533,7 +537,7 @@ function ProductionSidebarRows({
                   menuController={null}
                   archiveLabel="Archive"
                   onArchive={noopArchive}
-                  indentLevel={0}
+                  indentLevel={indentLevel}
                 />
                 <WorkspaceThreadLines
                   workspace={harbor}
@@ -681,6 +685,29 @@ describe("production workspace row thread fold interaction", () => {
     // Clicking the workspace row itself still selects Harbor, proving row press wiring is live.
     await userEvent.click(harborRow);
     expect(fixture.getAttribute("data-selected-workspace")).toBe("harbor");
+  });
+
+  it("shortens a long name before its last activity, and keeps the menu in reach in a deep folder", async () => {
+    const alpha = fullWorkspace("alpha", "Alpha workspace");
+    const harbor = fullWorkspace(
+      "harbor",
+      "Harbor launch support for every packaged release channel",
+    );
+    harbor.protected = true;
+    harbor.statusEnteredAt = new Date();
+    seed([thread("one", "harbor"), thread("two", "harbor")]);
+
+    const shallow = mount(<ProductionSidebarRows alpha={alpha} harbor={harbor} />);
+    const time = shallow.querySelector('[data-testid="sidebar-workspace-timestamp"]');
+    // Text wider than its box is cut off.
+    expect(time?.scrollWidth).toBeLessThanOrEqual(time?.clientWidth ?? 0);
+
+    // A deep folder leaves no room for the time. Hovering the menu fails if it left the row.
+    const deep = mount(<ProductionSidebarRows alpha={alpha} harbor={harbor} indentLevel={12} />);
+    const row = page.elementLocator(deep).getByTestId("sidebar-workspace-row-srv:harbor");
+    await userEvent.hover(row.getByRole("button", { name: "Workspace actions" }), {
+      timeout: 2000,
+    });
   });
 
   it("keeps count and caret uncovered by the narrow-sidebar hover overlay menu", async () => {
