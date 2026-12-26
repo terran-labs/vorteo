@@ -1284,7 +1284,7 @@ export const fr: TranslationResources = {
       actions: {
         exitFocusMode: "Quitter le mode concentration",
         newTab: "Nouvel onglet",
-        newAgent: "Nouveau fil",
+        newAgent: "Nouveau fil dans un onglet",
         newTerminal: "Nouveau terminal",
         preparingTerminal: "Préparation de l’onglet de terminal…",
         preparingTerminalTooltip: "Préparation du terminal…",

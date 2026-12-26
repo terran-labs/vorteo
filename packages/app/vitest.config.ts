@@ -232,6 +232,8 @@ export default defineConfig({
       "react-native-gesture-handler > invariant",
       "expo-haptics",
       "expo-keep-awake",
+      // The real sheet library, for the suites that do not use the stand-in below.
+      "@gorhom/bottom-sheet/lib/module/index.js",
     ],
     exclude: [
       "react-native-enriched-markdown",

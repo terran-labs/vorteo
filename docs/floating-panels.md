@@ -398,6 +398,11 @@ sheet rests above the bottom edge, with a gap under its buttons. Do not work aro
 screen with a delay or `preventScroll`: the container covers every sheet and every focus call,
 `autoFocus` included.
 
+A sheet can lose its owner between being mounted and starting to open, for example when choosing a
+tab replaces the header that owns the tab sheet. The library skipped its cleanup in that moment, so
+the sheet opened with nothing left to close it. The same patch removes it. A screen does not need
+to close its sheet before it unmounts.
+
 Below its tallest height a sheet holds its list: a finger drags the sheet, not the list. When the
 finger lifts, Gorhom's web scroll handler used to send the held list to its top, so a tap landed on
 another row. The patch keeps the list where the touch found it, as Gorhom does on native.

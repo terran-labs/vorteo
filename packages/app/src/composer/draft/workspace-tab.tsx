@@ -772,6 +772,7 @@ export function WorkspaceDraftAgentTab({
             turnPresentation={turnPresentation}
             pendingPermissions={EMPTY_PENDING_PERMISSIONS}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            joinsWorkspaceCards={isPaneFocused}
           />
         </LaunchMessageEntrance>
       ) : (

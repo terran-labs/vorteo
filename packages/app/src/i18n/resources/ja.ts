@@ -1265,7 +1265,7 @@ export const ja: TranslationResources = {
       actions: {
         exitFocusMode: "フォーカスモードを終了",
         newTab: "新しいタブ",
-        newAgent: "新しいスレッド",
+        newAgent: "タブで新しいスレッド",
         newTerminal: "新しいターミナル",
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",

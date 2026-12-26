@@ -1302,7 +1302,7 @@ export const ru: TranslationResources = {
       actions: {
         exitFocusMode: "Выйти из режима фокусировки",
         newTab: "Новая вкладка",
-        newAgent: "Новая беседа",
+        newAgent: "Новая беседа во вкладке",
         newTerminal: "Новый терминал",
         preparingTerminal: "Подготовка вкладки терминала",
         preparingTerminalTooltip: "Подготовка терминала...",

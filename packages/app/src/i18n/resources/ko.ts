@@ -1247,7 +1247,7 @@ export const ko: TranslationResources = {
       actions: {
         exitFocusMode: "집중 모드 종료",
         newTab: "새 탭",
-        newAgent: "새 스레드",
+        newAgent: "탭에서 새 스레드",
         newTerminal: "새 터미널",
         preparingTerminal: "터미널 탭 준비 중",
         preparingTerminalTooltip: "터미널 준비 중...",

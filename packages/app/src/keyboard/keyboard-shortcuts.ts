@@ -423,7 +423,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-tab-target-agent",
       section: "tabs-panes",
-      label: "New thread",
+      label: "New thread in a tab",
     },
   },
   {
@@ -434,7 +434,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-tab-target-agent",
       section: "tabs-panes",
-      label: "New thread",
+      label: "New thread in a tab",
     },
   },
   {
