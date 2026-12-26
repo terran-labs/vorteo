@@ -30,6 +30,9 @@ import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer
 import { Button } from "@/components/ui/button";
 import { LinkedText } from "@/components/ui/linked-text";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { DOCKED_CARD_ACTION_SIZE, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
@@ -286,6 +289,41 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   );
 }
 
+function QuestionsExpandAction({ onPress }: { onPress: () => void }) {
+  const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const buttonStyle = useMemo(
+    () => [
+      styles.expandButton,
+      docked && !touch && styles.expandButtonDocked,
+      touch && styles.expandButtonTouch,
+    ],
+    [docked, touch],
+  );
+  const button = (
+    <Button
+      variant="secondary"
+      size={touch ? "md" : "sm"}
+      leftIcon={Maximize2}
+      onPress={onPress}
+      accessibilityLabel="Expand open questions"
+      style={buttonStyle}
+      textStyle={styles.expandButtonText}
+      testID="open-questions-expand"
+    >
+      Expand
+    </Button>
+  );
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="top" offset={8}>
+        <TooltipText label="Expand open questions" description="Open in full-screen focus view" />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function buildQuestionsHeadingAction(input: {
   hasUnanswered: boolean;
   postponedCount: number;
@@ -294,16 +332,7 @@ function buildQuestionsHeadingAction(input: {
   onOpenModal: () => void;
 }): ReactNode {
   if (input.hasUnanswered) {
-    return (
-      <TaskCardAction
-        iconOnly
-        leftIcon={Maximize2}
-        onPress={input.onOpenModal}
-        accessibilityLabel="Expand open questions"
-        tooltipDescription="Open in full-screen focus view"
-        testID="open-questions-expand"
-      />
-    );
+    return <QuestionsExpandAction onPress={input.onOpenModal} />;
   }
   if (input.postponedCount > 0) {
     return (
@@ -1278,6 +1307,31 @@ function AnsweredQuestionRow({
 const HIGHLIGHTED_STATE = { selected: true };
 
 const styles = StyleSheet.create((theme) => ({
+  expandButton: {
+    height: FLOATING_PANEL_CONTROL_HEIGHT,
+    minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: 0,
+    gap: theme.spacing[1.5],
+    marginLeft: theme.spacing[1.5],
+    borderRadius: theme.shape.panelRadius,
+    flexShrink: 0,
+  },
+  expandButtonDocked: {
+    height: DOCKED_CARD_ACTION_SIZE,
+    minHeight: DOCKED_CARD_ACTION_SIZE,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.shape.controlRadius,
+  },
+  expandButtonTouch: {
+    height: 44,
+    minHeight: 44,
+    paddingHorizontal: theme.spacing[3.5],
+  },
+  expandButtonText: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+  },
   postpone: { flexDirection: "row", justifyContent: "flex-end" },
   question: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
   prose: { gap: theme.spacing[1.5], width: "100%", maxWidth: 760 },

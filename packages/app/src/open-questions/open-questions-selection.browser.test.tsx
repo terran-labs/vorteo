@@ -682,6 +682,18 @@ describe("OpenQuestionsCard postponed deep links and answered option previews", 
         container.querySelector('[data-testid="sub-thread-approval-safety-callout-perm-safety-1"]')
           ?.textContent,
       ).toContain("safety check stopped this command");
+
+      // The upper-right Expand button opens the full modal.
+      const expandBtn = container.querySelector<HTMLElement>(
+        '[data-testid="open-questions-expand"]',
+      );
+      expect(expandBtn).not.toBeNull();
+      act(() => {
+        expandBtn?.click();
+      });
+      expect(
+        container.querySelector('[data-testid="mock-expanded-questions-modal"]'),
+      ).not.toBeNull();
     } finally {
       act(() => root.unmount());
     }
