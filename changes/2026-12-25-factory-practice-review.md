@@ -1,7 +1,0 @@
-### Maintenance
-
-- Practice mode can no longer delay Factory's start, count an issue twice, or forget the difference that ended a row of matches. An issue is not compared when practice mode was off for any part of it.
-
-## Maintenance review
-
-Fixes from the independent review of the first six steps of practice mode. Factory's start waits at most one second for the graph binding, which is read as a plain file of bounded size, and an answer that comes later is ignored. The reconciler and the runtime copy what they show, so the observer never holds an object that a planned action shares. The practice log refuses links, identifiers that are no run's and entries out of their place, and old runs are deleted by a new method of the run record store that checks the same. The count takes different issues, in the order of the log and not of the clock, only when their steps lead to the end of the graph once more, and the last difference against a graph is never forgotten. Each issue remembers when its graph was chosen, and every look asks for the present choice, also when the issue looks as before. A file of a pull request without a status is read as before. Regression tests cover each finding. The graph engine guide is updated. The inventory was reviewed and no entry changes, since practice mode does what its entry says. No wire message or setting changes. README is unchanged because the feature is off and unproven.

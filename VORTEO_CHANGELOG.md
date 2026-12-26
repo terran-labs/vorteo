@@ -1,5 +1,151 @@
 # Vorteo changelog
 
+## 26.12.2504 - 2026-12-25
+
+### Fixes
+
+- On a phone, an explanation you tap open stays open while the agent writes. It still closes when you scroll its row away.
+- A thread with a long name in the sidebar shows its change counts or last activity again. The name shortens to make room, as it did before mid-December.
+- On a phone, choosing a tab whose message editor is full screen no longer leaves the "Thread tabs" sheet open on top of the editor.
+- A new thread opens on the profile you used last again, even when the first account for that profile's provider is signed out or not installed. The draft used to fall back to manual settings with no notice. If no account is ready yet, the profile is applied as soon as one is.
+- Choosing a profile for a new thread no longer does nothing when the first matching account isn't ready and another one is.
+- A sub-thread's result that was saved in its starter's queue, because every account was at its limit, now counts as told when a turn takes it from the queue. It was never counted before.
+- New thread's "Starts in" line lines up with the controls above it, instead of touching the edge of the screen on a phone.
+- "Projects without a folder" names the machine that needs an update, instead of asking to open the sidebar when that would not help.
+- Closing a project's settings returns to where you opened them, as a folder's settings already do.
+- New thread's full-screen editor no longer shows the "Starts in" line above it.
+- Pressing the mouse on a message while the window or the chat changes size no longer stops the chat from following new output.
+- Turning practice mode on never replaces a flow that somebody else chose in the meantime. The section then shows how the project stands now and asks you to decide again.
+- A double press on a practice mode switch sends one change.
+- The starter flow "Factory: one issue" now has every step Factory takes, so practice mode accepts it. Its task board shows the six steps Factory reports on.
+- A practice mode question that is still open when you leave the flow's page no longer changes anything, even if you come back before answering it.
+- The composer's profile picker greys out a saved profile when no connected account offers its model or reasoning level. Before, you could pick one whose saved settings no account could use. A profile with several models stays available while any account can run one of them.
+- The composer's profile picker no longer greys out a profile whose model is defined only in the project's own provider config, such as an OpenCode or Pi project file.
+- Opening the model menu while a computer is disconnected says to reconnect again, in every language, instead of showing only "Model" beside a greyed-out Send button.
+- Command Center and the keyboard shortcuts list no longer show two different entries called "New thread". The one that opens a thread beside the current one (Cmd+Shift+A, or Ctrl+Shift+A) is now "New thread in a tab". "New thread" still opens the New thread page (Cmd+N, or Ctrl+N).
+- Page Up, the mouse wheel and touch keep your place in a busy chat, even when the page is too slow to show the scroll at once. New output no longer pulls you back to the bottom.
+- Projects without an open workspace keep their place in the sidebar when an installation upgrades to folders. Before, they disappeared from it, though nothing was deleted.
+- A first message sent while a new thread's models are still loading waits for them, then sends once. Before, it was refused with "Model defaults are still loading". The page says that it is waiting. If the models have not loaded after 15 seconds, the text returns to the box with that reason.
+- The first message of a new thread stays where it is when the thread starts. Before, it moved 8 pixels to the left, and an attached picture turned grey for a moment.
+- Messages no longer move sideways just after a thread opens in a wide window.
+- A finished helper you marked unread before this update stays in the sidebar until you read it.
+- A finished helper with a new, unhandled result stays in the sidebar when the disk refused to clear the handling of the one before.
+- A helper you marked unread stays in the sidebar when the computer's clock was set back in between.
+- When a project is empty on one computer and in use on another, its sidebar folder keeps the directory of the one in use. A project whose only workspace was moved to another project keeps its own folder.
+- A graph step that is finished a second time with another outcome is now told that the first outcome stands and the new one was not recorded.
+
+### Known limitations
+
+- Such a result that goes out only after a Host restart is still not counted as told.
+
+### Internal
+
+- The installation test for starting a thread on another machine follows today's profile menu, and two browser tests no longer depend on timing or on a control that phones hide.
+- The installation test for New thread's directory no longer gets stuck on a phone when the directory list is still open from an earlier try.
+- The installation test for New thread's directory runs on the Host only, because the app no longer shows the retired Dev container. The test with two machines now also checks that a draft survives switching between them.
+- The browser tests follow the removed project list and project picker: project settings open from the sidebar, and New thread's directory decides the project.
+- The folder set-up's test for a workspace without a project no longer expects its empty neighbour project to be left out.
+- The project move is combined with the newest main. The flow chat reads the home folder's path from the New thread folder choice, because the project picker that held it is gone.
+- The project move is combined with the repaired browser tests, which its own test changes build on.
+- The project move is combined with 26.12.2503.
+- The project move is combined with 26.12.2502.
+- "Make a folder" names a folder the way the sidebar does while a machine's folder set-up is still to come. The design and floating panel guides no longer point at the removed project screens.
+- Brought the graph engine branch up to date with main, including saved graphs in the app and a flow's run statistics.
+- Brought the graph engine branch up to date with main after beta 26.12.2502.
+- The folder set-up's test covers an empty Vorteo System project, which gets no folder.
+- Added the plan for moving projects without a folder into folders. Nothing runs it yet.
+- The Host can copy the saved sidebar and list archived projects, for the coming move of projects into folders. Nothing uses either yet.
+
+### Fixed
+
+- The Host no longer exits when it stops an agent session, a git command or a worktree setup command and the small system program that lists processes is missing or cannot start. It then stops only that process.
+- After you upgrade Claude Code, refreshing its account shows the new models at once. The old list could stay for up to a minute.
+
+### Features
+
+- A flow's page and its task board now have a Practice mode section. It lists the Factory projects of the Host, turns practice mode on or off for each, and asks first when that replaces another flow or starts the count again.
+- For each project that practices with the flow, it shows how many issues matched in a row, which ways an issue can go were proven, and what Factory and the flow did differently.
+- Settings › Threads › Projects without a folder moves your remaining projects into folders when you ask. It shows which folders it will make, copies the sidebar first, and leaves projects, threads and settings as they are. A project whose folder you removed is listed with "Make a folder".
+- The project screens and the "Show project screens" switch are gone: folders do what they did. `vorteo project` still works and says so.
+- A step of a graph run can wait for a time, a pull request to be merged or closed, a workflow run or named checks on GitHub. The wait carries on after a daemon restart. Graph runs stay off unless a Host turns them on.
+- A step of a graph run can be marked "one at a time", so that only one step on the Host uses its agent profile at once. The others wait in order, also across a daemon restart. Graph runs stay off unless a Host turns them on.
+- A step of a graph run can be done by a thread that already exists. The step waits in that thread's message queue and never interrupts it. Stop takes back a step the thread has not read yet, and tells the thread otherwise. Graph runs stay off unless a Host turns them on.
+
+### Live tweaks
+
+- Collapsed supporting cards on standard themes now stay on one line with a single plain right-aligned primary count (without tinted chip backgrounds), keeping icon+count visible when narrow and leaving Strata docked themes unchanged. Release prep: update docs/vorteo-customizations.md line 5762 (folded cards now show 1 primary count on standard themes, 2 on Strata).
+- Expand desktop sidebar right-edge buttons (collapsed and expanded Questions Expand-all and chevron, breadcrumb +, folder/thread/workspace menus, Focus, Live previews header actions, Pinned place Unpin, section headings, and expanded project row actions) to full 32 px row height flush to the right edge with rounded lg corners. Fixes the narrow 20 px collapsed Questions buttons; at 320 px default sidebar width collapsed Questions now takes a full row (~341 px needed for two columns). Touch 44 px sizing and Strata docked layout are kept (Strata picks up lg corners on Questions/Live previews buttons and 2 px tighter Live previews gap). Left for follow-up if wanted: Pinned thread Unpin inside row hover and collapsed project row Focus button.
+- app: Render the sub-thread 'Back to parent' row using the same full-width TaskCard/TaskCardHeader styling, height, icon alignment, and hover fill as the other right-sidebar rows, with a desktop 'Back to parent' tooltip showing the full parent title.
+- Kept GlobalOpenQuestionsCard mounted in its fixed full-width row with 32px desktop TaskCardHeader compactRow height so expanding/collapsing Questions produces 0px vertical shift (except on <720px exclusive sidebars closing an open card above); switched the expanded sidebar Questions icon in standard themes to the squared speech-bubble-with-tail count icon with bottom-right attention dot and screen-reader count/fault label (Strata unchanged); added spacing[2] (8px) above inline ThreadSectionHeading to match the toolbar-to-Dashboard visual rhythm.
+- The 'This tab is out of date' notice floats over the page again, with its own Reload button, instead of being an item in Questions.
+- Added top navigation icons between Search and Schedules in the minimized compact sidebar: a squared speech-bubble Questions icon showing the live open count (0, 1-99, 99+) always immediately under Search, followed by Graphs, Build queue, Live previews, and Dashboard with subtle colored attention/status dots and spoken/tooltip 'needs attention' labels. Uses SidebarHeightContext so Live previews expands exclusively on short windows and trims trailing optional icons below ~648px (down to Questions only below ~516px) so projects keep room; hidden icons' warning dots are visible when the sidebar is expanded.
+- Harden web AttachmentLightbox portal and zoom toolbar: mount inside #overlay-root as a named dialog with no-drag and top window-chrome clearance (matching PreviewWindow so images stay centered; removes web fade-in and lets toasts appear above the lightbox), widen toolbar overlay across the viewport, and prevent mousedown selection side effects without blocking PressResponder highlights. Note: the owner's intermittent unclickable-buttons report has not yet been reproduced; this is hardening pending repro.
+- Added animated spinners for in-flight question answers and centered, illustrated All caught up and filter-empty views. Removed the Pinned count badge, added an amber/red attention dot on Questions tiles and collapsed sticky shortcut icons (with accessible status labels), stretched incomplete last grid rows full width, dialed first-to-second row icon alignment, and slid sticky shortcut icons smoothly in and out from the top (note: the slide animation does not yet check prefers-reduced-motion).
+- app: Add symmetric Postponed and Answered accordions in both the expanded Questions rail and primary pane (with Postponed above Answered, auto-unfolding when nothing waits, and search across answered questions), and show clickable original option image/clip thumbnails on answered questions opening the read-only gallery (release-prep: note both sections and answered option previews in docs/vorteo-customizations.md).
+- Removed the stacked workspace-name subtitle line from compact/tablet tab chips so touch devices show the same single-line thread title as desktop. Maintenance review: reverses adc1015cd per owner request and supersedes the tablet tab sentence in docs/vorteo-customizations.md (line 6771) at next release prep.
+- Drop the transient '✓ Queued. Open Queue above...' line above the composer on standard themes while preserving it on Strata (docked) themes, and invoke onMessageSent on queued sends so queuing while scrolled up scrolls down to the unfolded Queue card.
+- Removed the explicit empty color prop on withUnistyles(QuestionsBubbleIcon) so uniProps supplies the sidebar muted theme color cleanly instead of leaving the speech-bubble outline invisible and the count black. Also fixes the same bug on the compact sidebar rail in the native phone and tablet apps (not verified on a physical native device; verified live in Chromium on web).
+- Agent tool, model and folder items in Questions have shorter titles that are not cut off.
+- app: Keep postponed questions out of the thread and global sidebar Questions cards so they live in the expanded Questions modal only (release-prep: note in docs/vorteo-customizations.md that postponed questions appear only in the expanded view).
+- Pinned PWAs on Android now link the theme-matched standalone manifest again so Android's top system status/title bar stays visible while keeping the edge-to-edge bottom-gap fix. Maintenance review: reverses the 2026-12-24 full-screen-on-Android decision per owner request; already-pinned Android apps refresh when Chrome rechecks the manifest or immediately after unpinning and re-pinning. Published full-screen manifests remain intact.
+- Browser interface zoom buttons and keyboard shortcuts now include 95% and 105% stops around 100% while leaving all other stops unchanged (75, 80, 90, 95, 100, 105, 110, 120 ... 200). Maintenance review: supersedes the ten-point step wording in docs/vorteo-customizations.md (lines 5667 and 6218) at next release prep.
+- app: Reduce desktop web AgentStream bottom padding in strategy-web.tsx from 16px (two panel insets) to 8px (CARD_GAP) so the space between the lower thread cards and the composer matches the gap between cards (desktop web only; mobile web and native unchanged).
+- Anchored the composer recording overlay to the bottom edge (justifyContent: flex-end, removing full-height vertical centering) so the voice recording banner's bottom aligns with the normal message editing field behind it on foldables, tablets, and desktop (including tall new-thread fields); narrow phone layout is unchanged. Note: on wide touch screens, an unusually tall failed-recording banner that exceeds the composer height would clip at the top under the existing recordingContainer overflow bound.
+- Removed horizontal lines at the base of headings and scroll-start regions in standard themes so the scroll edge fade carries the transition; Strata (docked) themes keep every divider unchanged. Note: native apps and code/diff toolbars have neither a line nor a web CSS edge fade in standard themes. Intentionally kept: browser address bar row, model picker profiles/section dividers, expanded download header, diff file headers, tool call group headers, and in-page changelog/dashboard headings.
+- Exclude the Idle (done) group from the Active threads sidebar view on standard themes (keeping Idle in Strata's standalone status view and under All threads), show a concise 'No active threads' empty card with a 'Show all threads' button when none are active, and update the eight browser specs that previously expected Idle rows in Active.
+- Rolled up owner-facing descendant sub-thread approvals (including Bypass safety checks and escalated approvals, via the same ownerPendingRequests rule used by Global Questions and the sidebar Needs you badge) into the parent thread's Questions card and expanded modal, with Accept/Deny/Go to thread and synced Postpone support.
+
+### Documentation
+
+- The feature inventory describes today's interface changes: zoom stops at 95% and 105%, one-line tab titles on tablets, the visible status bar on Android, postponed and answered questions in the full view, approvals from started threads, and an Active view without idle threads.
+
+### Installer tests on GitHub
+
+- The installer tests cover the upgrade from 26.12.1301, the production release most installations run. The new installation test no longer asks for a Dev container, which new installations have not had since December 15.
+
+### Maintenance
+
+- Browser tests: the test that holds a paragraph still while a response streams no longer fails when a slow machine delivers its wheel turn late.
+- The owner's own app can now ask the daemon which Factory projects practice with a graph and how that went, and turn practice mode on or off without a restart. No screen shows it yet.
+- A graph run step that waits for GitHub keeps the repository it began with, picks the newer of two workflow runs from the same second, and finds a named check on any page of GitHub's answer. A wait for a time that is looked at late goes by whether the time or the step's limit came first. Graph runs stay off unless a Host turns them on.
+- A graph run's briefs, reminders and stop notices queued on an existing thread now count as automatic messages, so an account's usage floor holds them until usage allows or the owner writes. Graph runs stay off unless a Host turns them on.
+- A graph run no longer reminds a thread that somebody stopped after a daemon restart, or because something else about the thread changed, such as marking it unread. It stays at rest until its next message. Graph runs stay off unless a Host turns them on.
+- Classified borrowed-thread stop steering in the held-thread call-site check and hardened `BorrowedThreadHost` and `ThreadHost` so a thread placed on an import hold is never steered, reminded, or given queued Stop notices. Graph runs stay off unless a Host turns them on.
+- A graph run writes to an existing thread only when the thread that started the run may send messages. A stopped step's message is never delivered later, a thread somebody stopped is not reminded, and a message that cannot be delivered fails the step instead of leaving the run waiting.
+- An existing thread names the step it finishes, so a late or repeated call never finishes the next one. A profile or thread that one step at a time may use stays with its step through a daemon restart, and a run paused at the last moment takes no turn and sends nothing. Graph runs stay off unless a Host turns them on.
+- Closed two remaining existing-thread delivery paths: queue delivery now drops persisted graph reminders on manually stopped threads before starting a turn (even before graph recovery runs on startup), and Stop checks the thread's persisted timeline even when idle or unloaded so a steered notice is never re-queued after a restart. Graph runs stay off unless a Host turns them on.
+- Tightened two existing-thread delivery guards: queued turn start rechecks admission after looking up whether a graph reminder is obsolete, and Stop only reuses retained timeline rows when complete while letting transient history read errors retry through recovery instead of duplicating a Stop notice. Graph runs stay off unless a Host turns them on.
+- Closed three narrow races on existing-thread graph steps: Stop reads pending and accepted queue state in one serialized operation so a quota requeue cannot leave a canceled brief queued, a manual Stop withdraws pending graph reminders live and during restart recovery while keeping owner messages, and a Stop notice steers only into an active turn instead of starting an unconfirmed foreground turn that could send the notice twice. Graph runs stay off unless a Host turns them on.
+- Rechecked the graph run's abort signal after the async import-hold lookup inside `BorrowedThreadHost.queueMessage()` so pausing or stopping during an unloaded thread's storage read cannot enqueue a brief or reminder. Graph runs stay off unless a Host turns them on.
+- The browser test for clicking the file editor beside a chat opens the file beside the chat again.
+- Practice mode can no longer delay Factory's start, count an issue twice, or forget the difference that ended a row of matches. An issue is not compared when practice mode was off for any part of it.
+- Practice mode never takes any of the time Lean Factory has for its start, and a report is never shown with another version than the one it is about.
+- Practice mode never counts an issue as a match when it missed some of the work, also when it had fallen behind at the time.
+- Practice mode still knows after a restart that it missed some of an issue's work, so that issue is never counted as a match.
+- Practice mode checks its log again whenever something else has changed it, so a damaged log never counts toward the 20 matches.
+- Turning practice mode on or off from a page that is out of date no longer replaces what another app chose meanwhile.
+- The desktop test for scrolling the Settings menu uses a window wide enough to show that menu.
+- Two sidebar tests no longer expect the Show background switch, which was removed on purpose.
+- Browser tests run on a developer's computer also ignore keys for other services, such as GitHub, Cursor and Kimi, and the desktop app's renderer tests get the same protection.
+- The Claude upgrade test again upgrades under the same command. It fails until Vorteo notices the new version without waiting a minute.
+- Browser tests for provider upgrades, sidebar row menus, sidebar title width and rewinding follow the current interface.
+- Browser tests run on a developer's computer no longer reach that person's Claude, Codex or Antigravity programs, logins or saved sessions.
+- Three tests for the conversation cards follow the current tiles, headers and folded finished threads.
+- Seven browser tests that failed in the beta's GitHub run follow the current menus, and no longer depend on how fast the page loads.
+- Factory's reading of a pull request now keeps what happened to each file, such as added, edited or removed, so that practice mode can tell a changed test from a new one.
+- A graph with a command that changes something outside is refused when a run starts, with the reason: only the owner may allow one, and nothing asks for that yet.
+- Pausing a graph run no longer counts toward the time limit of a step that waits for a time or for something on GitHub. A paused run also lets other runs go before it for a profile or thread that one step at a time may use, and a reminder to an existing thread is held back until the run goes on. Graph runs stay off unless a Host turns them on.
+- The graph engine guide now says that all five drills passed on an installed daemon on 24 December 2026, and lists what they did not show.
+- Practice mode can write down how a graph would have followed an issue, and count the issues in a row that matched. Nothing calls it yet.
+- Practice mode can now follow Lean Factory's real issues through a saved graph and write down where the two differ. It is off unless a project is bound to a graph in a file on the Host, and nothing shows its report yet.
+- The rules that turn what Factory did on an issue into the steps of a graph are written and tested. Nothing calls them yet.
+- Factory's path for one issue now exists as a saved graph. It can be saved and read on a Host with graph runs on, and starting it is refused, because nothing can do its action steps yet.
+- A Host can name the saved graph that a Factory project practices with, in a file of its own. Nothing reads it yet.
+
+### Changes
+
+- A finished helper now leaves the sidebar 24 quiet hours after the thread that started it handled its result. Reading the result no longer starts the wait. Helpers without a record of that handling stay listed.
+
 ## 26.12.2503 - 2026-12-25
 
 ### Fixes
