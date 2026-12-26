@@ -206,21 +206,17 @@ for (const width of [390]) {
     for (const id of ["codex-2", "codex-3", "claude-1"]) {
       await expect.element(page.getByTestId(`global-quota-lane-${id}`)).toBeVisible();
     }
-    // The session burns out at the daemon's pace, then the weekly window carries on, low.
+    // Visual charts always plot the weekly allowance (29% on codex-2, 52% on Claude 1),
+    // while tight 5-hour limits still surface in the graduated multi-limit badges beside the lane.
     expect(
       page.getByTestId("global-quota-lane-codex-2").element().getAttribute("aria-label"),
-    ).toMatch(
-      /nearly out until .+, then out of quota until .+, then running low until .+, then plan capacity$/,
-    );
-    // Graduated multi-limit glyphs split 5-hour burst (6%) and 7-day weekly (29%) on codex-2,
-    // while keeping healthy accounts like Claude 1 quiet ("52% left").
+    ).toMatch(/running low until .+, then plan capacity$/);
     expect(page.getByTestId("global-quota-codex-2-burst").element().textContent).toBe("6%");
     expect(page.getByTestId("global-quota-codex-2-weekly").element().textContent).toBe("29%");
     expect(page.getByTestId("global-quota-claude-1-quiet").element().textContent).toBe("52% left");
-    // The row's button says what the lane draws, in order.
     expect(
       page.getByTestId("global-quota-toggle-codex-2").element().getAttribute("aria-label"),
-    ).toMatch(/6% left · runs out .+ · back /);
+    ).toMatch(/29% left · resets .+5-hour 6% left/);
     expect(page.getByTestId("global-quota-window-codex-2-weekly").query()).toBeNull();
     expect(container!.querySelectorAll('[role="progressbar"]').length).toBe(0);
 

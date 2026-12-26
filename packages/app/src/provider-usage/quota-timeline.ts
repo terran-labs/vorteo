@@ -5,8 +5,9 @@ import {
   type ProviderMark,
 } from "@/components/provider-lab";
 import { bestChoice, rankedRows } from "./best-account";
-import type { QuotaAccount } from "./global-quota";
+import { weeklyChartAccount, type QuotaAccount } from "./global-quota";
 import {
+  accountRunway,
   formatShortMoment,
   modelLimits,
   runwaySummary,
@@ -93,8 +94,11 @@ export function quotaCellSeries(
   const best = bestChoice(rows, now)?.best.account.providerId ?? null;
   const perGroup = new Map<string, number>();
   return accounts.flatMap((account): QuotaCellSeries[] => {
-    const runway = rows.find((row) => row.account === account)?.runway;
-    if (!runway || account.disconnected || runway.state === "unknown") return [];
+    const baseRunway = rows.find((row) => row.account === account)?.runway;
+    if (!baseRunway || account.disconnected || baseRunway.state === "unknown") return [];
+    const chartAccount = weeklyChartAccount(account);
+    const runway = chartAccount === account ? baseRunway : accountRunway(chartAccount, now);
+    if (runway.state === "unknown") return [];
     const family = quotaProviderFamily(account.providerId);
     const lab = mark === "lab" ? providerLab(family) : null;
     const group = lab ?? family;
@@ -111,9 +115,9 @@ export function quotaCellSeries(
         letter,
         maker: providerLabAndApp(family),
         runway,
-        summary: footerSummary(account, runway, now),
+        summary: footerSummary(chartAccount, runway, now),
         best: account.providerId === best,
-        models: modelLimits(account, runway, now).models,
+        models: modelLimits(chartAccount, runway, now).models,
       },
     ];
   });

@@ -34,7 +34,12 @@ import { burstWindowTag, deriveAccountMultiLimit } from "./multi-limit";
 import { MultiLimitBadges, NextAccountBadge } from "./multi-limit-badges";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
-import type { QuotaAccount, QuotaBalanceRow, QuotaWindowRow } from "./global-quota";
+import {
+  weeklyChartAccount,
+  type QuotaAccount,
+  type QuotaBalanceRow,
+  type QuotaWindowRow,
+} from "./global-quota";
 import { HOUR_VIEW_HORIZON_MS, hourPlot, type HourPlot } from "./hour-view";
 import { QuotaCaret } from "./quota-footer";
 import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
@@ -45,6 +50,7 @@ import { resetExpiryCountdown, type ExpiringReset } from "./reset-state";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
 import {
   accountPast,
+  accountRunway,
   dayTicks,
   hourTicks,
   modelLimits,
@@ -395,6 +401,25 @@ function ResetExpirySlot({
   );
 }
 
+function accountRowAccessibilityLabel(
+  account: QuotaAccount,
+  chartAccount: QuotaAccount,
+  chartRunway: ReturnType<typeof accountRunway>,
+  multiLimit: ReturnType<typeof deriveAccountMultiLimit>,
+  expiring: ExpiringReset | null,
+  now: number,
+): string {
+  const weeklySummary = runwaySummary(chartAccount, chartRunway, now);
+  const summary =
+    multiLimit.kind === "dual" && multiLimit.burst
+      ? `${weeklySummary}; ${multiLimit.burst.detail}`
+      : weeklySummary;
+  const expiryLabel = expiring
+    ? `, reset credit expires in ${resetExpiryCountdown(expiring, now)}`
+    : "";
+  return `${account.name}, ${summary}${expiryLabel}`;
+}
+
 function AccountRow({
   row,
   shortLabel,
@@ -440,13 +465,24 @@ function AccountRow({
   );
   const { action, usage } = useConnection(account, serverId, view);
 
-  const limits = useMemo(() => modelLimits(account, runway, now), [account, runway, now]);
+  const chartAccount = useMemo(() => weeklyChartAccount(account), [account]);
+  const chartRunway = useMemo(
+    () => (chartAccount === account ? runway : accountRunway(chartAccount, now)),
+    [account, chartAccount, now, runway],
+  );
+  const limits = useMemo(
+    () => modelLimits(chartAccount, chartRunway, now),
+    [chartAccount, chartRunway, now],
+  );
   const multiLimit = useMemo(
     () => deriveAccountMultiLimit(account, runway, now),
     [account, runway, now],
   );
-  const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
-  const shownLabels = rowLabels(account, labels, columns.wholeNames, hour);
+  const labels = useMemo(
+    () => runwayLabels(chartAccount, chartRunway, now),
+    [chartAccount, chartRunway, now],
+  );
+  const shownLabels = rowLabels(chartAccount, labels, columns.wholeNames, hour);
   const next = (
     <ComingNext
       labels={shownLabels}
@@ -454,19 +490,23 @@ function AccountRow({
       testID={`global-quota-next-${account.providerId}`}
     />
   );
-  const lane = laneView(hour, runway, limits, multiLimit.burstNotch);
+  const lane = laneView(hour, chartRunway, limits, null);
   const past = useMemo(
-    () => (scale === "hour" ? [] : accountPast(account, runway, now)),
-    [scale, account, runway, now],
+    () => (scale === "hour" ? [] : accountPast(chartAccount, chartRunway, now)),
+    [scale, chartAccount, chartRunway, now],
   );
-  const summary = runwaySummary(account, runway, now);
-  const expiryLabel = expiring
-    ? `, reset credit expires in ${resetExpiryCountdown(expiring, now)}`
-    : "";
+  const rowLabel = accountRowAccessibilityLabel(
+    account,
+    chartAccount,
+    chartRunway,
+    multiLimit,
+    expiring,
+    now,
+  );
   const description = hour
-    ? hourDescription(account, hour, limits, now)
+    ? hourDescription(chartAccount, hour, limits, now)
     : [
-        `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`,
+        `${account.name}, 7-day runway centered on now: ${runwayDescription(chartRunway, now)}`,
         ...limits.gaps.map((gap) => gap.label),
         ...limits.chips.map((chip) => chip.text),
       ].join(". ");
@@ -505,7 +545,7 @@ function AccountRow({
           style={rowToggleStyle}
           accessibilityRole="button"
           accessibilityState={toggleState}
-          accessibilityLabel={`${account.name}, ${summary}${expiryLabel}`}
+          accessibilityLabel={rowLabel}
           testID={`global-quota-toggle-${account.providerId}`}
         >
           <View style={[styles.nameCell, columns.name, columns.nameLead]}>
