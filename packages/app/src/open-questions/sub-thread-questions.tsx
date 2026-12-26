@@ -13,6 +13,7 @@ import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
 import { openConversationTarget } from "./conversation-target";
 import type { ExpandedQuestionEntry } from "./expanded-modal";
 import { collectSubThreadQuestions, type SubThreadQuestions } from "./global-model";
+import { isWaitingQuestion } from "./model";
 
 type SessionState = ReturnType<typeof useSessionStore.getState>;
 type HostSession = NonNullable<SessionState["sessions"][string]>;
@@ -218,9 +219,11 @@ export function SubThreadOpenQuestions({
   const answering = useQuestionAnswer(serverId, agentId, false);
   const dismissal = useQuestionDismiss(serverId, agentId, false);
   const showTasks = useCallback(() => navigateToAgent({ serverId, agentId }), [agentId, serverId]);
+  const waiting = useMemo(() => thread.open.filter(isWaitingQuestion), [thread.open]);
+  if (waiting.length === 0) return null;
   return (
     <ArtifactLinkProvider serverId={serverId} agentId={agentId} lazy>
-      {thread.open.map((question, index) => (
+      {waiting.map((question, index) => (
         <SubThreadQuestion
           key={question.id}
           serverId={serverId}

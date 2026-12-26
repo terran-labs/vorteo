@@ -145,14 +145,15 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
     [agent, workspaces],
   );
   const groups = useMemo(() => groupQuestions(questions), [questions]);
-  // Only suppress questions that are already visible inline when this card sits in the
-  // bottom-of-conversation ("inline") dock; left and right sidebars always keep the full list.
+  // Postponed questions stay out of cards and live in the expanded modal only. Also suppress
+  // questions already visible inline when this card sits in the bottom-of-conversation dock.
+  const waiting = useMemo(() => groups.open.filter(isWaitingQuestion), [groups.open]);
   const open = useMemo(
     () =>
       layout === "inline" && visibleInline.size > 0
-        ? groups.open.filter((question) => !visibleInline.has(question.id))
-        : groups.open,
-    [groups.open, layout, visibleInline],
+        ? waiting.filter((question) => !visibleInline.has(question.id))
+        : waiting,
+    [layout, visibleInline, waiting],
   );
   // Keep a docked triage row mounted while the owner has its early-answer composer open in the
   // dock so scrolling the inline timeline into view never drops the active form or focus.
@@ -208,13 +209,21 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
     disclosureTrackerRef.current = result.tracker;
     if (result.action === "collapse") {
       collapseThreadOpenQuestions();
-      useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId);
-      setAutoCollapseNonce((count) => count + 1);
+      const highlight = useConversationTargetStore.getState().highlight;
+      const keepsPostponedHighlight =
+        highlight?.kind === "question" &&
+        highlight.serverId === serverId &&
+        highlight.agentId === agentId &&
+        groups.open.some((question) => question.id === highlight.id && isPostponed(question));
+      if (!keepsPostponedHighlight) {
+        useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId);
+        setAutoCollapseNonce((count) => count + 1);
+      }
     } else if (result.action === "expand") {
       setExpanded(true);
     }
-  }, [activeOpenCount, agent, agentId, serverId, setExpanded, supported]);
-  const ownCount = open.length + visibleTriage.length + groups.answered.length;
+  }, [activeOpenCount, agent, agentId, groups.open, serverId, setExpanded, supported]);
+  const ownCount = groups.open.length + visibleTriage.length + groups.answered.length;
   if (!supported || ownCount + subThreads.length === 0) {
     return null;
   }
@@ -237,6 +246,102 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       forgeContext={forgeContext}
     />
   );
+}
+
+function buildQuestionsHeadingAction(input: {
+  hasUnanswered: boolean;
+  postponedCount: number;
+  answeredCount: number;
+  sendingCount: number;
+  onOpenModal: () => void;
+}): ReactNode {
+  if (input.hasUnanswered) {
+    return (
+      <TaskCardAction
+        iconOnly
+        leftIcon={Maximize2}
+        onPress={input.onOpenModal}
+        accessibilityLabel="Expand open questions"
+        tooltipDescription="Open in full-screen focus view"
+        testID="open-questions-expand"
+      />
+    );
+  }
+  if (input.postponedCount > 0) {
+    return (
+      <TaskCardAction
+        onPress={input.onOpenModal}
+        leftIcon={input.sendingCount > 0 ? SENDING_ACTION_ICON : undefined}
+        accessibilityLabel={`Show ${input.postponedCount} postponed ${
+          input.postponedCount === 1 ? "question" : "questions"
+        }`}
+        testID="open-questions-postponed-open"
+      >
+        {input.sendingCount > 0 ? "Sending…" : `Postponed (${input.postponedCount})`}
+      </TaskCardAction>
+    );
+  }
+  if (input.answeredCount > 0) {
+    return (
+      <TaskCardAction
+        onPress={input.onOpenModal}
+        leftIcon={input.sendingCount > 0 ? SENDING_ACTION_ICON : undefined}
+        accessibilityLabel={`Show ${input.answeredCount} answered ${
+          input.answeredCount === 1 ? "question" : "questions"
+        }`}
+        testID="open-questions-answered-open"
+      >
+        {input.sendingCount > 0 ? "Sending…" : `Answered (${input.answeredCount})`}
+      </TaskCardAction>
+    );
+  }
+  return null;
+}
+
+/**
+ * Handles one-shot question deep links for a thread: expands the card for waiting/triage questions
+ * and opens the full view for postponed ones, keyed by `requestId` so expiry, repeat clicks, and
+ * later postpones never re-trigger or drop the opened modal.
+ */
+function useQuestionDeepLink({
+  serverId,
+  agentId,
+  open,
+  triageQuestions,
+  allOpen,
+  setExpanded,
+  onOpenPostponed,
+}: {
+  serverId: string;
+  agentId: string;
+  open: readonly AgentQuestion[];
+  triageQuestions: readonly AgentQuestion[];
+  allOpen: readonly AgentQuestion[];
+  setExpanded: (update: SupportingCardUpdate) => void;
+  onOpenPostponed: (questionId: string) => void;
+}): string | null {
+  const target = useConversationHighlight(serverId, agentId);
+  const rawFocusedId = target?.kind === "question" ? target.id : null;
+  const focusedIsCardOpen =
+    rawFocusedId !== null &&
+    (open.some((question) => question.id === rawFocusedId) ||
+      triageQuestions.some((question) => question.id === rawFocusedId));
+  const focusedIsPostponed =
+    rawFocusedId !== null &&
+    allOpen.some((question) => question.id === rawFocusedId && isPostponed(question));
+  const handledRequestIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!target || target.kind !== "question") return;
+    if (handledRequestIdRef.current === target.requestId) return;
+    if (focusedIsCardOpen) {
+      handledRequestIdRef.current = target.requestId;
+      setExpanded(true);
+    } else if (focusedIsPostponed) {
+      handledRequestIdRef.current = target.requestId;
+      onOpenPostponed(target.id);
+    }
+  }, [focusedIsCardOpen, focusedIsPostponed, onOpenPostponed, setExpanded, target]);
+  return focusedIsCardOpen ? rawFocusedId : null;
 }
 
 function OpenQuestionsContent({
@@ -277,21 +382,29 @@ function OpenQuestionsContent({
     setExpanded(!expanded);
   }, [expanded, setExpanded]);
   const [modalOpen, setModalOpen] = useState(false);
-  const openModal = useCallback(() => setModalOpen(true), []);
-  const closeModal = useCallback(() => setModalOpen(false), []);
+  const [modalFocusedKey, setModalFocusedKey] = useState<string | null>(null);
+  const openPostponedInModal = useCallback((questionId: string) => {
+    setModalFocusedKey(questionId);
+    setModalOpen(true);
+  }, []);
   // "Open" in the global card lands here with its question expanded and highlighted (#660).
-  const target = useConversationHighlight(serverId, agentId);
-  const rawFocusedId = target?.kind === "question" ? target.id : null;
-  const focusedIsOpen =
-    rawFocusedId !== null &&
-    (allOpen.some((question) => question.id === rawFocusedId) ||
-      triageQuestions.some((question) => question.id === rawFocusedId));
-  const focusedId = focusedIsOpen ? rawFocusedId : null;
-  useEffect(() => {
-    if (focusedId) {
-      setExpanded(true);
-    }
-  }, [focusedId, setExpanded]);
+  const focusedCardId = useQuestionDeepLink({
+    serverId,
+    agentId,
+    open,
+    triageQuestions,
+    allOpen,
+    setExpanded,
+    onOpenPostponed: openPostponedInModal,
+  });
+  const openModal = useCallback(() => {
+    setModalFocusedKey(focusedCardId);
+    setModalOpen(true);
+  }, [focusedCardId]);
+  const closeModal = useCallback(() => {
+    setModalOpen(false);
+    setModalFocusedKey(null);
+  }, []);
   const [showAnswered, setShowAnswered] = useState(false);
   const toggleAnswered = useCallback(() => setShowAnswered((value) => !value), []);
   const lastCollapseNonceRef = useRef(autoCollapseNonce);
@@ -299,6 +412,7 @@ function OpenQuestionsContent({
     if (autoCollapseNonce === lastCollapseNonceRef.current) return;
     lastCollapseNonceRef.current = autoCollapseNonce;
     setModalOpen(false);
+    setModalFocusedKey(null);
     setShowAnswered(false);
   }, [autoCollapseNonce]);
   const { canAnswer, answer } = useQuestionAnswer(serverId, agentId, readOnly);
@@ -361,12 +475,16 @@ function OpenQuestionsContent({
         : answered,
     [answered, lent.answered],
   );
-  const ownerCount = open.filter(isWaitingQuestion).length + subOpenCount;
-  // Postponed questions stay listed here, after the rest and out of the count.
-  const unansweredCount =
-    open.length +
-    triageQuestions.length +
-    subThreads.reduce((count, thread) => count + thread.open.length, 0);
+  const ownerCount = open.length + subOpenCount;
+  const postponedCount =
+    allOpen.filter(isPostponed).length +
+    subThreads.reduce((count, thread) => count + thread.open.filter(isPostponed).length, 0);
+  // Postponed questions stay in the expanded modal only and never unfold inside the card.
+  const unansweredCount = open.length + triageQuestions.length + subOpenCount;
+  const waitingSubThreads = useMemo(
+    () => subThreads.filter((thread) => thread.open.some(isWaitingQuestion)),
+    [subThreads],
+  );
   const summary = useMemo<CardHeaderSummary>(() => {
     // Amber means it waits for the owner; a question another thread reviews does not, yet.
     if (ownerCount > 0) {
@@ -389,43 +507,24 @@ function OpenQuestionsContent({
     () => (summary.pills.length > 0 ? <CardTriageStrip summary={summary} /> : null),
     [summary],
   );
-  // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
-  // questions stay reachable through a quiet heading button that opens the full view on them.
+  // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Postponed
+  // and answered questions stay reachable through a quiet heading button that opens the full view.
   const hasUnanswered = unansweredCount > 0;
   const bodyVisible = expanded && hasUnanswered;
-  let headingAction: ReactNode = null;
-  if (hasUnanswered) {
-    headingAction = (
-      <TaskCardAction
-        iconOnly
-        leftIcon={Maximize2}
-        onPress={openModal}
-        accessibilityLabel="Expand open questions"
-        tooltipDescription="Open in full-screen focus view"
-        testID="open-questions-expand"
-      />
-    );
-  } else if (allAnswered.length > 0) {
-    headingAction = (
-      <TaskCardAction
-        onPress={openModal}
-        leftIcon={sendingCount > 0 ? SENDING_ACTION_ICON : undefined}
-        accessibilityLabel={`Show ${allAnswered.length} answered ${
-          allAnswered.length === 1 ? "question" : "questions"
-        }`}
-        testID="open-questions-answered-open"
-      >
-        {sendingCount > 0 ? "Sending…" : `Answered (${allAnswered.length})`}
-      </TaskCardAction>
-    );
-  }
+  const headingAction = buildQuestionsHeadingAction({
+    hasUnanswered,
+    postponedCount,
+    answeredCount: allAnswered.length,
+    sendingCount,
+    onOpenModal: openModal,
+  });
   return (
     <>
       <SidebarSurfaceContext.Provider value>
         <TaskCard flushBody testID="open-questions-card" bodyVisible={bodyVisible}>
           <TaskCardHeader>
             <CardDisclosure
-              icon={hasUnanswered ? HEADING_ICON : ANSWERED_ICON}
+              icon={hasUnanswered || postponedCount > 0 ? HEADING_ICON : ANSWERED_ICON}
               title="Questions"
               expanded={bodyVisible}
               onPress={toggle}
@@ -450,7 +549,7 @@ function OpenQuestionsContent({
                   canDismiss={canDismiss}
                   onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
                   forgeContext={forgeContext}
-                  highlighted={question.id === focusedId}
+                  highlighted={question.id === focusedCardId}
                 />
               ))}
               {triageQuestions.map((question, index) => (
@@ -470,7 +569,7 @@ function OpenQuestionsContent({
                   readOnly={readOnly}
                 />
               ))}
-              {subThreads.map((thread, index) => (
+              {waitingSubThreads.map((thread, index) => (
                 <SubThreadOpenQuestions
                   key={thread.agentId}
                   serverId={serverId}
@@ -498,9 +597,9 @@ function OpenQuestionsContent({
         entries={modalEntries}
         answered={allAnswered}
         answeredOrigins={lent.origins}
-        answeredOpen={!hasUnanswered}
+        answeredOpen={!hasUnanswered && postponedCount === 0}
         sendingScope={scope}
-        initialFocusedKey={focusedId}
+        initialFocusedKey={modalFocusedKey}
       />
     </>
   );

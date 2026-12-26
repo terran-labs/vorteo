@@ -75,8 +75,7 @@ import {
   PostponableRow,
   PostponeButton,
   PostponedCount,
-  PostponedRow,
-  PostponedSection,
+  postponedCountLabel,
 } from "./postponed-ui";
 import { usePromptRows, type PromptRow } from "./prompt-rows";
 import { onGlobalQuestionsExpanded, onGoToThreadFromGlobal } from "./single-slot";
@@ -758,6 +757,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   );
   const isCompact = useIsCompactFormFactor();
   const docked = useIsDockedChrome();
+  const touch = useVortonTouch();
   const globalExpanded = usePanelStore(
     (state) =>
       state.supportingCardExpanded.globalQuestions ?? SUPPORTING_CARD_DEFAULTS.globalQuestions,
@@ -773,7 +773,6 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   }, [globalExpanded, isCompact]);
   const hasMembers = list.length > 0;
   const active = list.filter((member) => !isPostponedMember(member));
-  const putOff = list.filter(isPostponedMember);
   const openNext = next?.open;
   // Standard themes omit the Next pill so the Questions row stays clean; Strata (docked) keeps it.
   const fullRowActions = useMemo(
@@ -830,16 +829,26 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
             onBeforeNavigate={onBeforeNavigate}
           />
         ))}
-        <PostponedSection count={postponed}>
-          {putOff.map((member) => (
-            <PostponedMemberRow
-              key={member.key}
-              member={member}
-              view={views.get(member.key)}
-              onOpen={openModalAt}
-            />
-          ))}
-        </PostponedSection>
+        {/* Postponed items live in the expanded modal only; keep a one-line doorway when none wait. */}
+        {active.length === 0 && postponed > 0 ? (
+          <PressHighlight
+            onPress={openModal}
+            style={[
+              styles.questionRow,
+              touch ? styles.questionRowTouch : styles.questionRowDesktop,
+              styles.questionRowHoverable,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={`${postponedCountLabel(postponed)}. Open full view`}
+            testID="global-questions-postponed-open"
+          >
+            <View style={styles.questionRowMain}>
+              <Text style={styles.postponedOnlyHint} numberOfLines={1}>
+                {`${postponedCountLabel(postponed)} · Open full view`}
+              </Text>
+            </View>
+          </PressHighlight>
+        ) : null}
       </GlobalCard>
       <GlobalOpenQuestionsModal
         threads={threads}
@@ -921,26 +930,6 @@ function ActiveMemberRow({
       row={row}
       onPostpone={canPostpone ? postpone : undefined}
       yieldsSpace={member.source === "standalone" && member.item.kind === "prompt"}
-    />
-  );
-}
-
-function PostponedMemberRow({
-  member,
-  view,
-  onOpen,
-}: {
-  member: GlobalListItem;
-  view: StandaloneView | undefined;
-  onOpen: (key: string) => void;
-}) {
-  const bringBack = useToggleMember(member, view);
-  return (
-    <PostponedRow
-      memberKey={member.key}
-      title={memberTitle(member)}
-      onOpen={onOpen}
-      onBringBack={bringBack}
     />
   );
 }
@@ -1369,6 +1358,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[1],
   },
   questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  postponedOnlyHint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   promptCard: { gap: theme.spacing[3], padding: theme.spacing[4] },
   promptCardText: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   promptCardDetail: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
