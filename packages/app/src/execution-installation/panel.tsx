@@ -1961,7 +1961,7 @@ export function RetiredContainerRequest({
           <StatusBadge {...status} />
         </View>
         <Text style={styles.text}>
-          {`This container is retired, so the request can't be approved here. ${job.reason}`}
+          {`This app no longer restarts the container, so the request can't be approved here. ${job.reason}`}
         </Text>
         <RestartDismiss
           job={job}

@@ -126,8 +126,10 @@ export function useAgentSkills(serverId: string) {
         });
         // A container retired from the app still applies shared settings. Without its own
         // confirmation it would wait for a review nobody can give and apply nothing after it.
-        const environments =
-          readExecutionInstallation("constraints")?.environments ?? installation.environments;
+        // The preview lists what the installation still has; it refuses a save naming any other.
+        const environments = (
+          readExecutionInstallation("constraints")?.environments ?? installation.environments
+        ).filter((environment) => Object.hasOwn(preview.sources, environment.serverId));
         const { confirmationRequired } = installationSkillStatus({
           preview,
           environments,
