@@ -12,10 +12,29 @@ index 350b8cc..aaa5929 100644
    //#endregion
  
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
-index ee51e76..dc1bc17 100644
+index ee51e76..d892def 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
 +++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
-@@ -315,7 +315,9 @@ function BottomSheetModalComponent(props, ref) {
+@@ -95,6 +95,7 @@ function BottomSheetModalComponent(props, ref) {
+       });
+     }
+     const hadReactMount = mountRef.current;
++    mountRef.current = false;
+ 
+     // reset variables
+     resetVariables();
+@@ -271,7 +272,9 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
+-    if (statusRef.current === _constants.MODAL_STATUS.INITIAL) {
++    // An owner can leave after its sheet is mounted and before the opening animation starts.
++    // The sheet is still in the portal then, and would open with nothing left to close it.
++    if (statusRef.current === _constants.MODAL_STATUS.INITIAL && !mountRef.current) {
+       return;
+     }
+ 
+@@ -315,7 +318,9 @@ function BottomSheetModalComponent(props, ref) {
      }
      currentIndexRef.current = _index;
      nextIndexRef.current = null;
@@ -127,10 +146,29 @@ index a088ef2..b1a8bdd 100644
    //#endregion
  
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
-index 94fabdb..60ca66a 100644
+index 94fabdb..b89f713 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
 +++ b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
-@@ -308,7 +308,9 @@ function BottomSheetModalComponent(props, ref) {
+@@ -88,6 +88,7 @@ function BottomSheetModalComponent(props, ref) {
+       });
+     }
+     const hadReactMount = mountRef.current;
++    mountRef.current = false;
+ 
+     // reset variables
+     resetVariables();
+@@ -264,7 +265,9 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
+-    if (statusRef.current === MODAL_STATUS.INITIAL) {
++    // An owner can leave after its sheet is mounted and before the opening animation starts.
++    // The sheet is still in the portal then, and would open with nothing left to close it.
++    if (statusRef.current === MODAL_STATUS.INITIAL && !mountRef.current) {
+       return;
+     }
+ 
+@@ -308,7 +311,9 @@ function BottomSheetModalComponent(props, ref) {
      }
      currentIndexRef.current = _index;
      nextIndexRef.current = null;
@@ -251,10 +289,29 @@ index 879061d..1af4495 100644
      ],
      [style, detached, topInset, bottomInset]
 diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
-index 2954b3f..7260656 100644
+index 2954b3f..6c9b4e7 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
 +++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
-@@ -432,8 +432,15 @@ function BottomSheetModalComponent<T = never>(
+@@ -112,6 +112,7 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+       const hadReactMount = mountRef.current;
++      mountRef.current = false;
+ 
+       // reset variables
+       resetVariables();
+@@ -373,7 +374,9 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+ 
+-      if (statusRef.current === MODAL_STATUS.INITIAL) {
++      // An owner can leave after its sheet is mounted and before the opening animation starts.
++      // The sheet is still in the portal then, and would open with nothing left to close it.
++      if (statusRef.current === MODAL_STATUS.INITIAL && !mountRef.current) {
+         return;
+       }
+ 
+@@ -432,8 +435,15 @@ function BottomSheetModalComponent<T = never>(
        currentIndexRef.current = _index;
        nextIndexRef.current = null;
  
