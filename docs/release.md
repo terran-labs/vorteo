@@ -136,6 +136,8 @@ The drivers live in [`scripts/release/e2e/`](../scripts/release/e2e/); the `CONT
 
 Install tests prove the installer. They do not run the server end-to-end tests or the browser suite, and ordinary pull request CI skips those heavy jobs. Before promoting a beta to stable, dispatch the [CI](../.github/workflows/ci.yml) workflow manually on the prepared release commit (`gh workflow run ci.yml --ref <release branch>`); a manual dispatch runs the heavy jobs. Compare every failing job, test by test, with the same jobs on the previous stable release's run. Promote only when `server-tests (ubuntu-latest)` passes and every failure that is not on the previous release's list is explained in the release record. Rerun a job once to tell an intermittent failure from a real one; a failure that recurs blocks stable.
 
+Two kinds of job do not decide a promotion by themselves. The Windows server suites (`server-tests (windows-latest)` and `server-integration (windows-latest)`) report for information only, because a Windows Host is out of scope; still read their new failures for causes that could affect Linux or macOS. A macOS job that GitHub cancels without a machine is not a failure: rerun it, and otherwise rely on its last pass when nothing it tests has changed since.
+
 Release 26.11.1601 skipped this step. Its tag run was the first to execute those tests, after stable was published, and it showed a history regression that 26.11.1700 then repaired.
 
 <a id="install-address"></a>
