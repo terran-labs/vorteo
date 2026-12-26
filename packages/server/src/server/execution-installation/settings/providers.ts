@@ -311,7 +311,10 @@ export function isHostOnlyProviderDefinition(definition: InstallationProvider): 
   return provider === "gateway" || provider === "generic";
 }
 
-/** A projected policy is not a complete account connection when an environment has no binding. */
+/**
+ * A projected policy is not a complete account connection when the Host has no binding. A legacy
+ * container needs only the accounts that were set up in it.
+ */
 export function installationAccountBindingsComplete(
   definitions: readonly InstallationProvider[],
   serverId: string,
@@ -338,7 +341,11 @@ export function installationAccountBindingsComplete(
       definition.accountSetup !== undefined ||
       definition.providerType === "codex" ||
       definition.providerType === "claude";
-    return !account || Object.hasOwn(definition.bindings, serverId);
+    if (!account || Object.hasOwn(definition.bindings, serverId)) return true;
+    // New accounts are set up on the Host alone, and the app offers no way to add one to a
+    // legacy container, so an account never set up there is not missing. One that was set up
+    // there still has to be prepared before the container counts as synchronized.
+    return environmentKind === "container";
   });
 }
 

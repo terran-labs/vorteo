@@ -48,6 +48,9 @@ test("only explicit exclusions or disabled accounts waive a required account bin
   ).toBe(true);
   const plugin = { ...definition, accountId: undefined, providerType: "plugin-agent" };
   expect(installationAccountBindingsComplete([plugin], "dev")).toBe(true);
+  // A legacy container needs only the accounts set up in it. The Host needs every account.
+  expect(installationAccountBindingsComplete(definitions, "dev", [], "container")).toBe(true);
+  expect(installationAccountBindingsComplete(definitions, "other-host", [], "host")).toBe(false);
 });
 test("an environment's own Claude or Codex provider never blocks another environment", () => {
   // Each daemon reports its built-in providers as environment-scoped definitions.

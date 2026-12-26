@@ -36,52 +36,59 @@ function fixture(warn?: (message: string) => void) {
   return { host, container, journal, service };
 }
 
-test("a Host-only account stays pending on Dev across recovery without blocking unrelated settings", async () => {
+test("an account on the Host alone never leaves a legacy container unfinished or reaches it", async () => {
   const { service, host, container, journal } = fixture();
-  host.config.providers = {
-    "claude-account": { extends: "claude", label: "Claude 1", enabled: true },
-  };
   const initial = await service.reconcile();
-  const definition = initial.settings?.providerDefinitions?.[0];
-  if (!definition) throw new Error("Expected migrated account");
+  const account = (creationId: string, environments: string[]) => ({
+    id: `managed/${creationId}`,
+    providerType: "codex",
+    accountSetup: { provider: "codex" as const, creationId },
+    bindings: Object.fromEntries(environments.map((id) => [id, `codex-account-${creationId}`])),
+    policy: { label: "Shared account", enabled: true },
+  });
+  const hostOnly = account("4b0c7d1e-2a3f-4c5d-8e6f-7a8b9c0d1e2f", ["host"]);
+  const both = account("5c1d8e2f-3b4a-4d6e-9f7a-8b9c0d1e2f3a", ["host", "container"]);
   await service.update({
     expectedRevision: initial.revision,
-    settings: { appendSystemPrompt: "Shared instruction" },
+    settings: { appendSystemPrompt: "Shared instruction", providerDefinitions: [hostOnly] },
   });
-  const pending = await service.reconcile();
-  expect(host.config.appendSystemPrompt).toBe("Shared instruction");
+  const settled = { pendingRevision: null, error: null };
+  const added = await service.reconcile();
+  expect(added.sources).toMatchObject({ host: settled, container: settled });
+  expect(host.accountCreations).toEqual([hostOnly.bindings.host]);
+  // The container gets the other settings and nothing of the account: no entry, home or key.
   expect(container.config.appendSystemPrompt).toBe("Shared instruction");
-  expect(pending.sources.host.error).toBeNull();
-  expect(pending.sources.container).toMatchObject({
-    pendingRevision: pending.revision,
-    error: "account_binding_unavailable",
-  });
+  expect(container.accountCreations).toEqual([]);
   expect(container.config.providers).toEqual({});
+
+  // An account set up in both still has to be ready in both.
+  container.rejectAccountSetupFor = [both.id];
   const restored = new InstallationSettingsService(journal, [host, container]);
-  const recovered = await restored.reconcile();
-  expect(recovered.sources.container.error).toBe("account_binding_unavailable");
   await restored.update({
-    expectedRevision: recovered.revision,
+    expectedRevision: added.revision,
+    settings: { providerDefinitions: [hostOnly, both] },
+  });
+  const waiting = await restored.reconcile();
+  expect(waiting.sources).toMatchObject({
+    host: settled,
+    container: { pendingRevision: waiting.revision, error: "account_binding_unavailable" },
+  });
+  container.rejectAccountSetupFor = [];
+  expect((await restored.reconcile()).sources.container).toMatchObject(settled);
+  expect(container.accountCreations).toEqual([both.bindings.container]);
+
+  // An account the owner excluded there is switched off there and stays on for the Host.
+  await restored.update({
+    expectedRevision: restored.snapshot().revision,
     settings: {
       resourceExclusions: {
-        container: {
-          providerIds: [definition.id],
-          terminalProfileIds: [],
-          metadataProviderIds: [],
-        },
+        container: { providerIds: [both.id], terminalProfileIds: [], metadataProviderIds: [] },
       },
     },
   });
-  const excluded = await restored.reconcile();
-  expect(excluded.sources.container.error).toBeNull();
-  expect(excluded.sources.container.pendingRevision).toBeNull();
-  await restored.update({
-    expectedRevision: excluded.revision,
-    settings: { resourceExclusions: {} },
-  });
-  const requiredAgain = await restored.reconcile();
-  expect(requiredAgain.sources.container.error).toBe("account_binding_unavailable");
-  expect(host.config.providers["claude-account"].enabled).toBe(true);
+  expect((await restored.reconcile()).sources.container).toMatchObject(settled);
+  expect(container.config.providers[both.bindings.container!]?.enabled).toBe(false);
+  expect(host.config.providers[both.bindings.host!]?.enabled).toBe(true);
 });
 
 test("shared skill choices are durable before projection and removal approvals are consumed once", async () => {
