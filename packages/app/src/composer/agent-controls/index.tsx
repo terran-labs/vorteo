@@ -2261,7 +2261,7 @@ export function DraftAgentControls({
       );
     }
   }, [modelSelectorServerId, rememberedStart.fallbackId]);
-  // The server where a start profile is waiting for its account to be ready.
+  // The server where a start is waiting for its account to be ready.
   const waitingStartRef = useRef<string | null>(null);
   /**
    * Whether to apply the start profile now. It waits while no account can take it, and gives way
@@ -2283,7 +2283,11 @@ export function DraftAgentControls({
   // The first account in the owner's order keeps its place while it is still being checked.
   const claimFirstAccount = useCallback(
     (key: string, provider: string) => {
-      if (loadingProviders?.includes(provider)) return false;
+      if (loadingProviders?.includes(provider)) {
+        waitingStartRef.current = modelSelectorServerId;
+        return false;
+      }
+      waitingStartRef.current = null;
       appliedDefaultRef.current = key;
       showDraftFallback();
       firstAccountStartRef.current = `${modelSelectorServerId}:${provider}`;

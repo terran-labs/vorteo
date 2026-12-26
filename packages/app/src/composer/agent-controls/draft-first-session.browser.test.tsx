@@ -286,3 +286,21 @@ it("starts the first thread on the first account that is ready", async () => {
   );
   expect(picker.applyAccountDefaults.mock.calls).toEqual([["claude-home", undefined]]);
 });
+
+it("keeps a model chosen elsewhere while the first account was still being checked", async () => {
+  const accounts = ["codex", "claude-home"];
+  const draft = (settingsChanged: boolean) => (
+    <Draft
+      accounts={accounts}
+      readyProviders={["claude-home"]}
+      loadingProviders={["codex"]}
+      settingsChanged={settingsChanged}
+    />
+  );
+  await act(async () => root.render(draft(false)));
+  await act(async () => {
+    picker.setProvider("claude-home");
+    root.render(draft(true));
+  });
+  expect(picker.applyProfile).not.toHaveBeenCalled();
+});
