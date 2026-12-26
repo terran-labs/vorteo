@@ -57,6 +57,8 @@ export interface UseAgentFormStateResult {
   settingsChanged: boolean;
   /** The accounts `applyProfileFromUser` accepts now; it ignores a profile on any other. */
   readyProviders: readonly string[];
+  /** The accounts still being checked, which may turn out ready. */
+  loadingProviders: readonly string[];
   selectedServerId: string | null;
   selectedProvider: AgentProvider | null;
   selectedMode: string;
@@ -492,6 +494,13 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     () => [...selectableProviderDefinitionMap.keys()],
     [selectableProviderDefinitionMap],
   );
+  const loadingProviders = useMemo(
+    () =>
+      [...snapshotResolvableProviderDefinitionMap.keys()].filter(
+        (provider) => !selectableProviderDefinitionMap.has(provider),
+      ),
+    [selectableProviderDefinitionMap, snapshotResolvableProviderDefinitionMap],
+  );
   const settingsChanged = Object.values(userModified).some(Boolean);
 
   return useMemo(
@@ -501,6 +510,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       accountChosenByOwner: formState.accountChosenByOwner === true,
       settingsChanged,
       readyProviders,
+      loadingProviders,
       selectedProvider: formState.provider,
       selectedMode: formState.modeId,
       setModeFromUser,
@@ -541,6 +551,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formState.accountChosenByOwner,
       settingsChanged,
       readyProviders,
+      loadingProviders,
       workingDir,
       setModeFromUser,
       setModelFromUser,
