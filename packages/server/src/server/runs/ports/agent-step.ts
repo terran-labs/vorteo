@@ -1,7 +1,7 @@
 import { stepKey, stepLabels, stepMessageId } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
 import type { StepDoer } from "../graph/schema.js";
-import type { StepLink, Ticket } from "../record/moves.js";
+import { starterAgentIdOf, starterServiceOf, type StepLink, type Ticket } from "../record/moves.js";
 import { stepBrief, stepReminder } from "./agent-step-brief.js";
 import type { RunClock } from "./run-clock.js";
 
@@ -11,7 +11,8 @@ import type { RunClock } from "./run-clock.js";
  */
 
 export interface ThreadToCreate {
-  parentAgentId: string;
+  /** Null when an internal daemon service started the run without a calling thread. */
+  parentAgentId: string | null;
   profileId: string;
   title: string;
   directory: string;
@@ -265,7 +266,8 @@ export function createAgentStepPort({
     text: string,
     until: AbortSignal = released.signal,
   ) {
-    const fromAgentId = input.run.startedBy.agentId;
+    const fromAgentId =
+      starterAgentIdOf(input.run) ?? `service:${starterServiceOf(input.run) ?? "daemon"}`;
     const message = { agentId, fromAgentId, messageId: messageId(input, part), text };
     return host.deliver(message, until);
   }
@@ -426,7 +428,7 @@ export function createAgentStepPort({
       const thread =
         (await host.findThread(labels)) ??
         (await host.createThread({
-          parentAgentId: run.startedBy.agentId,
+          parentAgentId: starterAgentIdOf(run),
           profileId: profile,
           title: step.name,
           directory: run.directory,

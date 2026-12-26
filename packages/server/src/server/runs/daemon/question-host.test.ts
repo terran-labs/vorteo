@@ -136,3 +136,29 @@ it("takes only a listed choice, and gives the thread no work with the answer", a
   });
   expect(messages[1]).toContain("Continue the work");
 });
+
+it("refuses asking a threadless service run, withdraws safely, and routes when questionAgentId is set", async () => {
+  const { agent, host, target } = await setup();
+  const threadless: RunStart = {
+    ...target.run,
+    runId: "run-service-1",
+    startedBy: { kind: "service", service: "lean-factory" },
+  };
+  await expect(
+    host.ask({ run: threadless, key: "k1" }, mutation, new AbortController().signal),
+  ).rejects.toBeInstanceOf(OwnerUnreachableError);
+  await expect(host.read({ run: threadless, key: "k1" })).rejects.toBeInstanceOf(
+    OwnerUnreachableError,
+  );
+  await expect(host.withdraw(threadless)).resolves.toBeUndefined();
+
+  const routed: RunStart = {
+    ...target.run,
+    runId: "run-service-2",
+    startedBy: { kind: "service", service: "lean-factory", questionAgentId: agent.id },
+  };
+  const saved = await host.ask({ run: routed, key: "k2" }, mutation, new AbortController().signal);
+  expect(saved.status).toBe("open");
+  await host.withdraw(routed);
+  expect((await host.read({ run: routed, key: "k2" }, saved.id))?.status).toBe("withdrawn");
+});

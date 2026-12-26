@@ -18,6 +18,7 @@ import {
 } from "../graph/schema.js";
 import {
   isPaused,
+  starterAgentIdOf,
   threadOfLink,
   type Move,
   type RunStart,
@@ -102,13 +103,14 @@ function summarize(run: RunToShow, decision: Decision): GraphRunSummary {
   const endedAt = moves.findLast((move) => move.move === "ended")?.at;
   const stop = moves.find((move) => move.move === "stop-pressed");
   const stoppedBy = stop?.move === "stop-pressed" ? stop.by?.kind : undefined;
+  const startedByAgentId = starterAgentIdOf(start);
   return {
     runId: start.runId,
     name: graph.name,
     graphId: start.graph.id,
     graphVersion: start.graph.version,
     startedAt: start.startedAt,
-    startedByAgentId: start.startedBy.agentId,
+    ...(startedByAgentId ? { startedByAgentId } : {}),
     state: stateOf(run, decision),
     ...(ended === null ? {} : { end: ended, endKind: endKindOf(ended) }),
     ...(endedAt ? { endedAt } : {}),
@@ -127,6 +129,7 @@ export function damagedRun(
   damage: RunRecordProblem | "graph-unreadable",
 ): GraphRunSummary {
   const { runId, start } = run;
+  const startedByAgentId = start ? starterAgentIdOf(start) : null;
   return {
     runId,
     state: "damaged",
@@ -136,7 +139,7 @@ export function damagedRun(
           graphId: start.graph.id,
           graphVersion: start.graph.version,
           startedAt: start.startedAt,
-          startedByAgentId: start.startedBy.agentId,
+          ...(startedByAgentId ? { startedByAgentId } : {}),
         }
       : {}),
   };

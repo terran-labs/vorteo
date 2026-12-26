@@ -16,7 +16,13 @@ import type {
   StepToStop,
 } from "../engine/driver.js";
 import { normalOutcomes } from "../graph/schema.js";
-import type { RunStart, StepLink, Ticket, TroubleAnswer } from "../record/moves.js";
+import {
+  questionAgentIdOf,
+  type RunStart,
+  type StepLink,
+  type Ticket,
+  type TroubleAnswer,
+} from "../record/moves.js";
 
 interface Target {
   run: RunStart;
@@ -287,6 +293,11 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
   async function showOrStop(prompt: Prompt, changedId?: string): Promise<Shown> {
     const { runId } = prompt.run;
     try {
+      if (questionAgentIdOf(prompt.run) === null) {
+        throw new OwnerUnreachableError(
+          "This service-owned run has no thread to ask its owner through.",
+        );
+      }
       return await show(prompt, changedId);
     } catch (error) {
       const unanswered: Shown = { questionId: prompt.key, answer: null };
@@ -311,7 +322,7 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
 
   const unsubscribe = host.onChange(async (agentId, id) => {
     const prompt = watching.get(id);
-    if (!prompt || prompt.run.startedBy.agentId !== agentId) return;
+    if (!prompt || questionAgentIdOf(prompt.run) !== agentId) return;
     await inTurn(prompt.run, async () => {
       if (watching.get(id) === prompt) await follow(prompt, id);
     }).catch(() => {
@@ -368,7 +379,7 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
       for (const [answered, runId] of delivered) {
         if (runId === run.runId && (!key || answered === key)) delivered.delete(answered);
       }
-      await host.withdraw(run, key);
+      if (questionAgentIdOf(run) !== null) await host.withdraw(run, key);
     });
   }
 

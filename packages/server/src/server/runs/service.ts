@@ -31,6 +31,8 @@ import {
 import {
   isPaused,
   plannedFileSchema,
+  starterAgentIdOf,
+  starterServiceOf,
   threadOfLink,
   whenGoneOnFor,
   whyTooManyPlannedFiles,
@@ -200,6 +202,31 @@ export interface StartRunInput {
   expectedFiles?: string[];
 }
 
+/**
+ * Starts a graph run owned by an internal daemon service (such as live Factory) with no calling
+ * chat thread. Never exposed through agent tools; command authority stays explicit and defaults
+ * to false.
+ */
+export interface StartServiceRunInput {
+  /** Internal daemon service that owns this run (for example "lean-factory"). */
+  service: string;
+  graphId: string;
+  graphVersion: number;
+  request: string;
+  /** The same service and key always name the same run. */
+  runKey: string;
+  /** Full path to work in. Resolved via realpath before the run starts. */
+  directory: string;
+  /** Optional root directory that `directory` must stay inside after following symlinks. */
+  allowedRootDirectory?: string;
+  /** Explicit authority to run check/wait commands. Defaults to false. */
+  runsCommandsFreely?: boolean;
+  /** Optional existing thread on this Host where owner questions for this run are asked. */
+  questionAgentId?: string;
+  workItem?: WorkItem;
+  expectedFiles?: string[];
+}
+
 export type StartRunVerdict =
   | { kind: "started"; runId: string; graphVersion: number }
   | { kind: "already"; runId: string }
@@ -264,6 +291,8 @@ export interface RunService {
   /** Counted from the records of its runs each time. Nothing about it is stored. */
   graphStatistics(graphId: string): Promise<GraphStatistics>;
   startRun(input: StartRunInput): Promise<StartRunVerdict>;
+  /** Internal daemon services only: starts a threadless run with explicit capability flags. */
+  startServiceRun(input: StartServiceRunInput): Promise<StartRunVerdict>;
   /** Null when the caller did not start the run and does no step of it. */
   viewRun(runId: string, caller: StepThread): Promise<RunView | null>;
   /** The owner may stop any run, and a thread only the runs it started. */
@@ -317,16 +346,25 @@ const SHUTTING_DOWN = "Vorteo is shutting down. Try again once it is back.";
 /** How long to wait before asking again whether a run still holds its lock. */
 const ASK_CLAIM_AGAIN_MS = 5 * 60_000;
 
+interface StartAuthority {
+  hasStarterThread: boolean;
+  runsCommandsFreely: boolean;
+  maySendMessages: boolean;
+  workItem?: WorkItem;
+  expectedFiles?: string[];
+}
+
 /** Why this caller may not start this graph as asked. Null when it may. */
-function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
+function whyNotStart(graph: SavedGraph, input: StartAuthority): string | null {
   const { workItem, expectedFiles = [] } = input;
   const unplanned = expectedFiles.find((file) => !plannedFileSchema.safeParse(file).success);
   if (unplanned !== undefined) return `"${unplanned}" is not a path from the repository's root.`;
   const tooMany = workItem ? whyTooManyPlannedFiles(expectedFiles) : null;
   if (tooMany) return tooMany;
   const commands = commandSteps(graph);
-  if (commands.length && !input.callerRunsCommandsFreely) {
-    return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
+  if (commands.length && !input.runsCommandsFreely) {
+    const subject = input.hasStarterThread ? "this thread" : "this service run";
+    return `These steps run commands, which ${subject} may not do without being asked: ${commands.join(", ")}.`;
   }
   // Running any command without being asked is not enough here: a change command reaches outside
   // the run's directory, and only the owner's approval of the graph itself may allow that.
@@ -335,8 +373,13 @@ function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
     return `These steps run a change command, which needs the owner's approval of the graph. This Vorteo cannot ask for that yet: ${changes.join(", ")}.`;
   }
   const borrowing = borrowingSteps(graph);
-  if (borrowing.length && !input.callerMaySendMessages) {
-    return `An existing thread does these steps, and this thread may not send messages to other threads: ${borrowing.join(", ")}.`;
+  if (borrowing.length) {
+    if (!input.hasStarterThread) {
+      return `A service-owned run has no starting thread and cannot borrow an existing thread: ${borrowing.join(", ")}.`;
+    }
+    if (!input.maySendMessages) {
+      return `An existing thread does these steps, and this thread may not send messages to other threads: ${borrowing.join(", ")}.`;
+    }
   }
   const undoable = stepsWithoutDoer(graph);
   if (undoable.length) return `This Vorteo cannot yet do these steps: ${undoable.join(", ")}.`;
@@ -370,6 +413,34 @@ function messageOf(error: unknown): string {
 function runIdFor(callerAgentId: string, runKey: string): string {
   const digest = createHash("sha256").update(`${callerAgentId}\n${runKey}`).digest("hex");
   return `run-${digest.slice(0, 32)}`;
+}
+
+function runIdForService(service: string, runKey: string): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([service, runKey]))
+    .digest("hex");
+  return `run-svc-${digest.slice(0, 32)}`;
+}
+
+async function resolveServiceDirectory(
+  directory: string,
+  allowedRootDirectory?: string,
+): Promise<{ ok: true; directory: string } | { ok: false; reason: string }> {
+  if (!path.isAbsolute(directory)) {
+    return { ok: false, reason: "The directory must be a full path." };
+  }
+  if (allowedRootDirectory) {
+    const resolved = await pathInside(directory, allowedRootDirectory);
+    if (resolved === null) {
+      return { ok: false, reason: "A run must work inside its allowed root directory." };
+    }
+    return { ok: true, directory: resolved };
+  }
+  try {
+    return { ok: true, directory: await realpath(directory) };
+  } catch {
+    return { ok: false, reason: "The run's directory does not exist or cannot be read." };
+  }
 }
 
 /**
@@ -912,14 +983,32 @@ export function createRunService(options: RunServiceOptions): RunService {
     }
   }
 
-  /** Why this caller may not pause or resume the run. Null when it may. */
-  async function whyNotPause(runId: string, by: PressedBy): Promise<string | null> {
+  /** Why this caller may not control (pause, resume, or stop) the run. Null when it may. */
+  async function whyNotControl(
+    runId: string,
+    by: PressedBy,
+    action: "pause or resume" | "stop",
+  ): Promise<string | null> {
     if (closed) return SHUTTING_DOWN;
     const record = await readRun(runId);
-    if (by.kind === "thread" && record?.start.startedBy.agentId !== by.agentId) {
-      return "Only the thread that started a run can pause or resume it.";
+    if (by.kind === "thread" && (!record || starterAgentIdOf(record.start) !== by.agentId)) {
+      return `Only the thread that started a run can ${action} it.`;
+    }
+    if (by.kind === "service" && (!record || starterServiceOf(record.start) !== by.service)) {
+      return `Only the service that started a run can ${action} it.`;
     }
     return record ? null : "This run no longer exists.";
+  }
+
+  async function launchRun(start: RunStart): Promise<StartRunVerdict> {
+    if (start.workItem) return startHolding(start, { runId: start.runId, item: start.workItem });
+    try {
+      await runs.start(start);
+    } catch (error) {
+      if (error instanceof RunAlreadyExistsError) return { kind: "already", runId: start.runId };
+      throw error;
+    }
+    return { kind: "started", runId: start.runId, graphVersion: start.graph.version };
   }
 
   return {
@@ -964,11 +1053,17 @@ export function createRunService(options: RunServiceOptions): RunService {
           reason: `No graph is saved as "${graphId}" version ${graphVersion}.`,
         };
       }
-      const reason = whyNotStart(graph, input);
+      const reason = whyNotStart(graph, {
+        hasStarterThread: true,
+        runsCommandsFreely: input.callerRunsCommandsFreely,
+        maySendMessages: input.callerMaySendMessages,
+        workItem: input.workItem,
+        expectedFiles: input.expectedFiles,
+      });
       if (reason) return { kind: "refused", reason };
       const runId = runIdFor(callerAgentId, runKey);
-      // Planned files are kept only with a work item, which no Host can supply yet. A run
-      // without one is stored exactly as before, so an older daemon can still read it.
+      // Planned files are kept only with a work item. A run without one is stored exactly as
+      // before, so an older daemon can still read it.
       const { workItem, expectedFiles = [] } = input;
       const start: RunStart = {
         format: 1,
@@ -984,20 +1079,67 @@ export function createRunService(options: RunServiceOptions): RunService {
         ...(workItem ? { workItem } : {}),
         ...(workItem && expectedFiles.length ? { expectedFiles } : {}),
       };
-      if (workItem) return startHolding(start, { runId, item: workItem });
-      try {
-        await runs.start(start);
-      } catch (error) {
-        if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
-        throw error;
+      return launchRun(start);
+    },
+
+    async startServiceRun(input) {
+      const service = input.service.trim();
+      const { graphId, graphVersion, request, runKey, workItem } = input;
+      const expectedFiles = input.expectedFiles ?? [];
+      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+      if (!service || service.length > 120) {
+        return { kind: "refused", reason: "Name the daemon service that owns this run." };
       }
-      return { kind: "started", runId, graphVersion: graph.version };
+      if (!runKey.trim()) return { kind: "refused", reason: "Give the run a key." };
+      const questionAgentId = input.questionAgentId?.trim();
+      if (input.questionAgentId !== undefined && !questionAgentId) {
+        return {
+          kind: "refused",
+          reason: "Give a valid thread id for owner questions, or omit it.",
+        };
+      }
+      const checkedDir = await resolveServiceDirectory(input.directory, input.allowedRootDirectory);
+      if (!checkedDir.ok) return { kind: "refused", reason: checkedDir.reason };
+      const graph = await graphs.load(graphId, graphVersion).catch(() => null);
+      if (!graph) {
+        return {
+          kind: "refused",
+          reason: `No graph is saved as "${graphId}" version ${graphVersion}.`,
+        };
+      }
+      const reason = whyNotStart(graph, {
+        hasStarterThread: false,
+        runsCommandsFreely: input.runsCommandsFreely === true,
+        maySendMessages: false,
+        workItem,
+        expectedFiles,
+      });
+      if (reason) return { kind: "refused", reason };
+      const start: RunStart = {
+        format: 1,
+        runId: runIdForService(service, runKey),
+        startedAt: now().toISOString(),
+        request,
+        directory: checkedDir.directory,
+        fromCommit: null,
+        startedBy: {
+          kind: "service",
+          service,
+          ...(questionAgentId ? { questionAgentId } : {}),
+        },
+        inner: null,
+        graph: { id: graph.id, version: graph.version },
+        spendingLimitTokens: graph.spendingLimitTokens,
+        ...(workItem ? { workItem } : {}),
+        ...(workItem && expectedFiles.length ? { expectedFiles } : {}),
+      };
+      return launchRun(start);
     },
 
     async viewRun(runId, caller) {
       const record = await readRun(runId);
       if (!record) return null;
-      const startedIt = record.start.startedBy.agentId === caller.agentId;
+      const startedIt = starterAgentIdOf(record.start) === caller.agentId;
       // The record must know the thread. A label alone is not enough to look at a run.
       const doesAStep = record.moves.some(
         (move) => move.move === "started" && threadOfLink(move.link) === caller.agentId,
@@ -1033,12 +1175,8 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
 
     async stopRun(runId, by) {
-      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      const record = await readRun(runId);
-      if (by.kind === "thread" && record?.start.startedBy.agentId !== by.agentId) {
-        return { kind: "refused", reason: "Only the thread that started a run can stop it." };
-      }
-      if (!record) return { kind: "refused", reason: "This run no longer exists." };
+      const reason = await whyNotControl(runId, by, "stop");
+      if (reason) return { kind: "refused", reason };
       await runs.stop(runId, by);
       return { kind: "stopping" };
     },
@@ -1080,12 +1218,12 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
 
     async pauseRun(runId, by) {
-      const reason = await whyNotPause(runId, by);
+      const reason = await whyNotControl(runId, by, "pause or resume");
       return reason ? { kind: "refused", reason } : runs.pause(runId, by);
     },
 
     async resumeRun(runId, by) {
-      const reason = await whyNotPause(runId, by);
+      const reason = await whyNotControl(runId, by, "pause or resume");
       return reason ? { kind: "refused", reason } : runs.resume(runId, by);
     },
 

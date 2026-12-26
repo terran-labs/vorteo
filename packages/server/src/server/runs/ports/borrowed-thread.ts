@@ -1,6 +1,6 @@
 import { stepKey, stepMessageId } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
-import type { StepLink, Ticket } from "../record/moves.js";
+import { starterAgentIdOf, type RunStart, type StepLink, type Ticket } from "../record/moves.js";
 import { borrowedBrief, borrowedStopNotice, stepReminder } from "./agent-step-brief.js";
 import type { ThreadMessage, ThreadState, TurnEnd } from "./agent-step.js";
 import type { RunClock } from "./run-clock.js";
@@ -109,6 +109,16 @@ class ThreadStoppedError extends Error {
 function threadOf({ step }: Pick<StepToStart, "step">): string {
   if (step.doer.by === "existing-thread") return step.doer.thread;
   throw new Error(`The step "${step.name}" names no existing thread.`);
+}
+
+function starterOf(run: RunStart): string {
+  const starter = starterAgentIdOf(run);
+  if (!starter) {
+    throw new Error(
+      "A service-owned run has no starting thread and cannot borrow an existing thread.",
+    );
+  }
+  return starter;
 }
 
 function messageId({ run, ticket }: Pick<StepToStart, "run" | "ticket">, part: string): string {
@@ -254,7 +264,7 @@ export function createBorrowedThreadPort({
       for (const part of REMINDERS) {
         const message = {
           agentId: entry.agentId,
-          fromAgentId: entry.input.run.startedBy.agentId,
+          fromAgentId: starterOf(entry.input.run),
           messageId: messageId(entry.input, part),
           text: stepReminder(entry.input, part === REMINDERS.at(-1)),
         };
@@ -380,7 +390,7 @@ export function createBorrowedThreadPort({
   function queueBrief(input: StepToStart, signal: AbortSignal): Promise<MessagePlace | null> {
     const message = {
       agentId: threadOf(input),
-      fromAgentId: input.run.startedBy.agentId,
+      fromAgentId: starterOf(input.run),
       messageId: messageId(input, "brief"),
       text: borrowedBrief(input),
     };
@@ -400,7 +410,7 @@ export function createBorrowedThreadPort({
     while (place === null) {
       // Again after a pause that came too soon for the brief: others may have the thread by then.
       await waitForTurn(input, signal);
-      const reason = await host.whyNot(agentId, input.run.startedBy.agentId);
+      const reason = await host.whyNot(agentId, starterOf(input.run));
       // Asked again at every start, also one made again after a restart. A brief from before the
       // restart that the thread did not take is not left for it to find.
       if (reason && (await takeOut(agentId, messageId(input, "brief"))) === "absent") {
@@ -451,7 +461,7 @@ export function createBorrowedThreadPort({
         await takeBack({ run, ticket }, agentId, REMINDERS);
         await host.tell({
           agentId,
-          fromAgentId: run.startedBy.agentId,
+          fromAgentId: starterOf(run),
           messageId: messageId({ run, ticket }, "stopped"),
           text: borrowedStopNotice(step?.name ?? ticket.place, why),
         });

@@ -1,6 +1,7 @@
 import { stopsOwed } from "./engine/driver.js";
 import { threadsNamedIn } from "./graph/named-threads.js";
 import { createGraphStore } from "./graph/store.js";
+import { starterAgentIdOf } from "./record/moves.js";
 import { createRunRecordStore, type RunRecord } from "./record/store.js";
 
 /** What the runs and graphs on disk still need, read without the engine and without a change. */
@@ -19,7 +20,7 @@ export interface RunStandings {
 }
 
 interface Standing {
-  startedBy: string;
+  startedBy: string | null;
   outer: string | null;
   endedAt: number | null;
 }
@@ -56,7 +57,7 @@ export async function readRunStandings(home: string): Promise<RunStandings> {
     const run = await records.read(runId);
     const endedAt = endOf(run);
     standings.set(runId, {
-      startedBy: run.start.startedBy.agentId,
+      startedBy: starterAgentIdOf(run.start),
       outer: run.start.inner?.runId ?? null,
       endedAt,
     });

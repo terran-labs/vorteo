@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -806,4 +806,126 @@ it("keeps Lean Factory and a graph run off the same issue on one Host and releas
     .toBe("Lost the claim");
   await expect.poll(() => state.held.has(workItemKey(issue8))).toBe(false);
   await third.service.close();
+});
+
+it("starts service-owned threadless runs with explicit authority and strict control boundaries", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const workDir = path.join(home, "work");
+  await mkdir(workDir, { recursive: true });
+
+  // Command authority is explicit and defaults to false.
+  const withoutCmdAuth = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Issue #10",
+    runKey: "issue-10-denied",
+    directory: workDir,
+  });
+  expect(withoutCmdAuth.kind).toBe("refused");
+
+  // Borrowed-thread graphs are refused for threadless service runs.
+  await daemon.service.saveGraph({
+    ...DRAFT,
+    id: "borrowed-only",
+    items: [
+      {
+        kind: "step",
+        name: "Install",
+        doer: { by: "existing-thread", thread: "installer-thread" },
+      },
+    ],
+  });
+  const borrowedRefused = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: "borrowed-only",
+    graphVersion: 1,
+    request: "Install",
+    runKey: "borrowed-denied",
+    directory: workDir,
+    runsCommandsFreely: true,
+  });
+  expect(borrowedRefused.kind).toBe("refused");
+
+  // Allowed root directory check refuses paths outside the root.
+  const outsideRoot = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Issue #10",
+    runKey: "outside-root",
+    directory: home,
+    allowedRootDirectory: workDir,
+    runsCommandsFreely: true,
+  });
+  expect(outsideRoot.kind).toBe("refused");
+
+  // With explicit runsCommandsFreely: true, the service run starts cleanly and is idempotent.
+  const startedRun = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Issue #10",
+    runKey: "issue-10",
+    directory: workDir,
+    allowedRootDirectory: workDir,
+    runsCommandsFreely: true,
+  });
+  if (startedRun.kind !== "started") throw new Error(startedRun.kind);
+  expect(
+    await daemon.service.startServiceRun({
+      service: "lean-factory",
+      graphId: DRAFT.id,
+      graphVersion: 1,
+      request: "Issue #10",
+      runKey: "issue-10",
+      directory: workDir,
+      allowedRootDirectory: workDir,
+      runsCommandsFreely: true,
+    }),
+  ).toEqual({ kind: "already", runId: startedRun.runId });
+
+  await expect.poll(() => daemon.starts.map((start) => start.step.name)).toContain("Build");
+  const build = daemon.starts.findLast((candidate) => candidate.step.name === "Build")!;
+  await expect
+    .poll(
+      async () => (await daemon.service.viewRun(startedRun.runId, threadOf(build)))?.atWork.length,
+    )
+    .toBe(1);
+
+  // Chat threads that do not run a step cannot view or control a service-owned run;
+  // another service cannot control it either.
+  expect(await daemon.service.viewRun(startedRun.runId, STARTER)).toBeNull();
+  expect(await daemon.service.viewRun(startedRun.runId, threadOf(build))).not.toBeNull();
+  expect(
+    (await daemon.service.stopRun(startedRun.runId, { kind: "thread", agentId: STARTER.agentId }))
+      .kind,
+  ).toBe("refused");
+  expect(
+    (await daemon.service.pauseRun(startedRun.runId, { kind: "service", service: "other-svc" }))
+      .kind,
+  ).toBe("refused");
+
+  // Summary and detail omit startedByAgentId for threadless runs.
+  const summary = await daemon.service.summarizeRun(startedRun.runId);
+  expect(summary?.startedByAgentId).toBeUndefined();
+  const detail = await daemon.service.showRun(startedRun.runId);
+  expect(detail?.startedByAgentId).toBeUndefined();
+
+  // Owning service and owner can pause, resume, and stop.
+  expect(
+    await daemon.service.pauseRun(startedRun.runId, { kind: "service", service: "lean-factory" }),
+  ).toEqual({ kind: "done" });
+  expect(await daemon.service.resumeRun(startedRun.runId, { kind: "owner" })).toEqual({
+    kind: "done",
+  });
+  expect(
+    await daemon.service.stopRun(startedRun.runId, { kind: "service", service: "lean-factory" }),
+  ).toEqual({ kind: "stopping" });
+  await expect
+    .poll(async () => (await daemon.service.summarizeRun(startedRun.runId))?.state)
+    .toBe("ended");
+  expect((await daemon.service.summarizeRun(startedRun.runId))?.stoppedBy).toBe("service");
+  await daemon.service.close();
 });
