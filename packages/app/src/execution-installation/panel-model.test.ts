@@ -6,6 +6,7 @@ import type { MaintenanceServiceView } from "@getpaseo/protocol/maintenance-serv
 import {
   InstallationPanelModel,
   restartExplanation,
+  restartOwnerDetail,
   restartRequestSummary,
   restartForceDeadline,
   restartBannerTitle,
@@ -715,6 +716,18 @@ test("restart summaries identify Dev requests and durable Host automatic approva
       },
     }),
   ).toBe("Automatically approved by installation policy. Install checklist recovery.");
+});
+
+test("a finished restart's detail leaves out the coordinator's process check", () => {
+  const receipt = "Replacement worker 42 is ready; environment identity verified";
+  const terminals = "Terminals were kept for the new daemon.";
+  expect(restartOwnerDetail({ status: "succeeded", detail: receipt })).toBe("");
+  expect(restartOwnerDetail({ status: "succeeded", detail: `${receipt} ${terminals}` })).toBe(
+    terminals,
+  );
+  expect(restartOwnerDetail({ status: "failed", detail: "Host did not answer" })).toBe(
+    "Host did not answer",
+  );
 });
 
 test("helper model observes without approving and refuses stale decisions", async () => {

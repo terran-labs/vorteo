@@ -1542,6 +1542,14 @@ export function restartForceDeadline(job: RestartJob): number | null {
   return Number.isFinite(deadline) ? deadline : null;
 }
 
+const VERIFIED_WORKER_RECEIPT =
+  /^Replacement worker \d+ is ready; (?:environment identity verified|retained generation observed without replay)\.?\s*/;
+
+/** A finished restart's detail for the owner, without the coordinator's proof of the new process. */
+export function restartOwnerDetail(job: Pick<RestartJob, "status" | "detail">): string {
+  return job.status === "succeeded" ? job.detail.replace(VERIFIED_WORKER_RECEIPT, "") : job.detail;
+}
+
 export function restartRequestSummary(job: RestartJob): string {
   const dev = job.sourceBatch?.contributions.find(
     (item) => item.status !== "superseded" && item.requestedBy === "container-agent",

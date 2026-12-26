@@ -148,6 +148,7 @@ import { SourceUpgradesCard } from "./source-upgrades-card";
 import { CoordinatorSettingsCard } from "./coordinator-settings-card";
 import {
   InstallationPanelModel,
+  restartOwnerDetail,
   restartRequestSummary,
   restartForceDeadline,
   restartBlockingReason,
@@ -986,6 +987,7 @@ function WaitingItems({
           key={job.id}
           label={restartTargetLabel(job)}
           job={job}
+          detail={restartOwnerDetail(job)}
           status={restartStatus(job).label}
         />
       ))}
@@ -1454,10 +1456,12 @@ const DECIDED_STATUS: Record<string, string> = {
 function DecidedLine({
   label,
   job,
+  detail = job.detail,
   status,
 }: {
   label: string;
   job: { id: string; status: string; detail?: string };
+  detail?: string;
   /** Overrides the plain status word, such as a restart's own status label. */
   status?: string;
 }) {
@@ -1467,7 +1471,7 @@ function DecidedLine({
       <Text style={settingsStyles.rowTitle}>
         {`${label}: ${status ?? DECIDED_STATUS[job.status] ?? job.status}`}
       </Text>
-      {finished && job.detail ? <Text style={styles.text}>{job.detail}</Text> : null}
+      {finished && detail ? <Text style={styles.text}>{detail}</Text> : null}
     </View>
   );
 }
@@ -1882,6 +1886,7 @@ export function RestartRequest({
 }) {
   const status = restartBadge(job, historical, dismissed);
   const summary = restartRepairGuidance(job) ?? restartRequestSummary(job);
+  const detail = restartOwnerDetail(job);
   const source = Boolean(job.update || job.sourceBatch);
   useEffect(() => {
     if (!linked || !isWeb) return;
@@ -1910,9 +1915,9 @@ export function RestartRequest({
             ? " The approved update is being built and installed."
             : null}
         </Text>
-        {job.detail && job.detail !== summary ? (
+        {detail && detail !== summary ? (
           <Text selectable style={job.status === "failed" ? styles.error : styles.text}>
-            {job.detail}
+            {detail}
           </Text>
         ) : null}
         <RestartDismiss job={job} model={model} busy={busy} dismissible={dismissible} />
