@@ -1,5 +1,55 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-26): Scope: preparation of the beta after 26.12.2600, the candidate for the next stable release, from the batch this Lab installs first. It carries the row end and the project filter of the folder list, weekly usage charts, the press on Questions with nothing waiting, the repairs found by the packaged installation tests (refused restart decisions, restart links after a reload, skill and profile editing through an expired owner session, leftovers of a retired container, accounts an old container never had), coordinator renewal on computers with more memory, and steadier tests. The preparation itself changes only versions, the changelog and this inventory.
+
+Maintenance review (2026-12-26): Tests only; the app is unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Tests only; every existing check still runs and the app is unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Tests only; the app is unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): The Personal skills section now holds the open form, so the locked card can replace the dialog without discarding the draft, as the Plugins page already did. Leaving the page still discards it. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: the orchestration skills section in Skills library. Locking replaced the section, open picker included, with the locked card. The picker now sits beside either one. Saving still sends the ordinary owner request, which the server refuses while locked. The packaged installation test for shared skill selection covers it. No wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: one server test's clean-up and the promotion rules in the release guide. With the agent still hanging, a stopped Host saves nothing; the late save happens only because the test releases the agent afterwards, when a real Host has already exited. No app or server change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: the Settings address on the web. A restart link that names another section opens System, and the address then changed to the plain System address, which dropped the request. The request now stays in the address while System is the section being read and leaves it when another section is. No approval rule, wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: restart decisions in Installation controls. A refusal went to the shared background error, which waits 1.2 seconds before it shows, and the refresh that follows every decision cleared it first. A refusal is now reported the way an accepted decision is: a short notice and the window's status line, which a refresh leaves alone. An expired owner session still locks the controls. The existing decision test also covers a refusal followed by a refresh. No approval rule, wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): The profile editor resolves models the way the other model pickers do. The coordinator still records the full restart result. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: the packaged installation browser tests, desktop and phone. They still used controls for the Dev container, which the app removed in December, and read install errors where they are now notices. Checks that the retired container keeps its settings and cannot be approved stay strict. The test's coordinator now shares one connection per environment, as the real one does; it used to open a new one for every step, about twenty per settings pass, and ran past its ten-second limit on slower machines. The limit is unchanged. The reorder test now waits until the picked-up row is ready before pressing an arrow key, the plugin test reloads before switching a plugin off, the account test compares accounts with the order the installation gave them, and the provider test accepts Codex with or without an account left by an earlier test. That reload steps around a small app fault still to be fixed: when a new plugin brings its own provider, the app can refuse the first click on the plugin's switch for up to a minute. No app, wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Agent rules only. The owner approved this exception on 2026-12-26; it matches the account syncing repair already in this branch. The Host must still have every account. No code, wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Test clean-up only. Measured with an empty home on macOS: a Host stopped as soon as it is ready exits in about 0.2 seconds, and a helper started just before was gone within two seconds. No app or server change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Tests only; the app is unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Style only. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Display only: the charts pick the weekly limits when an account reports any, in `weeklyChartAccount`. Account ranking, stored history and provider lookups are unchanged. The inventory describes the lanes. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): The card heading gains a press-only form without an arrow. The full view and the stored questions are unchanged. The inventory describes the new press. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: the rule that decides when an environment has every shared account. The app sets new accounts up on the Host alone since the container was retired, while the coordinator still required each one in the container. An account never set up in a legacy container no longer counts as missing there. The Host still needs every account, an account set up in both must be ready in both, and an owner exclusion works as before. This change copies nothing itself. As before, signing in to a Claude or Codex account through the installation also sets it up in a container that is still installed, and from then on the container needs it too. No wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Scope: app only; no wire or stored data change. A Space's own folder shows its Space's facts folded or open, and any other folder shows totals only while folded, so nothing is said twice. The filter makes the drawn tree smaller and leaves the stored one alone; edits, their Undo, dialogs and folds work with the whole tree, as they do without a filter, and a row dropped last lands before the hidden folders after it. Three new cases cover that drop, the totals and which folders a filter keeps. The Host's slow count for a Space that is not open and the missing count for edits on a main branch without a remote are older and recorded as limitations. The inventory has two new entries. README overview is unchanged.
+
+Maintenance review (2026-12-26): Tests only; the app is unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): The renewal check accepts the worker's plain start command, or the same command with exactly the memory limit the supervisor computes for this computer, as the Host update check already did. Both checks now share that rule. A finished renewal's saved record may name any limit up to the 12 GB cap, because it was computed by its own release and computer. Any other option is still refused. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-26): Accounts settings only. The row drew its switch and menu in one of two places, depending on whether the Host had caught up with the account being switched on, so an open menu was rebuilt closed. They now stay in one place, and only the sign-in entry waits for the Host. No wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-25): Scope: two records a retired container could leave with no way to clear them. Restart requests and failures that target it now render in the Host's Restart sheet with Cancel or Dismiss only, never an approval, and their health row opens that sheet. Saving a skill selection reads removals from every environment the installation still has instead of the Host alone, so the coordinator receives the confirmation it requires for the container. The app still shows the Host as the only environment. No wire, coordinator or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-25): Scope: the shared command center test helper and one test that starts a thread beside the open one. Both picked the first of two actions named New thread; the two now have different names, so each test asks for the one it means and fails if a name matches twice. No app, wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-25): Scope: the shared `openFileTab` test helper. In a folder with several files the row moved to the top of the list while the test clicked it, so the click sometimes missed and the panel stayed open. The helper now waits until the requested file is the first result. No app, wire or stored data change. README overview and onboarding are unchanged.
+
 Maintenance review (2026-12-26): Scope: preparation of the beta after 26.12.2504 from the batch this Lab installs first. It carries five small interface changes (the folder breadcrumb and scope in Active, the larger Expand button, the Questions shortcut that opens Questions directly, Open on a postponed question, and the thinner Questions outline), the feature settings kept on a quick send, the first thread's ready account, and the Copilot launch without its saved custom agent. The preparation itself changes only versions, the changelog and this inventory.
 
 Maintenance review (2026-12-26): Live tweak by 007c3dd3-active-view-breadcrumb: In the folder sidebar, switching to Active while zoomed into a folder or thread now renders the exact same Top level > ... breadcrumb bar (including its folder menu and + actions) as All view, filters Active status groups to Spaces in that focused subtree (including threadless active Spaces such as finished terminals), hides All Factories and Pinned while focused, and calls useRevealOnOpen so opening a thread outside the focused area automatically returns to Top level. Note: Active filters rows to the focused area while the Active N count in the Threads heading remains global.
