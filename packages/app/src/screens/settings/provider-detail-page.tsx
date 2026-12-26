@@ -903,8 +903,14 @@ function ConnectionRow({
     ],
   );
   const { compact, measure, tileStyle, factsStyle, identityStyle } = useCompactTile();
-  const offersConnection =
-    account.enabled && signInEnvironment && signInId && !connection.signInCatchingUp;
+  // A connection the owner has switched off reads nothing about its sign-in.
+  const signInServerId =
+    account.enabled && signInEnvironment && signInId ? signInEnvironment.serverId : null;
+  const offersConnection = signInServerId !== null && !connection.signInCatchingUp;
+  const renderTrigger = useCallback(
+    (trigger: ReconnectTrigger | null) => renderControls(offersConnection ? trigger : null),
+    [offersConnection, renderControls],
+  );
   const facts = (
     <View style={factsStyle}>
       <View style={identityStyle}>
@@ -955,17 +961,15 @@ function ConnectionRow({
           {compact ? null : facts}
         </View>
         <View style={styles.controls}>
-          {offersConnection ? (
-            <ProviderReconnectControl
-              serverId={signInEnvironment.serverId}
-              providerId={signInId}
-              name={name}
-              usage={connection.signInUsage}
-              renderTrigger={renderControls}
-            />
-          ) : (
-            renderControls(null)
-          )}
+          {/* Always here, even with no connection to offer: moving the switch and menu elsewhere
+              would close a menu the owner has just opened. */}
+          <ProviderReconnectControl
+            serverId={signInServerId}
+            providerId={signInId}
+            name={name}
+            usage={connection.signInUsage}
+            renderTrigger={renderTrigger}
+          />
         </View>
       </View>
       {compact ? facts : null}
