@@ -69,8 +69,11 @@ interface Work {
   cutOff: AbortController;
   /** Calls off the watch over how long the answers take. */
   unwatch: () => void;
-  /** As the run last said. It moves on while the run is paused. */
+  /** As the run last said. It moves on while the run is paused, so it is unknown when asked anew. */
   endsAt: number;
+  /** How often the run was asked for it, and which of these questions `endsAt` answers. */
+  limitAsked: number;
+  limitAnswered: number;
   lookedAt: number;
   /** Since when no look has had an answer. Null when the last one had. */
   silentSince: number | null;
@@ -157,13 +160,36 @@ export function createFactoryActions({
     return Math.max(silenceEnds(work), work.lookedAt + LOOK_AGAIN_MS);
   }
 
-  async function askLimit(work: Work): Promise<void> {
-    work.endsAt = await askUntil(work.cutOff.signal, () => limitEnd(work.input));
+  /** The clock decides, since a timer that is due may not have run yet, as after a sleep. */
+  function requireLook(work: Work): void {
+    work.cutOff.signal.throwIfAborted();
+    if (now() >= lookEnds(work)) throw giveUp(work, "no answer");
   }
 
-  function requireTime(work: Work): void {
-    work.cutOff.signal.throwIfAborted();
-    if (now() >= work.endsAt) throw giveUp(work, "out of time");
+  function requireTime(work: Work, endsAt: number): void {
+    requireLook(work);
+    if (now() >= endsAt) throw giveUp(work, "out of time");
+  }
+
+  /** Asks a question of the look that is under way. An answer after the look's end is not taken. */
+  async function askNow<T>(work: Work, question: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const { signal } = work.cutOff;
+    const answer = await askUntil(signal, () => question(signal));
+    requireLook(work);
+    return answer;
+  }
+
+  /** An answer to an older question never replaces that to a newer one, whichever comes first. */
+  async function askLimit(work: Work): Promise<number> {
+    work.limitAsked += 1;
+    const asked = work.limitAsked;
+    work.endsAt = Infinity;
+    const endsAt = await askNow(work, () => limitEnd(work.input));
+    if (asked > work.limitAnswered) {
+      work.limitAnswered = asked;
+      work.endsAt = endsAt;
+    }
+    return endsAt;
   }
 
   /** Ends a look that gets no answer, at the step's limit or after an hour of silence. */
@@ -175,10 +201,9 @@ export function createFactoryActions({
         giveUp(work, "no answer");
         return;
       }
-      // Watched on meanwhile: the limit is a question like any other, and may get no answer.
-      work.endsAt = Infinity;
-      watch(work);
       watchLimit(work).catch((error: unknown) => onProblem(work.input.run.runId, error));
+      // Watched on meanwhile: the limit is a question like any other, and may get no answer.
+      watch(work);
     });
   }
 
@@ -186,7 +211,7 @@ export function createFactoryActions({
     const { signal } = work.cutOff;
     try {
       await askLimit(work);
-      requireTime(work);
+      requireTime(work, work.endsAt);
       watch(work);
     } catch (error) {
       // The look itself says why it was ended.
@@ -195,21 +220,21 @@ export function createFactoryActions({
   }
 
   /** Factory's questions, each of them given up once the look is. What changes something is not. */
-  function questionsOf({ cutOff: { signal } }: Work): FactoryActionPorts {
+  function questionsOf(work: Work): FactoryActionPorts {
     const { mergeGate } = ports;
     return {
       here: ports.here,
       now: () => ports.now(),
-      mayAct: () => askUntil(signal, () => ports.mayAct()),
-      readFacts: (issue) => askUntil(signal, () => ports.readFacts(issue, signal)),
-      readRecord: () => askUntil(signal, () => ports.readRecord()),
-      readPolicy: () => askUntil(signal, () => ports.readPolicy()),
+      mayAct: () => askNow(work, () => ports.mayAct()),
+      readFacts: (issue) => askNow(work, (signal) => ports.readFacts(issue, signal)),
+      readRecord: () => askNow(work, () => ports.readRecord()),
+      readPolicy: () => askNow(work, () => ports.readPolicy()),
       completeChecks: (issue, head) =>
-        askUntil(signal, () => ports.completeChecks(issue, head, signal)),
+        askNow(work, (signal) => ports.completeChecks(issue, head, signal)),
       heavyChecksReady: (issue, head) =>
-        askUntil(signal, () => ports.heavyChecksReady(issue, head, signal)),
+        askNow(work, (signal) => ports.heavyChecksReady(issue, head, signal)),
       mergeGate: {
-        evaluate: (issue) => askUntil(signal, () => mergeGate.evaluate(issue)),
+        evaluate: (issue) => askNow(work, () => mergeGate.evaluate(issue)),
         merge: (...merge) => mergeGate.merge(...merge),
         recoverMerged: (...merge) => mergeGate.recoverMerged(...merge),
       },
@@ -218,9 +243,10 @@ export function createFactoryActions({
   }
 
   async function handOver<T>(work: Work, change: () => Promise<T>): Promise<T> {
-    await askLimit(work);
-    // From here to the gate nothing waits, so neither a stop nor the limit can come between.
-    requireTime(work);
+    const endsAt = await askLimit(work);
+    // From here to the gate nothing waits, so neither a stop nor the limit can come between. The
+    // answer is the merge's own: whatever the watch hears meanwhile does not allow one.
+    requireTime(work, endsAt);
     let settle = () => {};
     const settled = new Promise<void>((resolve) => (settle = resolve));
     const merge: UnderWay = { key: work.key, settled };
@@ -236,10 +262,9 @@ export function createFactoryActions({
   async function commitOf(work: Work): Promise<string | null> {
     const { run, given } = work.input;
     if (work.action === "factory-checks-before-review") return commitHandedOn(given);
-    const { signal } = work.cutOff;
-    const { moves } = await askUntil(signal, () => store.read(run.runId));
+    const { moves } = await askNow(work, () => store.read(run.runId));
     const { id, version } = run.graph;
-    return commitUnderReview(await askUntil(signal, () => loadGraph(id, version)), moves);
+    return commitUnderReview(await askNow(work, () => loadGraph(id, version)), moves);
   }
 
   async function ask(work: Work): Promise<ActionAnswer> {
@@ -282,10 +307,11 @@ export function createFactoryActions({
     work.cutOff = new AbortController();
     work.lookedAt = now();
     work.silentSince ??= work.lookedAt;
-    watch(work);
     try {
-      await askLimit(work);
-      requireTime(work);
+      const limit = askLimit(work);
+      watch(work);
+      await limit;
+      requireTime(work, work.endsAt);
       watch(work);
       const answer = await ask(work);
       work.silentSince = null;
@@ -389,6 +415,8 @@ export function createFactoryActions({
       cutOff: new AbortController(),
       unwatch: () => {},
       endsAt: Infinity,
+      limitAsked: 0,
+      limitAnswered: 0,
       lookedAt: now(),
       silentSince: null,
       waitsFor: "Its first look had no answer yet.",

@@ -79,6 +79,21 @@ function doerFor(
   const clock = { now: 0 };
   const problems: unknown[] = [];
   let readsOpen = 0;
+  let atOnce = 0;
+  let atOnceOpen = 0;
+  /** Only the first look comes before what else is due, so that a test can stop at any moment. */
+  function runAtOnce(timer: Timer) {
+    atOnce += 1;
+    // Not for ever, or a doer that never waits would hang the test.
+    if (atOnce > 20) return;
+    atOnceOpen += 1;
+    const run = () => {
+      atOnceOpen -= 1;
+      if (timers.delete(timer)) timer.work();
+    };
+    if (atOnce === 1) queueMicrotask(run);
+    else setImmediate(run);
+  }
   const actions = createFactoryActions({
     ports: live.ports,
     repository: REPOSITORY,
@@ -98,7 +113,7 @@ function doerFor(
     schedule(delayMs, work) {
       const timer: Timer = { dueAt: clock.now + delayMs, work };
       timers.add(timer);
-      if (!delayMs) queueMicrotask(() => timers.delete(timer) && work());
+      if (!delayMs) runAtOnce(timer);
       return () => timers.delete(timer);
     },
     onProblem: (_runId, error) => problems.push(error),
@@ -109,22 +124,23 @@ function doerFor(
   async function quiet() {
     await soon(async () => {
       await drained();
-      expect(readsOpen).toBe(0);
+      expect(readsOpen + atOnceOpen).toBe(0);
     });
   }
   function nextTimer(): Timer | undefined {
     return [...timers].toSorted((one, other) => one.dueAt - other.dueAt)[0];
   }
+  async function fire(timer: Timer) {
+    timers.delete(timer);
+    clock.now = Math.max(clock.now, timer.dueAt);
+    timer.work();
+    await quiet();
+  }
   /** Time passes, and what falls due on the way happens in its order. */
   async function pass(ms: number) {
     const until = clock.now + ms;
     await quiet();
-    for (let next = nextTimer(); next && next.dueAt <= until; next = nextTimer()) {
-      timers.delete(next);
-      clock.now = Math.max(clock.now, next.dueAt);
-      next.work();
-      await quiet();
-    }
+    for (let next = nextTimer(); next && next.dueAt <= until; next = nextTimer()) await fire(next);
     clock.now = until;
   }
   /** Waits until the step waits, and lets the time pass until it is looked at again. */
@@ -135,7 +151,7 @@ function doerFor(
     });
     await pass((nextTimer()?.dueAt ?? clock.now) - clock.now);
   }
-  return { actions, clock, problems, timers, quiet, pass, lookAgain };
+  return { actions, clock, problems, timers, quiet, fire, pass, lookAgain };
 }
 
 describe("a run of one issue", () => {
@@ -404,10 +420,14 @@ describe("one step", () => {
       const { actions, quiet } = alone(live, { store: { read: async () => record } });
       actions.start(input);
       for (let turns = 0; turns < moment; turns += 1) await Promise.resolve();
-      await halt(actions, input);
-      const byThen = [asked, live.world.submitted.length, live.world.recorded.length];
+      const halting = halt(actions, input);
+      const askedByThen = asked;
+      await halting;
+      const submitted = [...live.world.submitted];
+      const recorded = [...live.world.recorded];
       await quiet();
-      expect([asked, live.world.submitted.length, live.world.recorded.length]).toEqual(byThen);
+      expect(asked).toBe(askedByThen);
+      expect(live.world).toMatchObject({ submitted, recorded });
       merges += live.world.submitted.length;
     }
     // The moments reach from before the first question to after the merge.
@@ -543,6 +563,64 @@ describe("one step", () => {
     expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
   });
 
+  it("begins no merge after its time when the watch hears an older answer just then", async () => {
+    const live = liveIssue(...ready);
+    const approval = heldAt("evaluate", live);
+    const [watch, merge] = [gate(), gate()];
+    const limits = [Infinity, watch.opened.then(() => Infinity), merge.opened.then(() => 61_000)];
+    const { actions, clock, said, pass, quiet } = alone(live, {
+      limitEnd: async () => limits.shift() ?? never(),
+    });
+    actions.start(await begun("Merge"));
+    await approval.reached;
+    await pass(60_000);
+    clock.now = 62_000;
+    approval.letGo();
+    await quiet();
+    expect(limits).toEqual([]);
+    merge.open();
+    watch.open();
+    await quiet();
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+  });
+
+  it("begins no merge on the word of the watch when its own answer says it is over", async () => {
+    const live = liveIssue(...ready);
+    const merge = gate();
+    const limits = [Infinity, merge.opened.then(() => 61_000)];
+    const { actions, clock, said, pass, quiet } = alone(live, {
+      limitEnd: async () => limits.shift() ?? Infinity,
+    });
+    actions.start(await begun("Merge"));
+    await quiet();
+    await pass(60_000);
+    clock.now = 62_000;
+    merge.open();
+    await quiet();
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+  });
+
+  it("tries again after a minute when the run cannot say when its time ends", async () => {
+    const live = liveIssue(...ready);
+    live.world.mayAct = false;
+    let limitEnd = async () => 60_000;
+    const { actions, clock, problems, timers, quiet, fire, pass } = alone(live, {
+      limitEnd: () => limitEnd(),
+    });
+    actions.start(await begun("Merge"));
+    await quiet();
+    limitEnd = fullDisk;
+    clock.now = 61_000;
+    const [look] = timers;
+    await fire(look);
+    expect(problems).toHaveLength(1);
+    expect([...timers].map(({ dueAt }) => dueAt)).toEqual([121_000]);
+    await pass(10 * 60_000);
+    expect(problems).toHaveLength(11);
+  });
+
   it("lets a merge that was begun in time end after it", async () => {
     const live = liveIssue(...ready);
     const merge = heldAt("submit", live);
@@ -586,24 +664,43 @@ describe("one step", () => {
     expect(clock.now).toBe(30_000);
   });
 
-  it("does not take a late answer about its time for the one of the next look", async () => {
+  it.each([
+    { why: "which ends sooner", older: Infinity, newer: 130_000, ends: true },
+    { why: "which the run's pause moved", older: 61_000, newer: Infinity, ends: false },
+  ])("is watched by the newest answer about its time, $why", async ({ older, newer, ends }) => {
+    const live = liveIssue(...ready);
+    live.ports.readFacts = never;
+    const late = gate();
+    const limits = [Infinity, late.opened.then(() => older)];
+    const { actions, said, pass, quiet } = alone(live, {
+      limitEnd: async () => limits.shift() ?? newer,
+    });
+    actions.start(await begun("Merge"));
+    await pass(120_000);
+    late.open();
+    await quiet();
+    await pass(10_000);
+    expect(said).toEqual(ends ? [expect.stringMatching(/^timed out: /u)] : []);
+  });
+
+  it("does not listen to a late answer about its time once the look is over", async () => {
     const live = liveIssue(...ready, checks("pending"));
     const { readFacts } = live.ports;
     const [facts, limit] = [gate(), gate()];
-    const limits = [Promise.resolve(Infinity), limit.opened.then(() => 60_000)];
-    const { actions, said, pass, quiet } = alone(live, {
-      limitEnd: () => limits.shift() ?? Promise.resolve(Infinity),
+    const limits = [Infinity, limit.opened.then(() => Infinity)];
+    const { actions, timers, pass, quiet } = alone(live, {
+      limitEnd: async () => limits.shift() ?? Infinity,
     });
     live.ports.readFacts = (number) => facts.opened.then(() => readFacts(number));
     actions.start(await begun("Merge"));
     await pass(60_000);
     facts.open();
     await quiet();
-    live.ports.readFacts = never;
-    await pass(60_000);
+    const planned = [...timers];
+    expect(planned).toHaveLength(1);
     limit.open();
     await quiet();
-    expect(said).toEqual([]);
+    expect([...timers]).toEqual(planned);
   });
 
   /** Each question a step may get no answer to. The test may still answer it later. */
@@ -659,6 +756,24 @@ describe("one step", () => {
     expect(said).toHaveLength(1);
     expect(problems).toEqual([]);
     expect(timers.size).toBe(0);
+  });
+
+  it.each<[name: keyof typeof PLACES, silence: (typeof silences)[number]]>([
+    ["Checks", silences[0]],
+    ["Merge", silences[0]],
+    ["Merge", silences[1]],
+    ["Merge", silences[2]],
+  ])("takes no answer after the hour, though no timer ran: %s", async (name, [, silence]) => {
+    const live = liveIssue(...ready);
+    const answer = gate();
+    const { actions, clock, said, quiet } = alone(live, silence(live, answer.opened));
+    actions.start(await begun(name));
+    await quiet();
+    clock.now = HOUR + 10_000;
+    answer.open();
+    await quiet();
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([expect.stringMatching(/^failed: .*no answer for an hour/u)]);
   });
 
   it.each(halts)("does not hold up a %s with a question that is open", async (_name, halt) => {
