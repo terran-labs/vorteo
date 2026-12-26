@@ -89,6 +89,10 @@ const ThemedMaximize = withUnistyles(Maximize2);
 const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
 const ThemedQuestionsBubble = withUnistyles(QuestionsBubbleIcon);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const questionsBubbleIconProps = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+  strokeColor: theme.colors.foregroundExtraMuted,
+});
 const ThemedSpinner = withUnistyles(LoadingSpinner);
 
 /**
@@ -838,7 +842,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
           size={19}
           state={gridState}
           countTestID="global-open-questions-card-count"
-          uniProps={mutedIcon}
+          uniProps={questionsBubbleIconProps}
         />
       ),
     [count, docked, gridState],
