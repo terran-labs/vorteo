@@ -1925,6 +1925,57 @@ export function RestartRequest({
   );
 }
 
+/**
+ * A restart request still recorded for a retired container. The app no longer restarts that
+ * container, so the owner can only clear the request, never approve it.
+ */
+export function RetiredContainerRequest({
+  job,
+  model,
+  busy,
+}: {
+  job: RestartJob;
+  model: InstallationPanelModel;
+  busy: boolean;
+}) {
+  const cancellable =
+    job.status === "pending" || (job.status === "approved" && Boolean(job.whenIdle));
+  // "Approval needed" would ask for the one thing this card cannot do.
+  const status =
+    job.status === "pending"
+      ? { label: "Left over", variant: "warning" as const }
+      : restartStatus(job);
+  const cancel = useCallback(() => {
+    void model.decide(job, job.status === "pending" ? "reject" : "cancel");
+  }, [job, model]);
+  return (
+    <View style={settingsStyles.rowBorder} testID={`retired-container-request-${job.id}`}>
+      <View style={styles.cardBody}>
+        <View style={styles.requestHeader}>
+          <Text style={settingsStyles.rowTitle}>{restartTargetLabel(job)}</Text>
+          <StatusBadge {...status} />
+        </View>
+        <Text style={styles.text}>
+          {`This container is retired, so the request can't be approved here. ${job.reason}`}
+        </Text>
+        <RestartDismiss
+          job={job}
+          model={model}
+          busy={busy}
+          dismissible={job.status === "failed" && Boolean(model.getState().healthDismissals)}
+        />
+        {cancellable ? (
+          <ActionFooter style={styles.actions}>
+            <Button variant="outline" disabled={busy} onPress={cancel}>
+              Cancel request
+            </Button>
+          </ActionFooter>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 // Status badges inside request cards, not settings rows.
 const SUPERSEDED_BADGE = "Superseded";
 const DISMISSED_BADGE = "Dismissed";

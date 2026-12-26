@@ -11,6 +11,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useInstallationSettings } from "@/execution-installation/settings";
 import { useOwnerAccess } from "@/execution-installation/owner-access";
+import { readExecutionInstallation } from "@/execution-installation/policy";
 import {
   previewInstallationSkills,
   installationSkillStatus,
@@ -123,14 +124,23 @@ export function useAgentSkills(serverId: string) {
           environments: installation.environments,
           selection,
         });
-        if (status.confirmationRequired?.removals.some((name) => !confirmedRemovals.includes(name)))
-          return status;
+        // A container retired from the app still applies shared settings. Without its own
+        // confirmation it would wait for a review nobody can give and apply nothing after it.
+        const environments =
+          readExecutionInstallation("constraints")?.environments ?? installation.environments;
+        const { confirmationRequired } = installationSkillStatus({
+          preview,
+          environments,
+          selection,
+        });
+        if (confirmationRequired?.removals.some((name) => !confirmedRemovals.includes(name)))
+          return { ...status, confirmationRequired };
         await saveShared({
           expectedRevision: shared.revision,
           settings: { skills: { selection } },
           confirmedSkillRemovals: installationSkillConfirmations({
             preview,
-            environments: installation.environments,
+            environments,
             confirmed: confirmedRemovals,
           }),
         });

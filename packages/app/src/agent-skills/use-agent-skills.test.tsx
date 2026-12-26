@@ -20,16 +20,22 @@ vi.mock("@/execution-installation/settings", () => ({
     installation: shared.enabled
       ? {
           installationId: "installation",
-          environments: [
-            { serverId: "host", kind: "host" },
-            { serverId: "dev", kind: "container" },
-          ],
+          environments: [{ serverId: "host", kind: "host" }],
         }
       : null,
     data: shared.enabled
       ? { revision: 7, settings: { skills: { selection: shared.selection } } }
       : undefined,
     save: shared.save,
+  }),
+}));
+// The app shows the Host alone; the descriptor still names the retired container.
+vi.mock("@/execution-installation/policy", () => ({
+  readExecutionInstallation: () => ({
+    environments: [
+      { serverId: "host", kind: "host" },
+      { serverId: "dev", kind: "container" },
+    ],
   }),
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn(async () => false) }));
@@ -98,9 +104,7 @@ describe("host agent skills", () => {
       ),
     );
     const { result } = renderHook(() => useAgentSkills("host"), { wrapper });
-    await waitFor(() =>
-      expect(result.current.status?.available).toEqual(["dev-skill", "host-skill"]),
-    );
+    await waitFor(() => expect(result.current.status?.available).toEqual(["host-skill"]));
     expect(result.current.connected).toBe(true);
     const selection = { mode: "custom" as const, skills: ["dev-skill"] };
     await act(async () => {
