@@ -80,6 +80,18 @@ function MeasuredTestRow({ item }: { item: StreamItem }) {
   );
 }
 
+/** Runs real animation frames on a page clock that passes `frameMs` in each. */
+async function passFrames(count: number, frameMs: number) {
+  const startedAt = performance.now();
+  const clock = vi.spyOn(performance, "now");
+  await act(async () => {
+    for (let frame = 1; frame <= count; frame += 1) {
+      clock.mockReturnValue(startedAt + frame * frameMs);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  });
+}
+
 describe("createWebStreamStrategy", () => {
   let root: Root | null = null;
   let container: HTMLDivElement | null = null;
@@ -1100,6 +1112,8 @@ describe("createWebStreamStrategy", () => {
     act(() => {
       scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -900 }));
     });
+    // Chromium delivers a Page Up on the fourth frame of a page this slow.
+    await passFrames(4, 250);
     scrollContainer.scrollTop = 91;
     act(() => {
       scrollContainer.dispatchEvent(new Event("scroll"));
@@ -1227,7 +1241,7 @@ describe("createWebStreamStrategy", () => {
     expect(scrollTo).toHaveBeenCalled();
   });
 
-  it("keeps following output after geometry, nested-scroll, and zoom wheel events", () => {
+  it("keeps following output after geometry, nested-scroll, and zoom wheel events", async () => {
     const scrollTo = vi.fn(function (this: HTMLElement, options?: ScrollToOptions | number) {
       const top = typeof options === "object" ? (options.top ?? 0) : 0;
       this.scrollTop = top;
@@ -1291,6 +1305,16 @@ describe("createWebStreamStrategy", () => {
       }) as DOMRect;
     act(() => scrollContainer.dispatchEvent(new Event("scroll")));
 
+    // The window grows just after an upward turn of the wheel that moved nothing. The browser keeps
+    // the chat at its end by scrolling it up.
+    act(() => scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 })));
+    Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 600 });
+    scrollContainer.scrollTop = 900;
+    act(() => scrollContainer.dispatchEvent(new Event("scroll")));
+
+    // Nor does that turn explain every later scroll.
+    await passFrames(15, 100);
+
     const jitterPointerDown = new MouseEvent("pointerdown", {
       bubbles: true,
       button: 0,
@@ -1323,7 +1347,9 @@ describe("createWebStreamStrategy", () => {
       pressedRow.dispatchEvent(jitterPointerDown);
       pressedRow.dispatchEvent(jitterPointerMove);
     });
+    // New text arrived with the taller window, so this scroll no longer ends at the bottom.
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 700 });
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1520 });
     scrollContainer.scrollTop = 800;
     act(() => {
       scrollContainer.dispatchEvent(new Event("scroll"));
@@ -1339,6 +1365,9 @@ describe("createWebStreamStrategy", () => {
     scrollContainer.append(nestedScroller);
     act(() => {
       nestedScroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 }));
+      // The reader turned back towards the bottom before the page moved.
+      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: 1 }));
       scrollContainer.scrollTop = 700;
       scrollContainer.dispatchEvent(new Event("scroll"));
       scrollContainer.dispatchEvent(
