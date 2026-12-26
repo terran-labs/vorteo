@@ -57,6 +57,11 @@ async function addProjectFromPicker(page: Page, projectPath: string): Promise<st
 
   const input = addProjectFlowInput(page);
   await input.fill(projectPath);
+  // Enter does nothing until the browser has read the typed folder.
+  await expect(
+    page.getByTestId("add-project-flow-results").getByRole("button", { name: /^Open / }),
+  ).toContainText(path.basename(projectPath));
+  await expect(page.getByTestId("add-project-flow-loading")).toHaveCount(0);
   await page.keyboard.press("Enter");
 
   const projectRow = page
