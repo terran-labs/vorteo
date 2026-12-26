@@ -153,11 +153,13 @@ function useControllableOpenState({
   return [value, setValue];
 }
 
+function measureWebElement(element: HTMLElement): Rect {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return interfaceRect({ x, y, width, height });
+}
+
 function measureElement(element: TooltipTriggerElement): Promise<Rect> {
-  if (isWeb && element instanceof HTMLElement) {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    return Promise.resolve(interfaceRect({ x, y, width, height }));
-  }
+  if (isWeb && element instanceof HTMLElement) return Promise.resolve(measureWebElement(element));
   if ("measureInWindow" in element) {
     return new Promise((resolve) => {
       element.measureInWindow((x, y, width, height) => {
@@ -166,6 +168,15 @@ function measureElement(element: TooltipTriggerElement): Promise<Rect> {
     });
   }
   throw new Error("A DOM tooltip trigger requires the web platform");
+}
+
+const TRIGGER_MOVED_THRESHOLD_PX = 2;
+
+function hasMoved(from: Rect, to: Rect): boolean {
+  return (
+    Math.abs(to.x - from.x) > TRIGGER_MOVED_THRESHOLD_PX ||
+    Math.abs(to.y - from.y) > TRIGGER_MOVED_THRESHOLD_PX
+  );
 }
 
 function resolveActualSide(args: {
@@ -620,17 +631,22 @@ function OpenTooltipContent({
 
   useEffect(() => {
     if (!isWeb) return;
-    // Vorteo: close only when the scroll moves the trigger. A streaming chat scrolls beside
-    // task cards many times a second, and dismissing on every scroll made hovered tooltips vanish.
+    // Vorteo: close only when the scroll moves the trigger. A streaming chat scrolls many times a
+    // second, beside task cards on a wide screen and around them on a phone, where they stay in
+    // place below the new text. Dismissing on every scroll made their tooltips vanish.
     const dismissOnScroll = (event: Event) => {
       const trigger: unknown = ctx.triggerRef.current;
       const source = event.target;
-      if (trigger instanceof Node && source instanceof Node && !source.contains(trigger)) return;
+      if (trigger instanceof HTMLElement) {
+        if (source instanceof Node && !source.contains(trigger)) return;
+        // Without a rect the tooltip is not on screen yet.
+        if (!triggerRect || !hasMoved(triggerRect, measureWebElement(trigger))) return;
+      }
       ctx.setOpen(false);
     };
     window.addEventListener("scroll", dismissOnScroll, true);
     return () => window.removeEventListener("scroll", dismissOnScroll, true);
-  }, [ctx]);
+  }, [ctx, triggerRect]);
 
   useEffect(() => {
     if (!triggerRect || !contentSize) return;
