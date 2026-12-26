@@ -64,7 +64,10 @@ export function useSystemAdapter(serverId?: string) {
     reportSyncError(`system:${installation?.installationId ?? hostId}`, error, () =>
       toast.error(toErrorMessage(error)),
     );
-    if (state?.notice && state.notice !== previousNotice.current) toast.show(state.notice);
+    if (state?.notice && state.notice !== previousNotice.current) {
+      if (state.noticeFailed) toast.error(state.notice);
+      else toast.show(state.notice);
+    }
     previousNotice.current = state?.notice;
   }, [state, toast, upgrades.error, installation?.installationId, hostId]);
   const runAction = useCallback(

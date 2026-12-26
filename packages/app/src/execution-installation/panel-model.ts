@@ -82,6 +82,8 @@ interface InstallationPanelState {
   password: string;
   error: string | null;
   notice: string | null;
+  /** The notice reports an action that failed. Any later notice clears this. */
+  noticeFailed: boolean;
   jobs: RestartJob[];
   helperJobs: NativeHelperJob[];
   monitorJobs: PreviewMonitorJob[];
@@ -145,6 +147,7 @@ export class InstallationPanelModel {
     password: "",
     error: null,
     notice: null,
+    noticeFailed: false,
     jobs: [],
     helperJobs: [],
     monitorJobs: [],
@@ -1287,7 +1290,13 @@ export class InstallationPanelModel {
       await this.refresh();
     } catch (error) {
       if (!this.isCurrent(generation)) return;
-      this.fail(error, generation);
+      if (error instanceof OwnerAccessExpired) this.fail(error, generation);
+      // Not `error`: the next refresh clears that, and a refusal must outlast the refresh it causes.
+      else
+        this.publish({
+          notice: failureMessage(error, "Installation request failed"),
+          noticeFailed: true,
+        });
     } finally {
       if (this.isCurrent(generation)) this.publish({ busy: false });
     }
@@ -1372,7 +1381,11 @@ export class InstallationPanelModel {
     this.publish({ error: failureMessage(error, "Installation request failed") });
   }
   private publish(update: Partial<InstallationPanelState>): void {
-    this.state = { ...this.state, ...update };
+    this.state = {
+      ...this.state,
+      ...("notice" in update ? { noticeFailed: false } : {}),
+      ...update,
+    };
     for (const listener of this.listeners) listener();
   }
 }

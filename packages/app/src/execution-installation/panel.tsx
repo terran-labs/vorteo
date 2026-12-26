@@ -1751,7 +1751,7 @@ export function DaemonAutomationControl({
           Your earlier Host-only permission still applies. System services need their own.
         </Text>
       ) : null}
-      <CardStatus message={error ?? state.notice} error={Boolean(error)} />
+      <CardStatus message={error ?? state.notice} error={Boolean(error) || state.noticeFailed} />
       <View style={settingsStyles.rowBorder}>
         <RequestReadiness status={state.maintenanceStatus} />
       </View>

@@ -209,6 +209,7 @@ test("saved connections skip setup on reload without unlocking owner controls", 
 
 test("opening or observing a request never approves it", async () => {
   let approvals = 0;
+  let refusal: string | null = null;
   const job: RestartJob = {
     id: "request",
     revision: "revision",
@@ -235,6 +236,7 @@ test("opening or observing a request never approves it", async () => {
     },
     listRestarts: async () => [job],
     decide: async () => {
+      if (refusal) throw new Error(refusal);
       approvals++;
     },
   });
@@ -247,8 +249,15 @@ test("opening or observing a request never approves it", async () => {
   expect(model.getState().visible).toBe(false);
   model.open();
   expect(approvals).toBe(0);
+  refusal = "Restart request is missing or changed";
+  await model.decide(job, "approve");
+  // The refresh that follows a refusal must not take its reason away.
+  await model.refresh();
+  expect(model.getState()).toMatchObject({ notice: refusal, noticeFailed: true });
+  refusal = null;
   await model.decide(job, "approve");
   expect(approvals).toBe(1);
+  expect(model.getState().noticeFailed).toBe(false);
 });
 
 test("a session host query the interface cannot parse never blocks the rest of Installation controls", async () => {
