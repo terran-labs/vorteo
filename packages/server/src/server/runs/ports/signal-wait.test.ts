@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import type { NamedValues } from "../engine/decide.js";
 import type { StepToStart } from "../engine/driver.js";
 import type { GraphStep, StepCommand } from "../graph/schema.js";
+import type { GitHubSignal } from "../graph/signal.js";
 import { whenGoneOnFor, type Move } from "../record/moves.js";
 import { createRunRecordStore } from "../record/store.js";
 import { createSignalWaits, type SignalLook, type SignalPlace } from "./signal-wait.js";
@@ -27,6 +29,7 @@ function waitFor(
   signal: Extract<StepCommand, { kind: "wait" }>["signal"],
   target: string,
   timeLimitMinutes: number | null = null,
+  values: NamedValues = {},
 ): StepToStart {
   const step: GraphStep = {
     kind: "step",
@@ -53,7 +56,7 @@ function waitFor(
     },
     ticket,
     step,
-    given: { lastResults: [], sidesWithout: [], againResult: null, values: {}, outcomes: [] },
+    given: { lastResults: [], sidesWithout: [], againResult: null, values, outcomes: [] },
   };
 }
 
@@ -62,6 +65,7 @@ function boot() {
   const daemon = {
     reports: [] as string[],
     looks: [] as SignalPlace[],
+    signals: [] as GitHubSignal[],
     answer: (): SignalLook => ({ kind: "not-yet" }),
     commit: "commit-at-first",
     repository: "owner/at-first",
@@ -92,7 +96,8 @@ function boot() {
     host: {
       commitOf: async () => daemon.commit,
       repositoryOf: async () => daemon.repository,
-      async look(_signal, at) {
+      async look(signal, at) {
+        daemon.signals.push(signal);
         daemon.looks.push(at);
         return daemon.answer();
       },
@@ -220,3 +225,124 @@ it("reports nothing for a wait that was stopped, also during a look", async () =
   expect(daemon.reports).toEqual([]);
   expect(daemon.timers).toEqual([]);
 });
+
+it("resolves dynamic PR and commit targets from named values and keeps them pinned across restarts and pauses", async () => {
+  const sha = "a".repeat(40);
+  const prInput = waitFor("pull-request-merged", "{pr}", 3, {
+    pr: "https://github.com/OWNER/AT-FIRST/pull/42",
+  });
+  const first = boot();
+  const link = await first.waits.start(prInput);
+  await first.nextLook();
+  expect(first.daemon.signals).toEqual([
+    { kind: "pull-request", until: "merged", repository: "OWNER/AT-FIRST", number: 42 },
+  ]);
+  expect(first.daemon.looks).toEqual([{ repository: "OWNER/AT-FIRST", commit: null }]);
+  first.daemon.moves.push(press("paused"));
+  first.waits.close();
+
+  // After a restart where origin changed and values were omitted, the saved target and repo hold.
+  clock += 10 * MINUTE;
+  const second = boot();
+  second.daemon.repository = "other/repo";
+  second.daemon.moves.push(press("paused", clock - 10 * MINUTE), press("resumed", clock));
+  await second.waits.check({ ...prInput, given: { ...prInput.given, values: {} }, link });
+  await second.nextLook();
+  expect(second.daemon.signals).toEqual([
+    { kind: "pull-request", until: "merged", repository: "OWNER/AT-FIRST", number: 42 },
+  ]);
+  expect(second.daemon.looks).toEqual([{ repository: "OWNER/AT-FIRST", commit: null }]);
+  expect(second.daemon.reports).toEqual([]);
+  second.waits.close();
+
+  // Dynamic workflow + explicit commit SHA and dynamic list of named checks pin the explicit SHA.
+  const checksBoot = boot();
+  const checksInput = waitFor("named-checks", "@{head_sha}\n{checks}", null, {
+    head_sha: sha.toUpperCase(),
+    checks: ["lint", "unit tests"],
+  });
+  await checksBoot.waits.start({ ...checksInput, ticket: { ...ticket, attempt: 2 } });
+  await checksBoot.nextLook();
+  expect(checksBoot.daemon.signals).toEqual([
+    { kind: "named-checks", names: ["lint", "unit tests"], commit: sha },
+  ]);
+  expect(checksBoot.daemon.looks).toEqual([{ repository: "owner/at-first", commit: sha }]);
+
+  const workflowBoot = boot();
+  const workflowInput = waitFor("workflow-run", "{workflow}@{head_sha}", null, {
+    workflow: "ci.yml",
+    head_sha: sha,
+  });
+  await workflowBoot.waits.start({ ...workflowInput, ticket: { ...ticket, attempt: 3 } });
+  await workflowBoot.nextLook();
+  expect(workflowBoot.daemon.signals).toEqual([
+    { kind: "workflow-run", workflow: "ci.yml", commit: sha },
+  ]);
+  expect(workflowBoot.daemon.looks).toEqual([{ repository: "owner/at-first", commit: sha }]);
+});
+
+it.each<{
+  name: string;
+  signal: Extract<StepCommand, { kind: "wait" }>["signal"];
+  target: string;
+  values: NamedValues;
+  message: RegExp;
+}>([
+  {
+    name: "missing named value",
+    signal: "pull-request-merged",
+    target: "#{pr}",
+    values: {},
+    message: /needs value "pr"/i,
+  },
+  {
+    name: "empty named value",
+    signal: "pull-request-merged",
+    target: "{pr}",
+    values: { pr: "   " },
+    message: /empty/i,
+  },
+  {
+    name: "invalid PR value",
+    signal: "pull-request-merged",
+    target: "{pr}",
+    values: { pr: "not-a-pr" },
+    message: /not something this step can wait for/i,
+  },
+  {
+    name: "out-of-repo dynamic PR target",
+    signal: "pull-request-merged",
+    target: "{pr}",
+    values: { pr: "other/repo#12" },
+    message: /outside this run's repository/i,
+  },
+  {
+    name: "list value for single-value wait",
+    signal: "pull-request-merged",
+    target: "{pr}",
+    values: { pr: ["12"] },
+    message: /list/i,
+  },
+  {
+    name: "invalid commit SHA in workflow wait",
+    signal: "workflow-run",
+    target: "ci.yml@{head_sha}",
+    values: { head_sha: "not-a-sha" },
+    message: /not something this step can wait for/i,
+  },
+  {
+    name: "empty check list in named-checks wait",
+    signal: "named-checks",
+    target: "{checks}",
+    values: { checks: ["  "] },
+    message: /empty/i,
+  },
+])(
+  "fails cleanly when a dynamic wait resolves to a $name",
+  async ({ signal, target, values, message }) => {
+    const { daemon, waits } = boot();
+    await expect(waits.start(waitFor(signal, target, null, values))).rejects.toThrow(message);
+    expect(daemon.timers).toEqual([]);
+    expect(daemon.looks).toEqual([]);
+  },
+);

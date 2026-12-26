@@ -6,16 +6,24 @@ import { z } from "zod";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import { stepKey } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
-import { readSignal, type GitHubSignal, type WaitSignal } from "../graph/signal.js";
+import {
+  readSignal,
+  resolveSignal,
+  type GitHubSignal,
+  type ResolvedWaitSignal,
+  type WaitCommand,
+  type WaitSignal,
+} from "../graph/signal.js";
+import { sameRepository } from "../locks/work-item.js";
 import type { StepLink } from "../record/moves.js";
 import type { RunRecordStore } from "../record/store.js";
 import { scheduleTimeout, type Schedule } from "./schedule.js";
 
 /**
  * Does a step that waits for a signal: a time, or something on GitHub. It looks again and again
- * until the signal arrives or the step's time limit ends. When the wait began, and the repository
- * and the commit it is about, are written down once, so a daemon restart carries on the same wait,
- * whatever has become of the run's directory.
+ * until the signal arrives or the step's time limit ends. When the wait began, its resolved
+ * target, and the repository and commit it is about, are written down once, so a daemon restart
+ * carries on the exact same wait, whatever has become of the run's directory.
  */
 
 export type SignalLook =
@@ -62,13 +70,15 @@ const beginningSchema = z.object({
   since: z.iso.datetime(),
   repository: z.string().nullable(),
   commit: z.string().nullable(),
+  /** Resolved wait target when the wait began. Absent in wait files written before dynamic targets. */
+  target: z.string().optional(),
 });
 type Beginning = z.infer<typeof beginningSchema>;
 
 interface Wait {
   key: string;
   input: StepToStart;
-  signal: WaitSignal;
+  signal: WaitSignal | null;
   /** When GitHub first could not be asked, with no answer since. */
   blindSince: number | null;
   cancel: () => void;
@@ -88,14 +98,18 @@ function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-function signalOf({ step }: StepToStart): WaitSignal {
+function commandOf({ step }: StepToStart): WaitCommand {
   const { doer } = step;
   if (doer.by !== "command" || doer.command.kind !== "wait") {
     throw new TypeError("Expected a wait for a signal.");
   }
-  const signal = readSignal(doer.command);
-  if (!signal) throw new Error(`"${doer.command.target}" is not something this step can wait for.`);
-  return signal;
+  return doer.command;
+}
+
+function resolveOrThrow(command: WaitCommand, input: StepToStart): ResolvedWaitSignal {
+  const outcome = resolveSignal(command, input.given.values);
+  if (!outcome.ok) throw new Error(outcome.reason);
+  return outcome.resolved;
 }
 
 /** Null for a signal that is not a time. */
@@ -125,33 +139,74 @@ export function createSignalWaits({
     if (isWaiting(wait)) waits.delete(wait.key);
   }
 
-  async function beginningOf({ input: { run, ticket }, signal }: Wait): Promise<Beginning> {
-    const directory = stepDirectory(run.runId, ticket);
-    const file = join(directory, WAIT_FILE);
+  async function readExistingBeginning(file: string): Promise<Beginning | null> {
     try {
       return beginningSchema.parse(JSON.parse(await readFile(file, "utf8")));
     } catch (error) {
-      if (!hasCode(error, "ENOENT")) throw error;
+      if (hasCode(error, "ENOENT")) return null;
+      throw error;
     }
-    const since = new Date(now()).toISOString();
-    const beginning = { since, ...(await placeOf(signal, run.directory)) };
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeJsonFileAtomic(file, beginning);
-    return beginning;
   }
 
-  async function placeOf(signal: WaitSignal, directory: string): Promise<SignalPlace> {
+  async function placeOf(resolved: ResolvedWaitSignal, directory: string): Promise<SignalPlace> {
+    const { signal, target, dynamicRepository } = resolved;
     if (signal.kind === "minutes" || signal.kind === "moment") {
       return { repository: null, commit: null };
     }
     if (signal.kind === "pull-request") {
+      if (dynamicRepository) {
+        const runRepository = await host.repositoryOf(directory);
+        if (signal.repository !== null) {
+          if (!runRepository) {
+            throw new Error("The run's directory is not a clone of a GitHub repository.");
+          }
+          if (!sameRepository(signal.repository, runRepository)) {
+            throw new Error(
+              `Pull request target "${target}" is in ${signal.repository}, outside this run's repository ${runRepository}.`,
+            );
+          }
+        }
+        return { repository: signal.repository ?? runRepository, commit: null };
+      }
       const repository = signal.repository ?? (await host.repositoryOf(directory));
       return { repository, commit: null };
     }
     return {
       repository: await host.repositoryOf(directory),
-      commit: await host.commitOf(directory),
+      commit: signal.commit ?? (await host.commitOf(directory)),
     };
+  }
+
+  async function loadOrBegin(
+    wait: Wait,
+    command: WaitCommand,
+  ): Promise<{ beginning: Beginning; signal: WaitSignal }> {
+    const { run, ticket } = wait.input;
+    const directory = stepDirectory(run.runId, ticket);
+    const file = join(directory, WAIT_FILE);
+    const existing = await readExistingBeginning(file);
+    if (existing) {
+      if (existing.target !== undefined) {
+        const persisted = readSignal({ ...command, target: existing.target });
+        if (!persisted) {
+          throw new Error(
+            `Saved wait target "${existing.target}" is not something this step can wait for.`,
+          );
+        }
+        return { beginning: existing, signal: persisted };
+      }
+      return { beginning: existing, signal: resolveOrThrow(command, wait.input).signal };
+    }
+    const resolved = resolveOrThrow(command, wait.input);
+    const since = new Date(now()).toISOString();
+    const beginning: Beginning = {
+      since,
+      ...(await placeOf(resolved, run.directory)),
+      target: resolved.target,
+    };
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeJsonFileAtomic(file, beginning);
+    return { beginning, signal: resolved.signal };
   }
 
   /** Real time, from when the wait began: time the daemon was down counts too. */
@@ -163,6 +218,7 @@ export function createSignalWaits({
 
   async function lookOnce(wait: Wait, beginning: Beginning): Promise<SignalLook> {
     const { signal, input } = wait;
+    if (!signal) throw new Error("Wait signal was not initialized.");
     if (signal.kind === "minutes" || signal.kind === "moment") {
       const at = momentOf(signal, Date.parse(beginning.since)) ?? 0;
       // Both moments are known, so the earlier one counts, also when a look comes after both.
@@ -209,7 +265,9 @@ export function createSignalWaits({
       release(wait);
       return;
     }
-    const arrivesAt = momentOf(wait.signal, Date.parse(beginning.since)) ?? Infinity;
+    const arrivesAt = wait.signal
+      ? (momentOf(wait.signal, Date.parse(beginning.since)) ?? Infinity)
+      : Infinity;
     lookIn(wait, beginning, Math.min(LOOK_AGAIN_MS, endsAt - now(), arrivesAt - now()));
   }
 
@@ -225,14 +283,17 @@ export function createSignalWaits({
   }
 
   async function start(input: StepToStart): Promise<StepLink> {
-    const signal = signalOf(input);
+    const command = commandOf(input);
     const key = stepKey(input.run.runId, input.ticket);
     if (closed || waits.has(key)) return LINK;
-    const wait: Wait = { key, input, signal, blindSince: null, cancel: () => {} };
+    const wait: Wait = { key, input, signal: null, blindSince: null, cancel: () => {} };
     waits.set(key, wait);
     try {
+      const { beginning, signal } = await loadOrBegin(wait, command);
+      if (!isWaiting(wait)) return LINK;
+      wait.signal = signal;
       // The first look is not waited for: a finish waits until this start is written down.
-      lookIn(wait, await beginningOf(wait), 0);
+      lookIn(wait, beginning, 0);
     } catch (error) {
       release(wait);
       throw error;

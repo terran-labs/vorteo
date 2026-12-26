@@ -99,3 +99,34 @@ it("throws when GitHub did not say, so nobody takes it for an answer", async () 
   const at = { repository: "redwood/homes", commit: null };
   await expect(host.look(merged, at)).rejects.toThrow("502");
 });
+
+it("uses an explicit signal commit SHA and refuses invalid commit or repository identifiers", async () => {
+  const explicitSha = "b".repeat(40);
+  const seenRoutes: string[] = [];
+  const host = createSignalHost({
+    github: {
+      async rest(_method, route) {
+        seenRoutes.push(route);
+        return {
+          status: 200,
+          body: {
+            workflow_runs: [workflowRun(1, "2026-01-02T00:00:00Z", "completed", "success")],
+          },
+        };
+      },
+    },
+  });
+  const passed = await host.look(
+    { kind: "workflow-run", workflow: "ci.yml", commit: explicitSha },
+    { repository: "redwood/homes", commit: null },
+  );
+  expect(passed.kind).toBe("passed");
+  expect(seenRoutes).toEqual([
+    `repos/redwood/homes/actions/workflows/ci.yml/runs?head_sha=${explicitSha}&per_page=100`,
+  ]);
+
+  const badCommit = await host.look(workflow, { repository: "redwood/homes", commit: "not-a-sha" });
+  expect(badCommit.kind).toBe("failed");
+  const badRepo = await host.look(merged, { repository: "../other", commit: null });
+  expect(badRepo.kind).toBe("failed");
+});

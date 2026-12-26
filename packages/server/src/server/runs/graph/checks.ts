@@ -10,7 +10,7 @@ import {
   type GraphStep,
   type SavedGraph,
 } from "./schema.js";
-import { readSignal } from "./signal.js";
+import { inspectSignalTarget } from "./signal.js";
 
 export interface GraphCheckContext {
   lookupGraph(id: string): SavedGraph | undefined;
@@ -35,6 +35,8 @@ interface Scope {
   place: string;
   container: "graph" | "path" | "repeat" | "side" | "for-each";
   above: GraphStep[];
+  /** Entry aliases bound by enclosing For each shapes on this path. */
+  bound: ReadonlySet<string>;
   repeat: RepeatState | null;
   parallelDepth: number;
   reachable: boolean;
@@ -118,14 +120,27 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
 
     function checkCommand(
       { command, retries }: Extract<GraphStep["doer"], { by: "command" }>,
-      place: string,
+      scope: Scope,
       hasWorktree: boolean,
     ): void {
+      const { place, above, bound } = scope;
       if (command.kind === "change" && retries !== 0) {
         report("K2", place, "Set retries to zero for a change command.");
       }
-      if (command.kind === "wait" && !readSignal(command)) {
-        report("T6", place, `Nothing can be waited for by the target "${command.target}".`);
+      if (command.kind === "wait") {
+        const target = inspectSignalTarget(command);
+        if (!target.valid) {
+          report(
+            "T6",
+            place,
+            target.reason ?? `Nothing can be waited for by the target "${command.target}".`,
+          );
+        }
+        for (const name of target.references) {
+          if (!bound.has(name) && !above.some((prior) => prior.gives.includes(name))) {
+            report("C15", place, `An earlier step on this path must give the value "${name}".`);
+          }
+        }
       }
       if (command.kind === "action" && !context.actions.has(command.action)) {
         report("C3", place, `Unknown action "${command.action}". Choose an available action.`);
@@ -155,7 +170,7 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
           );
         }
       }
-      if (doer.by === "command") checkCommand(doer, place, hasWorktree);
+      if (doer.by === "command") checkCommand(doer, scope, hasWorktree);
       if (doer.by !== "graph") return troubleFor(step);
       if (step.outcomes.some((word) => word !== DONE_END)) {
         report(
@@ -383,6 +398,7 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
             // The entry alias is local to the body and is not a list given by a step.
             walk(item.items, {
               ...here,
+              bound: new Set([...scope.bound, item.as]),
               container: "for-each",
               parallelDepth: scope.parallelDepth + 1,
             });
@@ -402,6 +418,7 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
       place: root,
       container: "graph",
       above: [],
+      bound: new Set(),
       repeat: null,
       parallelDepth: 0,
       reachable: true,

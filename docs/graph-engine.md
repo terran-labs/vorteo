@@ -218,18 +218,19 @@ Limits: a thread whose queue is paused never gets the brief, and the step waits 
 
 ### What a wait can wait for
 
-The target of a wait is fixed text in the graph. The save checks refuse one that cannot be looked up.
+The target of a wait can be fixed text or reference named values given by earlier steps (or an enclosing For each entry alias) with `{name}`. The save checks refuse unknown value references (`C15`) and targets or templates that cannot be looked up (`T6`).
 
-| Signal                | Target                                                                                       | Passes when               | Fails when                        |
-| --------------------- | -------------------------------------------------------------------------------------------- | ------------------------- | --------------------------------- |
-| `time`                | Minutes from the start of the step, such as `30`, or a moment such as `2026-12-25T09:00:00Z` | The time comes            | Never                             |
-| `pull-request-merged` | `12`, `#12`, `owner/name#12` or the address on github.com                                    | It is merged              | It is closed without a merge      |
-| `pull-request-closed` | As above                                                                                     | It is closed or merged    | Never                             |
-| `workflow-run`        | A workflow's file name, such as `ci.yml`                                                     | The newest run succeeds   | The newest run ends any other way |
-| `named-checks`        | Names of checks, one on each line                                                            | Every one passes or skips | One finishes without passing      |
+| Signal                | Target                                                                                                 | Passes when               | Fails when                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------- | --------------------------------- |
+| `time`                | Minutes from the start of the step, such as `30`, a moment such as `2026-12-25T09:00:00Z`, or `{name}` | The time comes            | Never                             |
+| `pull-request-merged` | `12`, `#12`, `owner/name#12`, the address on github.com, or a template such as `{pr}` or `#{pr}`       | It is merged              | It is closed without a merge      |
+| `pull-request-closed` | As above                                                                                               | It is closed or merged    | Never                             |
+| `workflow-run`        | A workflow's file name such as `ci.yml`, optionally pinned to a commit with `@<sha>` or `@{name}`      | The newest run succeeds   | The newest run ends any other way |
+| `named-checks`        | Names of checks, one on each line (or `{list}`), optionally with an `@<sha>` or `@{name}` commit line  | Every one passes or skips | One finishes without passing      |
 
-- **A workflow and named checks are read for one commit**: the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
-- **A pull request without a repository is one of the run's own.** That is the repository `origin` named when the wait started, on github.com only. A later change of `origin` does not move the wait.
+- **A workflow and named checks are read for one commit**: either the commit named with `@<sha>` / `@{name}` or the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
+- **A pull request without a repository is one of the run's own.** That is the repository `origin` named when the wait started, on github.com only. A later change of `origin` does not move the wait. A repository resolved from a named value must match the run's own repository; an empty, malformed or out-of-repo runtime value fails the step cleanly before anything is polled.
+- **The resolved target is written down once when the wait starts**, beside the start time, repository and commit, so a daemon restart waits on the exact same pull request, workflow or commit.
 - **A time and a limit that have both passed go by which came first**, also when nobody looked in between, as after a daemon restart. A signal on GitHub that arrived while nobody looked counts, even when the limit has ended as well.
 - **Something that is not on GitHub fails the step.** GitHub not answering does not, until it has lasted an hour.
 - **A wait reads GitHub with the Host's own sign-in.** It is a command step, so the thread that starts the run must run commands freely, as for a check.
