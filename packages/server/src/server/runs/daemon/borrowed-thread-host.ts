@@ -95,6 +95,7 @@ export function createBorrowedThreadHost({
         beforeCommit: async () => {
           signal?.throwIfAborted();
           await assertNotImportHeld(agentId);
+          signal?.throwIfAborted();
         },
       },
     );
