@@ -181,6 +181,7 @@ export interface DraftAgentControlsProps {
   selectedProfileId?: string;
   /** The owner chose this draft's account (a press in the menu); start effects stand aside. */
   accountChosenByOwner?: boolean;
+  settingsChanged?: boolean;
   providerDefinitions: AgentProviderDefinition[];
   selectedProvider: AgentProvider | null;
   modeOptions: AgentMode[];
@@ -2061,6 +2062,7 @@ export const AgentControls = memo(function AgentControls({
 export function DraftAgentControls({
   selectedProfileId,
   accountChosenByOwner,
+  settingsChanged = false,
   providerDefinitions,
   selectedProvider,
   modeOptions,
@@ -2246,12 +2248,33 @@ export function DraftAgentControls({
   );
   const showDraftFallback = useCallback(() => {
     if (rememberedStart.fallbackId) {
-      setProfileFallback({
-        serverId: modelSelectorServerId,
-        profileId: rememberedStart.fallbackId,
-      });
+      const next = { serverId: modelSelectorServerId, profileId: rememberedStart.fallbackId };
+      setProfileFallback((current) =>
+        current?.serverId === next.serverId && current.profileId === next.profileId
+          ? current
+          : next,
+      );
     }
   }, [modelSelectorServerId, rememberedStart.fallbackId]);
+  // The server where a start profile is waiting for its account to be ready.
+  const waitingStartRef = useRef<string | null>(null);
+  /**
+   * Whether to apply the start profile now. It waits while no account can take it, and gives way
+   * to settings the owner changed meanwhile, which can happen outside this menu.
+   */
+  const claimStart = useCallback(
+    (key: string, profileId: string, account: string | undefined) => {
+      if (!profileCanStart(presetPicker?.rows ?? [], profileId, account)) {
+        waitingStartRef.current = modelSelectorServerId;
+        return false;
+      }
+      appliedDefaultRef.current = key;
+      const waited = waitingStartRef.current === modelSelectorServerId;
+      waitingStartRef.current = null;
+      return !(waited && settingsChanged);
+    },
+    [presetPicker, modelSelectorServerId, settingsChanged],
+  );
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
     if (keepManualSetting()) return;
@@ -2274,8 +2297,7 @@ export function DraftAgentControls({
     }
     const pin = pinnedAccountFor(start.profileId);
     showDraftFallback();
-    if (!profileCanStart(presetPicker.rows, start.profileId, pin?.provider)) return;
-    appliedDefaultRef.current = key;
+    if (!claimStart(key, start.profileId, pin?.provider)) return;
     presetPicker.applyProfile(
       start.profileId,
       pin ? { provider: pin.provider, chosenByOwner: true } : {},
@@ -2297,6 +2319,7 @@ export function DraftAgentControls({
     settings,
     settingsLoading,
     pinnedAccountFor,
+    claimStart,
     noteStanding,
     rememberedStart,
     keepManualSetting,
@@ -2339,8 +2362,7 @@ export function DraftAgentControls({
     const key = `${modelSelectorServerId}:${start.target.id}`;
     if (appliedDefaultRef.current === key) return;
     showDraftFallback();
-    if (!profileCanStart(presetPicker.rows, start.target.id, start.target.provider)) return;
-    appliedDefaultRef.current = key;
+    if (!claimStart(key, start.target.id, start.target.provider)) return;
     presetPicker.applyProfile(start.target.id, {
       provider: start.target.provider,
       ...(start.pin ? { chosenByOwner: true } : {}),
@@ -2363,6 +2385,7 @@ export function DraftAgentControls({
     accountChosenByOwner,
     currentStanding,
     fitsAccount,
+    claimStart,
     noteStanding,
     libraryStart,
     libraryLoading,
