@@ -427,6 +427,44 @@ describe("Claude model discovery process", () => {
     expect(() => assertCanSpawn?.()).toThrow(failure);
   });
 
+  it("lists an upgraded CLI's models at once and starts an unchanged one once a minute", async () => {
+    const advertised: Record<string, ClaudeAdvertisedModel[]> = {
+      "2.1.267": SAMPLE_ADVERTISED_MODELS.filter((model) => model.value === "sonnet"),
+      "2.1.293": SAMPLE_ADVERTISED_MODELS,
+    };
+    let installed = "2.1.267";
+    let now = 0;
+    let probes = 0;
+    const client = new ClaudeAgentClient({
+      logger,
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: await makeTempDir("claude-upgrade-") } },
+      resolveVersion: async () => installed,
+      resolveBinary: async () => "/claude",
+      discoverModels: (options) =>
+        discoverClaudeModels({ ...options, now: () => now }, () => {
+          probes += 1;
+          return { supportedModels: async () => advertised[installed], close: () => {} };
+        }),
+    });
+    const refresh = async () => {
+      const catalog = await client.fetchCatalog({ scope: "global", force: true });
+      return catalog.models.map((model) => model.id);
+    };
+
+    expect(await refresh()).not.toContain("claude-opus-5-6");
+    now = 5_000;
+    await refresh();
+    expect(probes).toBe(1);
+
+    installed = "2.1.293";
+    now = 10_000;
+    expect(await refresh()).toContain("claude-opus-5-6");
+    expect(probes).toBe(2);
+    now = 15_000;
+    expect(await refresh()).toContain("claude-opus-5-6");
+    expect(probes).toBe(2);
+  });
+
   it("holds a failed probe back for a minute, but not a canceled one", async () => {
     let now = 0;
     let probes = 0;
@@ -451,6 +489,10 @@ describe("Claude model discovery process", () => {
     now = 2 * 60_000;
     await expect(discoverClaudeModels(options, failing)).rejects.toThrow("probe failed");
     expect(probes).toBe(2);
+    // An upgrade may be what fixes the CLI, so another version is tried at once.
+    const upgraded = { ...options, cliVersion: "2.1.293" };
+    await expect(discoverClaudeModels(upgraded, failing)).rejects.toThrow("probe failed");
+    expect(probes).toBe(3);
     forgetClaudeModelDiscoveries();
     const controller = new AbortController();
     const canceled = () => {
@@ -467,7 +509,7 @@ describe("Claude model discovery process", () => {
       discoverClaudeModels({ ...options, signal: controller.signal }, canceled),
     ).rejects.toThrow("client left");
     await expect(discoverClaudeModels(options, failing)).rejects.toThrow("probe failed");
-    expect(probes).toBe(4);
+    expect(probes).toBe(5);
   });
 
   it("starts no probe while a full sign-in is about to renew, and reuses the last answer", async () => {
@@ -507,6 +549,9 @@ describe("Claude model discovery process", () => {
     now = 55 * 60_000;
     expect(await claudeRenewalDue(options.env, { readGrant: options.readGrant, now })).toBe(true);
     expect(await discoverClaudeModels({ ...options, force: true }, open)).toEqual(advertised);
+    // An upgrade does not lift the guard, and the account keeps its last list meanwhile.
+    const upgraded = { ...options, force: true, cliVersion: "2.1.293" };
+    expect(await discoverClaudeModels(upgraded, open)).toEqual(advertised);
     expect(probes).toBe(2);
   });
 
