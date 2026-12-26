@@ -114,6 +114,7 @@ vi.mock("@/runtime/host-runtime", () => {
 vi.mock("@/components/sidebar/sidebar-model", () => {
   const model = {
     allProjects: [],
+    resolvedProjectFilters: [],
     projects: [],
     allWorkspaceEntriesByKey: listedSpaces,
     workspaceEntriesByKey: workspaceEntries,

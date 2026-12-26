@@ -49,7 +49,7 @@ import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSummary } from "../state/folder-summaries";
 import { useHoldsOpenThread, useNamesOpenFolder } from "../state/reveal-on-open";
-import { FolderMarks } from "./folder-marks";
+import { FolderMarks, FolderRowEnd } from "./folder-marks";
 import { useFolderSidebarRequest } from "./folder-requests";
 import { usePlaceIcon } from "./place-icons";
 
@@ -109,7 +109,7 @@ interface FolderRowProps {
   /** The most urgent state below the folder, or null for a folder that holds no thread. */
   state: SidebarStatusKeyState | null;
   threadCount: number;
-  /** What everything in a folded folder adds up to; a docked row shows it. */
+  /** What everything in a folded folder adds up to, or what a Space's folder says of its Space. */
   summary: FolderSummary | null;
   /** Something in the folder waits for the owner; a docked row's name is bright for it. */
   wantsYou: boolean;
@@ -479,7 +479,10 @@ function FolderState({
   );
 }
 
-/** What the folder holds, beside its name: the number of threads, or in a docked frame the marks. */
+/**
+ * What the folder holds, beside its name: the number of threads, or in a docked frame the marks. The
+ * row ends with the changed lines or the last activity.
+ */
 function FolderTally({
   docked,
   folderId,
@@ -494,9 +497,13 @@ function FolderTally({
   lit: boolean;
 }) {
   if (!docked) {
-    if (threadCount === 0) return null;
     return (
-      <SidebarCountBadge label={String(threadCount)} accessibilityLabel={String(threadCount)} />
+      <>
+        {threadCount > 0 ? (
+          <SidebarCountBadge label={String(threadCount)} accessibilityLabel={String(threadCount)} />
+        ) : null}
+        {summary === null ? null : <FolderRowEnd summary={summary} />}
+      </>
     );
   }
   return summary === null ? null : <FolderMarks folderId={folderId} summary={summary} lit={lit} />;

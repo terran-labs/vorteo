@@ -504,7 +504,8 @@ function FolderDialogs({
   useEffect(registerFolderDialogHost, []);
   return useFolderDialogHost({
     treeState: sidebar.treeState,
-    tree: sidebar.tree,
+    // Also under a project filter, a folder it leaves out can be moved into.
+    tree: sidebar.everyFolder,
     actions: sidebar.actions,
     workspaceEntries,
     setupInFlight,
