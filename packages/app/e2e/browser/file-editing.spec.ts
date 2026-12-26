@@ -426,10 +426,7 @@ test.describe("CodeMirror workspace file editing", () => {
 
   test("clicking the editor focuses its pane beside an agent", async ({ page }) => {
     await page.addInitScript((settingsKey) => {
-      localStorage.setItem(
-        settingsKey,
-        JSON.stringify({ openInSidePane: { explorerFiles: true } }),
-      );
+      localStorage.setItem(settingsKey, JSON.stringify({ openInSidePane: { chatFiles: true } }));
     }, APP_SETTINGS_KEY);
     const target = "target.ts:42";
     const session = await seedAgentWithFileLink({
@@ -445,7 +442,10 @@ test.describe("CodeMirror workspace file editing", () => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await openAgentRoute(page, session);
 
-      await openFileTab(page, "target.ts");
+      const fileLink = page.getByText(target, { exact: true });
+      await expect(fileLink).toBeVisible({ timeout: 15_000 });
+      await fileLink.click();
+      await expectFileTabOpen(page, "target.ts");
       await expect(
         page
           .locator('[data-testid^="workspace-pane-"]')
