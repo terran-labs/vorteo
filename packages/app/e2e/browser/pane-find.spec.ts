@@ -315,6 +315,8 @@ for (const startingField of ["Find in pane", "Replace with"] as const) {
     await openSource(page, "source.txt");
     await findInSource(page, "needle");
     await page.getByRole("button", { name: "Toggle replace" }).click();
+    // A pointer left on the button opens its tooltip, and the first Escape closes that instead.
+    await source(page).hover();
     const replacement = page.getByRole("textbox", { name: "Replace with" });
     await replacement.fill("replacement");
 

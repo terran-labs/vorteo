@@ -29,8 +29,20 @@ import {
 } from "../../../app/src/utils/host-routes";
 import { sidebarProjectForWorkspace } from "../support/helpers/workspace-ui";
 import { expectComposerVisible, fillComposerDraft } from "../support/helpers/composer";
-import { chooseProfile } from "../support/helpers/model-profile";
-import { test as base, expect, type Page, type Request, type TestInfo } from "@playwright/test";
+import {
+  chooseNewTaskForProfile,
+  chooseProfile,
+  openProfilePicker,
+  profilePickerRow,
+} from "../support/helpers/model-profile";
+import {
+  test as base,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  type TestInfo,
+} from "@playwright/test";
 import {
   cp,
   mkdir,
@@ -60,7 +72,9 @@ import { createInstallationServer } from "../../../server/dist/server/server/exe
 import {
   connectInstallationDaemon,
   createInstallationRestartExecutor,
+  hostServiceCommands,
 } from "../../../server/src/server/execution-installation/daemon";
+import { createInstallationDaemonConnections } from "../../../server/dist/server/server/execution-installation/daemon-connections";
 import {
   createInstallationProfiles,
   startProfileSynchronization,
@@ -71,7 +85,8 @@ import {
 } from "../../../server/dist/server/server/execution-installation/settings/runtime";
 import type { InstallationConfig } from "../../../server/src/server/execution-installation/config";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
-import { RestartJobSchema } from "@getpaseo/protocol/execution-installation";
+import { RestartJobSchema, type RestartJob } from "@getpaseo/protocol/execution-installation";
+import type { LiveDevStatus } from "@getpaseo/protocol/live-dev";
 
 // Measure the first document load in each fresh test context, including failures.
 // This is browser load latency, not application readiness or later reload latency.
@@ -114,35 +129,125 @@ const test = base.extend<{ firstLoadTiming: void }>({
   ],
 });
 
+/** The Host's restart sheet: a dialog on desktop, a bottom sheet on phones. */
+function restartSheet(page: Page) {
+  return page.getByRole("dialog", { name: "Restart Host", exact: true });
+}
+
+/** Opens Settings on its section list, which phones show as a page of its own. */
+async function openSettingsList(page: Page) {
+  await openSettings(page);
+  await expect(page.getByTestId("settings-sidebar").filter({ visible: true })).toBeVisible();
+}
+
 async function openSystemPane(page: Page) {
-  const restart = page
-    .getByTestId("system-restart-host")
-    .or(page.getByTestId("system-restart-container-daemon"))
-    .filter({ visible: true });
+  const restart = restartSheet(page);
   if (await restart.count()) {
     await page.keyboard.press("Escape");
     await expect(restart).toHaveCount(0);
   }
   // Use Settings' real section jump instead of rebooting the application for each review.
-  if (!new URL(page.url()).pathname.startsWith("/settings")) await openSettings(page);
+  if (!new URL(page.url()).pathname.startsWith("/settings")) await openSettingsList(page);
   await revealSettingsLocation(page, "system.overview");
   const pane = page.getByTestId("system-pane").filter({ visible: true });
   await expect(pane).toBeVisible();
   return pane;
 }
-async function openSystemRestart(page: Page, environment: "Host" | "Dev") {
+async function openSystemRestart(page: Page) {
   const pane = await openSystemPane(page);
-  await pane.getByRole("button", { name: `${environment} actions`, exact: true }).click();
-  await page.getByRole("menuitem", { name: "Restart…", exact: true }).click();
-  return page.getByTestId(`system-restart-${environment === "Host" ? "host" : "container-daemon"}`);
+  await pane.getByRole("button", { name: "Restart Host", exact: true }).click();
+  const sheet = restartSheet(page);
+  await expect(sheet).toBeVisible();
+  return sheet;
 }
-async function openSystemDetails(page: Page, environment: "Host" | "Dev") {
+async function openSystemDetails(page: Page) {
   const pane = await openSystemPane(page);
-  if (!(await pane.getByText(`${environment} details`, { exact: true }).isVisible()))
-    await pane.getByRole("button", { name: environment, exact: true }).click();
-  return pane.getByTestId(
-    `system-installation-details-${environment === "Host" ? "host" : "container-daemon"}`,
+  const toggle = pane.getByRole("button", { name: "Host", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const details = pane.getByTestId("system-installation-details-host");
+  await expect(details).toBeVisible();
+  return details;
+}
+
+/** Opens one of System's folded Host sections: requests in progress, or finished ones. */
+async function openRequestSection(details: Locator, section: "in-progress" | "history") {
+  const toggle = details.getByTestId(
+    section === "history" ? "restart-history-toggle" : "system-in-progress-host-toggle",
   );
+  await expect(toggle).toBeEnabled();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const content = details.getByTestId(
+    section === "history" ? "restart-history-content" : "system-in-progress-host",
+  );
+  await expect(content).toBeVisible();
+  return content;
+}
+
+/** The app registers the installation's Host and nothing else, even beside a legacy container. */
+async function expectHostIsOnlyConnection(page: Page) {
+  const host = config.public.environments.find((environment) => environment.kind === "host")!;
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(localStorage.getItem("@paseo:daemon-registry") ?? "[]").map(
+          (entry: { serverId: string }) => entry.serverId,
+        ),
+      ),
+    )
+    .toEqual([host.serverId]);
+}
+
+/** The list of what needs the owner, at the foot of System's status card. */
+function systemHealth(page: Page) {
+  return page.getByRole("region", { name: "System health" }).filter({ visible: true });
+}
+
+/** An installation item in the sidebar's Questions list, such as "1 restart request". */
+function systemQuestion(page: Page, name: string) {
+  return page
+    .getByTestId("global-system-row-decision")
+    .filter({ hasText: name })
+    .filter({ visible: true });
+}
+
+/** Settings reach each daemon in the background; the installation says when both have them. */
+async function expectSettingsDelivered(page: Page) {
+  await expect
+    .poll(
+      async () => {
+        const response = await page.request.post(`${origin}/api/installation/owner/settings/read`, {
+          headers: { Origin: origin },
+          data: {},
+        });
+        const { sources } = InstallationSettingsSnapshotSchema.parse(await response.json());
+        return Object.values(sources).map(({ pendingRevision, error }) => ({
+          pendingRevision,
+          error,
+        }));
+      },
+      { timeout: 60_000 },
+    )
+    .toEqual(daemons.map(() => ({ pendingRevision: null, error: null })));
+}
+
+/**
+ * The installation descriptor can still name the legacy container, but the app offers it for
+ * no work: System has a card for the Host only.
+ */
+async function expectNoContainerControls(page: Page) {
+  const pane = page.getByTestId("system-pane").filter({ visible: true });
+  await expect(pane.getByRole("button", { name: "Host", exact: true })).toBeVisible();
+  await expect(page.getByTestId("system-restart-open-container-daemon")).toHaveCount(0);
+  await expect(page.getByTestId("system-installation-details-container-daemon")).toHaveCount(0);
+}
+
+/** A link to a retired container's request opens it in the Host's restart sheet, to clear only. */
+async function expectOnlyCancelForRetiredContainer(page: Page, id: string) {
+  const leftover = restartSheet(page).getByTestId(`retired-container-request-${id}`);
+  await expect(leftover).toBeVisible();
+  await expect(leftover.getByRole("button")).toHaveText(["Cancel request"]);
+  await expectNoContainerControls(page);
+  return leftover;
 }
 
 let claudeAuthorizationStarts = 0;
@@ -159,8 +264,6 @@ let config: InstallationConfig;
 let historicalRestartId: string;
 const stopReconciliation: (() => void)[] = [];
 const sharedWorkflowId = "installation-browser-profile";
-/** The sidebar's System button: plain while decisions wait, "needs attention" for a fault. */
-const SYSTEM_WAITING = /^System(?: needs attention)? \(\d+\)$/;
 const daemons: IsolatedHostDaemon[] = [];
 const ownerPassword = "installation-browser-owner-password";
 const guestToken = "installation-browser-guest-request-token";
@@ -198,6 +301,32 @@ async function openOwnerUnlock(page: Page) {
   await phoneUnlockButton(page).click();
 }
 
+/** Owner access is open: the server says so, and so does the sidebar where it is on screen. */
+async function expectOwnerUnlocked(page: Page) {
+  await expect
+    .poll(async () =>
+      (
+        await page.request.post(`${origin}/api/installation/owner/session`, {
+          headers: { Origin: origin },
+        })
+      ).json(),
+    )
+    .toMatchObject({ authenticated: true });
+  if (await page.getByTestId("settings-sidebar").filter({ visible: true }).isVisible())
+    await expect(
+      page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
+    ).toBeAttached();
+}
+
+/** Locks from the Settings sidebar, which phones show as a page of its own. */
+async function lockOwnerSettings(page: Page) {
+  const sidebar = page.getByTestId("settings-sidebar").filter({ visible: true });
+  if (!(await sidebar.isVisible()))
+    await page.getByRole("button", { name: "Back", exact: true }).first().click();
+  await sidebar.getByTestId("owner-access-lock").click();
+  await expect(sidebar.getByTestId("owner-access-owner-unlock")).toBeVisible();
+}
+
 async function connectReadyInstallationDaemon(kind: "host" | "container") {
   let client: Awaited<ReturnType<typeof connectInstallationDaemon>> | undefined;
   await expect
@@ -227,6 +356,24 @@ async function request(route: string, token: string, body: unknown) {
     },
     body: JSON.stringify(body),
   });
+}
+
+async function readRestart(id: string) {
+  const response = await fetch(
+    `${origin}/api/installation/restart-requests/${id}?supervisorMaintenance=1&engineRecovery=1`,
+    { headers: { Authorization: `Bearer ${hostToken}` } },
+  );
+  expect(response.status).toBe(200);
+  return RestartJobSchema.parse(await response.json());
+}
+
+/** The owner's decision as the app sends it, for requests the app no longer shows. */
+async function decideRestart(job: RestartJob, decision: string, plan: object = {}) {
+  return request(
+    `owner/restarts/${job.id}/decision?idleRestarts=1&gracefulRestarts=1`,
+    ownerPassword,
+    { revision: job.revision, decision, ...plan },
+  );
 }
 
 // Account selection applies its default. A different default makes an ignored profile click observable.
@@ -396,8 +543,13 @@ test.beforeAll(async () => {
     ]),
     { mode: 0o600 },
   );
-  const profiles = createInstallationProfiles(config);
-  const settings = createInstallationSettings(config);
+  // Share one connection per environment, as the coordinator does. A new connection costs a
+  // password check, and one settings pass would otherwise open about twenty of them.
+  const connections = createInstallationDaemonConnections((kind) =>
+    connectInstallationDaemon(config, kind),
+  );
+  const profiles = createInstallationProfiles(config, undefined, connections.connect);
+  const settings = createInstallationSettings(config, undefined, connections.connect);
   const app = createInstallationServer(
     config,
     {
@@ -557,6 +709,7 @@ test.beforeAll(async () => {
   stopReconciliation.push(
     startProfileSynchronization(profiles, pino({ level: "silent" })),
     startSettingsReconciliation(settings, pino({ level: "silent" })),
+    () => connections.close(),
   );
 });
 
@@ -642,7 +795,7 @@ test("owner maintenance queue shows cancellation failures and cancels the exact 
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
-  await openSystemDetails(page, "Host");
+  const details = await openSystemDetails(page);
   const queue = page.getByTestId("maintenance-request-queue");
   const row = page.getByTestId(`maintenance-request-${id}`);
   await expect(queue).toBeVisible();
@@ -651,10 +804,7 @@ test("owner maintenance queue shows cancellation failures and cancels the exact 
   await expect(page.getByTestId("installation-update-toasts")).not.toContainText(
     "Controller maintenance",
   );
-  if (testInfo.project.name === "desktop")
-    await expect(
-      page.getByTestId("settings-sidebar").getByTestId("installation-restart-banner"),
-    ).toBeVisible();
+  await expect(systemHealth(page)).toContainText("1 service maintenance request");
   await page.route("**/api/installation/owner/maintenance-services/cancel", async (route) =>
     route.fulfill({
       status: 503,
@@ -679,12 +829,15 @@ test("owner maintenance queue shows cancellation failures and cancels the exact 
   ).toHaveCount(0);
   await queue.screenshot({ path: testInfo.outputPath("maintenance-request-queue.png") });
   await row.getByRole("button", { name: "Cancel maintenance" }).click();
+  // A cancelled request needs nothing more from the owner, so it moves to History.
+  await expect(row).toHaveCount(0);
+  await openRequestSection(details, "history");
   await expect(row).toContainText("Maintenance cancelled before dispatch.");
   await expect(row.getByRole("button", { name: "Cancel maintenance" })).toHaveCount(0);
   expect(journal.readLifecycle().find((item) => item.id === id)?.status).toBe("rejected");
 });
 
-test("welcome signs in with the owner password and restores both environments", async ({
+test("welcome signs in with the owner password and restores the Host connection", async ({
   page,
 }, testInfo) => {
   await page.goto(origin);
@@ -754,36 +907,16 @@ test("welcome signs in with the owner password and restores both environments", 
   await expect(
     page.getByTestId("installation-update-toasts").getByTestId("installation-restart-banner"),
   ).toHaveCount(0);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => JSON.parse(localStorage.getItem("@paseo:daemon-registry") ?? "[]").length,
-      ),
-    )
-    .toBe(2);
+  await expectHostIsOnlyConnection(page);
   // A valid owner cookie recovers connection registration after browser storage is cleared.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => JSON.parse(localStorage.getItem("@paseo:daemon-registry") ?? "[]").length,
-      ),
-    )
-    .toBe(2);
+  await expectHostIsOnlyConnection(page);
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  await openSettings(page);
+  await openSettingsList(page);
+  await expectOwnerUnlocked(page);
   await revealSettingsLocation(page, "maintenance.installation");
-  await expect(
-    page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
-  ).toBeAttached();
-  if (testInfo.project.name === "phone")
-    await page.getByRole("button", { name: "Back", exact: true }).first().click();
-  const notice = page
-    .getByTestId("settings-sidebar")
-    .filter({ visible: true })
-    .getByTestId("installation-restart-banner");
-  await expect(notice).toHaveAccessibleName(SYSTEM_WAITING);
+  await expect(systemHealth(page)).toContainText("1 restart request");
 });
 
 test("unavailable coordinator maintenance shows its diagnosis without approval controls", async ({
@@ -854,13 +987,13 @@ test("unavailable coordinator maintenance shows its diagnosis without approval c
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await expect(page).not.toHaveURL(/welcome/);
     await page.goto(`${origin}/settings/general?installation=1`);
-    const review = page.getByTestId("coordinator-bootstrap-review");
-    await expect(review.getByRole("alert")).toContainText("maintenance is unavailable");
-    await expect(review.getByRole("button", { name: "Refresh status" })).toBeVisible();
-    await expect(review.getByRole("textbox")).toHaveCount(0);
-    await expect(review.getByRole("button")).toHaveCount(1);
-    await review.getByRole("button", { name: "Refresh status" }).click();
-    await expect(review.getByRole("alert")).toContainText("maintenance is unavailable");
+    // Told once, in the Host's Maintenance section, with nothing to approve.
+    const details = await openSystemDetails(page);
+    const maintenance = details.getByTestId("system-maintenance-host");
+    await expect(maintenance).toContainText("maintenance is unavailable");
+    await maintenance.getByTestId("system-maintenance-host-toggle").click();
+    await expect(maintenance).toContainText("the reason is not known yet");
+    await expect(page.getByTestId("coordinator-bootstrap-review")).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("maintenance-unavailable.png"), fullPage: true });
   } finally {
     await rm(setupFile);
@@ -868,7 +1001,7 @@ test("unavailable coordinator maintenance shows its diagnosis without approval c
   }
 });
 
-test("owner connects two environments, prepares host drafts, and approves a verified container restart", async ({
+test("owner connects the Host, prepares host drafts, and approves a verified Host restart", async ({
   page,
 }, testInfo) => {
   test.setTimeout(240_000);
@@ -911,13 +1044,7 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => JSON.parse(localStorage.getItem("@paseo:daemon-registry") ?? "[]").length,
-      ),
-    )
-    .toBe(2);
+  await expectHostIsOnlyConnection(page);
   await expect
     .poll(() => page.evaluate(() => Reflect.get(globalThis, "__installationPluginKinds")))
     .toEqual(["host"]);
@@ -934,26 +1061,21 @@ test("owner connects two environments, prepares host drafts, and approves a veri
     .toMatchObject({ authenticated: true });
   await expect(page.getByTestId("settings-vorton-mode")).toHaveCount(0);
   await expect(page.getByTestId("installation-controls-open")).toHaveCount(0);
-  await expect(page.getByTestId("installation-panel")).toBeVisible();
+  await expect(page.getByTestId("system-pane").filter({ visible: true })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page
-    .getByTestId("installation-panel")
-    .screenshot({ path: testInfo.outputPath("installation-settings.png") });
-  await expect(
-    page.getByTestId("installation-panel").getByText("Unlocked", { exact: true }),
-  ).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("installation-settings.png") });
+  await expectNoContainerControls(page);
+  await expectOwnerUnlocked(page);
   if (testInfo.project.name === "phone") {
-    const lockBox = await page.getByTestId("installation-lock").boundingBox();
-    expect(lockBox?.height).toBeGreaterThanOrEqual(44);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
     ).toBe(true);
   }
-  await openSystemRestart(page, "Host");
+  await openSystemRestart(page);
   const oldCard = page
     .locator('[data-testid^="restart-request-"]')
     .filter({ hasText: "Restart Host to enable protected workspaces" });
-  let installationCard = page.getByTestId("system-restart-host");
+  let installationCard = restartSheet(page);
   await expect(installationCard).toHaveCount(1);
   await expect(installationCard.locator('[data-testid^="restart-request-"]')).toHaveCount(1);
   await expect(page.getByTestId("installation-status-host")).toHaveCount(0);
@@ -968,26 +1090,15 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   await expect(oldCard).toContainText("Maintenance requested six days ago");
   await oldCard.getByRole("button", { name: "Details", exact: true }).click();
   await oldCard.getByRole("button", { name: "Cancel", exact: true }).click();
-  const hostDetails = await openSystemDetails(page, "Host");
+  await expect(oldCard).toHaveCount(0);
+  const hostDetails = await openSystemDetails(page);
   installationCard = hostDetails.getByTestId("installation-card");
   await hostDetails.getByTestId("restart-history-toggle").click();
   await expect(oldCard).toContainText("Rejected");
   await expect(installationCard.getByTestId("restart-history")).toContainText("Rejected");
   await installationCard.screenshot({ path: testInfo.outputPath("installation-history.png") });
   await page.getByTestId("restart-history-toggle").click();
-  await page
-    .getByTestId("installation-lock")
-    .or(page.getByTestId("owner-access-lock"))
-    .filter({ visible: true })
-    .first()
-    .click();
-  await expect(
-    page
-      .getByTestId("owner-lock-badge")
-      .filter({ visible: true })
-      .first()
-      .getByText("Locked", { exact: true }),
-  ).toBeVisible();
+  await lockOwnerSettings(page);
   await expect(page.getByTestId("installation-status-host")).toHaveCount(0);
   await openOwnerUnlock(page);
   await expect(page.getByTestId("installation-password-file")).toHaveText(
@@ -1013,8 +1124,24 @@ test("owner connects two environments, prepares host drafts, and approves a veri
           .text,
     ),
   ).toBe("Keep my existing draft");
-  await page.goBack();
-  await page.getByTestId("system-advanced-toggle").click();
+  // Upstream merges are for a Lab, an installation that develops Vorteo itself.
+  const lab: LiveDevStatus = {
+    available: true,
+    reason: null,
+    mode: "live",
+    revision: randomUUID(),
+    changedAt: null,
+    server: { state: "ready", detail: null },
+    checkout: null,
+  };
+  await page.route("**/api/installation/owner/boot-status/query", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), liveDev: lab } });
+  });
+  await page.route("**/api/installation/owner/live-dev/query", (route) =>
+    route.fulfill({ json: lab }),
+  );
+  await page.goto(`${origin}/settings/development`);
   await page.getByTestId("prepare-upstream-task").click();
   await expect(page).toHaveURL(new RegExp(`serverId=${daemons[1]!.serverId}`));
   await expect(composer).toHaveValue(/weekly upstream synchronization/);
@@ -1032,7 +1159,9 @@ test("owner connects two environments, prepares host drafts, and approves a veri
     environment: "container",
     serverId: daemons[0]!.serverId,
   });
-  const activity = await connectInstallationDaemon(config, "container");
+  await page.unroute("**/api/installation/owner/boot-status/query");
+  await page.unroute("**/api/installation/owner/live-dev/query");
+  const activity = await connectInstallationDaemon(config, "host");
   const directory = path.join(root, "restart-blocker");
   await mkdir(directory);
   const { workspace } = await activity.createWorkspace({
@@ -1056,9 +1185,9 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   const job = RestartJobSchema.parse(
     await (
       await request("restart-requests", guestToken, {
-        target: "container-daemon",
+        target: "host",
         reason:
-          "The owner requested another restart. The previous request was cancelled. Host already restarted. Dev remains on an older version; this request activates protected workspace controls. It does not reload the coordinator.",
+          "The owner requested another restart. The previous request was cancelled. Host remains on an older version; this request activates protected workspace controls. It does not reload the coordinator.",
       })
     ).json(),
   );
@@ -1072,12 +1201,7 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   ).toBe(401);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.goto(`${origin}/settings/system?installation=1`);
-  await page
-    .getByTestId("installation-lock")
-    .or(page.getByTestId("owner-access-lock"))
-    .filter({ visible: true })
-    .first()
-    .click();
+  await lockOwnerSettings(page);
   await page.goto(`${origin}/settings/general?installation=1&restart=${job.id}`);
   await openOwnerUnlock(page);
   await expect(page.getByTestId("installation-password")).toBeVisible();
@@ -1110,25 +1234,21 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   await card.getByRole("button", { name: "Details", exact: true }).click();
   await expect(card).toContainText("Waiting 0h");
   expect((await activity.getDaemonStatus()).pid).toBe(beforePid);
-  const queuedDetails = await openSystemDetails(page, "Dev");
-  await expect(queuedDetails.getByTestId(`restart-request-${job.id}`)).toContainText(
-    "Queued until idle",
-  );
-  await expect(queuedDetails.getByTestId(`restart-request-${job.id}`)).not.toContainText(
-    blocker.id,
-  );
-  const banner = page.getByTestId("installation-restart-banner").filter({ visible: true });
-  expect(await banner.count()).toBeLessThanOrEqual(1);
+  const queuedDetails = await openSystemDetails(page);
+  const inProgress = await openRequestSection(queuedDetails, "in-progress");
+  const queued = inProgress.getByTestId(`restart-quiet-${job.id}`);
+  await expect(queued).toContainText("Queued until idle");
+  await expect(queued).not.toContainText(blocker.id);
+  // An approved restart no longer waits for the owner, so nothing asks for attention.
+  await expect(systemHealth(page)).not.toContainText("restart request");
   await page.screenshot({ path: testInfo.outputPath("restart-queued-system.png"), fullPage: true });
-  await page.reload();
-  await page.getByRole("button", { name: "Dev", exact: true }).click();
-  await expect(page.getByTestId(`restart-request-${job.id}`)).toContainText("Queued until idle");
+  await page.goto(`${origin}/settings/system`);
+  await openRequestSection(await openSystemDetails(page), "in-progress");
+  await expect(queued).toContainText("Queued until idle");
   await activity.cancelAgent(blocker.id);
   await activity.close();
-  await expect(queuedDetails.getByTestId(`restart-request-${job.id}`)).toHaveCount(0, {
-    timeout: 150_000,
-  });
-  await queuedDetails.getByTestId("restart-history-toggle").click();
+  await expect(queued).toHaveCount(0, { timeout: 150_000 });
+  await openRequestSection(queuedDetails, "history");
   await expect(card).toContainText("Restarted");
   const completedRestart = await fetch(`${origin}/api/installation/restart-requests/${job.id}`, {
     headers: { Authorization: `Bearer ${guestToken}` },
@@ -1166,7 +1286,7 @@ test("one System notice links pending requests to reviews and queued work stays 
   const blockers: { client: (typeof clients)[number]; id: string }[] = [];
   const jobs: string[] = [];
   try {
-    for (const kind of ["container", "host"] as const) {
+    for (const kind of ["host", "container"] as const) {
       const client = await connectReadyInstallationDaemon(kind);
       clients.push(client);
       const directory = path.join(root, `banner-${kind}`);
@@ -1213,17 +1333,17 @@ test("one System notice links pending requests to reviews and queued work stays 
       );
       jobs.push(job.id);
       if (jobs.length === 1) {
+        await page.goto(origin);
         if (testInfo.project.name === "phone")
-          await page.getByRole("button", { name: "Back", exact: true }).first().click();
-        const notice = page
-          .getByTestId("settings-sidebar")
-          .filter({ visible: true })
-          .getByTestId("installation-restart-banner");
+          await page.getByRole("button", { name: "Open menu", exact: true }).click();
+        const notice = systemQuestion(page, "restart request");
         await expect(notice).toHaveCount(1);
-        await expect(notice).toHaveAccessibleName(SYSTEM_WAITING);
+        await expect(notice).toHaveAccessibleName("1 restart request: 1 waiting for approval");
         await expect(page.getByTestId("installation-update-toasts")).not.toContainText(job.reason);
         await notice.click();
-        await expect(page).toHaveURL(/\/settings\/system$/);
+        // The row opens the request it stands for, and opening it decides nothing.
+        await expect(page).toHaveURL(/\/settings\/(health|system)$/);
+        await expect(restartSheet(page).getByTestId(`restart-request-${job.id}`)).toBeVisible();
         const afterOpen = RestartJobSchema.parse(
           await (
             await fetch(`${origin}/api/installation/restart-requests/${job.id}`, {
@@ -1239,17 +1359,14 @@ test("one System notice links pending requests to reviews and queued work stays 
       });
       expect(response.status).toBe(200);
     }
-    if (testInfo.project.name === "phone")
-      await page.getByRole("button", { name: "Back", exact: true }).first().click();
-    const sidebar = page.getByTestId("settings-sidebar").filter({ visible: true });
-    const notice = sidebar.getByTestId("installation-restart-banner");
-    expect(await notice.count()).toBeLessThanOrEqual(1);
-    await expect(sidebar.locator('[data-testid^="restart-notice-"]')).toHaveCount(0);
     await page.goto(`${origin}/settings/system`);
     const pane = page.getByTestId("system-pane").filter({ visible: true });
-    await expect(pane.getByText("Updating", { exact: true })).toHaveCount(2);
-    const reviewId = jobs[1]!;
-    const controls = await openSystemRestart(page, "Host");
+    await expect(pane.getByText("Updating", { exact: true })).toHaveCount(1);
+    await expectNoContainerControls(page);
+    // Approved work is no longer a question for the owner.
+    await expect(systemHealth(page)).not.toContainText("restart request");
+    const reviewId = jobs[0]!;
+    const controls = await openSystemRestart(page);
     await controls.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect
       .poll(
@@ -1264,10 +1381,15 @@ test("one System notice links pending requests to reviews and queued work stays 
       )
       .toMatch(/cancelled|rejected/);
     await page.keyboard.press("Escape");
-    const details = await openSystemDetails(page, "Dev");
-    await expect(details.getByTestId(`restart-request-${jobs[0]}`)).toContainText(
-      "Queued until idle",
+    // Cancelling the Host's restart leaves the legacy container's own request queued.
+    const container = RestartJobSchema.parse(
+      await (
+        await fetch(`${origin}/api/installation/restart-requests/${jobs[1]}`, {
+          headers: { Authorization: `Bearer ${guestToken}` },
+        })
+      ).json(),
     );
+    expect(container).toMatchObject({ status: "approved", whenIdle: true });
   } finally {
     for (const id of jobs) {
       const response = await fetch(`${origin}/api/installation/restart-requests/${id}`, {
@@ -1332,16 +1454,16 @@ test("delegated requests read as handled by the delegate, with Cancel instead of
       ).json(),
     );
     jobId = job.id;
-    const sidebar = page.getByTestId("settings-sidebar").filter({ visible: true });
-    const notice = sidebar.getByTestId("installation-restart-banner");
-    await expect(notice).toHaveCount(1);
-    await expect(notice).toHaveAccessibleName(SYSTEM_WAITING);
-    await expect(page.getByTestId("installation-update-toasts")).not.toContainText(job.reason);
-    const details = await openSystemDetails(page, "Host");
-    const card = details.getByTestId(`restart-request-${job.id}`);
+    const details = await openSystemDetails(page);
+    const inProgress = await openRequestSection(details, "in-progress");
+    const card = inProgress.getByTestId(`restart-quiet-${job.id}`);
     await expect(card).toContainText("Being handled by Nova integration");
+    await card.getByRole("button", { name: "Show reason", exact: true }).click();
     await expect(card).toContainText("Routine Host maintenance prepared and verified by Nova.");
-    const controls = await openSystemRestart(page, "Host");
+    await expect(page.getByTestId("installation-update-toasts")).not.toContainText(job.reason);
+    // Another agent holds this decision, so nothing asks the owner for it.
+    await expect(systemHealth(page)).not.toContainText("restart request");
+    const controls = await openSystemRestart(page);
     await expect(controls.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
     await controls.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.poll(async () => (await read(job.id)).status).toBe("rejected");
@@ -1363,7 +1485,8 @@ test("force restart requires an approved queue and operator escalation", async (
 }, testInfo) => {
   test.setTimeout(180_000);
   await page.clock.install();
-  const client = await connectInstallationDaemon(config, "container");
+  const runServiceCommand = hostServiceCommands.run;
+  const client = await connectInstallationDaemon(config, "host");
   const directory = path.join(root, "simple-restart-controls");
   await mkdir(directory);
   const { workspace } = await client.createWorkspace({
@@ -1403,20 +1526,11 @@ test("force restart requires an approved queue and operator escalation", async (
         })
       ).json(),
     );
-    const dev = RestartJobSchema.parse(
-      await (
-        await request("restart-requests", guestToken, {
-          target: "container-daemon",
-          reason: "Activate dev changes.",
-        })
-      ).json(),
-    );
-    await page.goto(`${origin}/settings/general?installation=1&restart=${dev.id}`);
+    await page.goto(`${origin}/settings/general?installation=1&restart=${host.id}`);
     await openOwnerUnlock(page);
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
-    const card = page.getByTestId(`restart-request-${dev.id}`);
-    const hostCard = page.getByTestId(`restart-request-${host.id}`);
+    const card = page.getByTestId(`restart-request-${host.id}`);
     await expect(card).toBeVisible();
     // Explanation hit targets have no text and are separate from the labelled restart actions.
     await expect(card.getByRole("button").filter({ hasText: /\S/ })).toHaveText([
@@ -1425,19 +1539,12 @@ test("force restart requires an approved queue and operator escalation", async (
       "Finish turns and restart",
       "Cancel",
     ]);
-    await openSystemRestart(page, "Host");
-    await expect(hostCard.getByRole("button").filter({ hasText: /\S/ })).toHaveText([
-      "Details",
-      "Restart when idle",
-      "Finish turns and restart",
-      "Cancel",
-    ]);
-    await page.goto(`${origin}/settings/system?restart=${dev.id}`);
     await expect(card).not.toContainText(blocker.id);
     await expect(card).not.toContainText("Private task title");
     await expect(
       page.getByRole("button", { name: "All restart requests", exact: true }),
     ).toHaveCount(0);
+    await expectNoContainerControls(page);
     await expect(page.getByRole("button", { name: "Force restart now", exact: true })).toHaveCount(
       0,
     );
@@ -1446,36 +1553,25 @@ test("force restart requires an approved queue and operator escalation", async (
     ).toHaveCount(0);
     await card.screenshot({ path: testInfo.outputPath("restart-pending.png") });
     await card.getByRole("button", { name: "Restart when idle", exact: true }).click();
-    await expect(card.getByTestId(`restart-force-${dev.id}`)).toHaveCount(0);
+    await expect(card.getByTestId(`restart-force-${host.id}`)).toHaveCount(0);
     await page.clock.fastForward(60_001);
     await expect(card.getByRole("button").filter({ hasText: /\S/ })).toHaveText([
       "Details",
       "Cancel",
       "Force restart now",
     ]);
-    const banner = page.getByTestId("installation-restart-banner").filter({ visible: true });
-    // Compact navigation hides the sidebar until opened.
-    if (await banner.count()) {
-      await expect(banner).toHaveAccessibleName(SYSTEM_WAITING);
-      await expect(
-        banner.getByRole("button", { name: "Force restart now", exact: true }),
-      ).toHaveCount(0);
-    }
-    await expect(card.getByTestId(`restart-force-${dev.id}`)).toBeVisible();
+    await expect(card.getByTestId(`restart-force-${host.id}`)).toBeVisible();
     page.once("dialog", (dialog) => dialog.dismiss());
-    await card.getByTestId(`restart-force-${dev.id}`).click();
+    await card.getByTestId(`restart-force-${host.id}`).click();
     await expect(card).toContainText("Queued until idle");
     await card.screenshot({ path: testInfo.outputPath("restart-queued.png") });
     await card.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(card).toContainText("Rejected");
-    await openSystemRestart(page, "Host");
-    await hostCard.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(hostCard).toHaveCount(0);
     expect((await client.fetchAgent({ agentId: blocker.id }))?.agent.status).toBe("running");
     const retry = RestartJobSchema.parse(
       await (
-        await request("restart-requests", guestToken, {
-          target: "container-daemon",
+        await request("restart-requests", hostToken, {
+          target: "host",
           reason: "Activate combined updates.",
         })
       ).json(),
@@ -1493,9 +1589,19 @@ test("force restart requires an approved queue and operator escalation", async (
     await expect(retryCard.getByTestId(`restart-force-${retry.id}`)).toHaveCount(0);
     await page.clock.fastForward(60_001);
     page.once("dialog", (dialog) => dialog.accept());
+    // The fixture's Host is a plain process, so it stands in for the system service it names.
+    const serviceCommands: [string, string[]][] = [];
+    hostServiceCommands.run = (async (file, args) => {
+      serviceCommands.push([file, args]);
+      await daemons[1]!.restart();
+      return { stdout: "", stderr: "" };
+    }) as typeof runServiceCommand;
     await retryCard.getByRole("button", { name: "Force restart now", exact: true }).click();
     await expect(retryCard).toContainText("Restarted", { timeout: 150_000 });
-    const replacement = await connectReadyInstallationDaemon("container");
+    expect(serviceCommands).toEqual([
+      ["/bin/launchctl", ["kickstart", "-k", "gui/501/local.vorteo.test.host"]],
+    ]);
+    const replacement = await connectReadyInstallationDaemon("host");
     try {
       await expect
         .poll(async () => (await replacement.fetchAgent({ agentId: blocker.id }))?.agent.status)
@@ -1505,6 +1611,7 @@ test("force restart requires an approved queue and operator escalation", async (
       await replacement.close();
     }
   } finally {
+    hostServiceCommands.run = runServiceCommand;
     await client.close();
   }
 });
@@ -1552,11 +1659,8 @@ test("restart links keep rejected and missing requests separate from a pending a
     (node) => getComputedStyle(node).backgroundColor,
   );
   expect(historyColor).not.toBe("rgba(0, 0, 0, 0)");
-  await page.getByTestId("installation-sharing-toggle").click();
-  const sharingRegion = page.getByTestId("installation-sharing-content");
-  await expect(sharingRegion).toBeVisible();
-  await expect(sharingRegion).toHaveCSS("background-color", historyColor);
-  await expect(sharingRegion).toHaveCSS("border-top-width", "0px");
+  // Profile sharing kept the Host and the Dev container alike; the Host alone shares nothing.
+  await expect(page.getByTestId("installation-sharing-toggle")).toHaveCount(0);
 
   await page.goto(`${origin}/settings/general?installation=1&restart=${randomUUID()}`);
   await expect(
@@ -1624,24 +1728,37 @@ for (const kind of ["host", "container"] as const) {
           })
         ).status,
       ).toBe(401);
-      page.once("dialog", (dialog) => dialog.accept());
-      await page.getByTestId(`restart-finish-${job.id}`).click();
-      await expect(card).toContainText("Finishing current turns");
-      await expect(card).not.toContainText("Saving current work");
-      await expect(card.getByRole("button")).toHaveText(["Details", "Cancel"]);
-      await expect(card.getByTestId(`restart-force-${job.id}`)).toHaveCount(0);
+      if (kind === "host") {
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.getByTestId(`restart-finish-${job.id}`).click();
+        await expect(card).toContainText("Finishing current turns");
+        await expect(card).not.toContainText("Saving current work");
+        await expect(card.getByRole("button")).toHaveText(["Details", "Cancel"]);
+        await expect(card.getByTestId(`restart-force-${job.id}`)).toHaveCount(0);
+      } else {
+        // The coordinator still finishes a legacy container's requests; the app has no card.
+        await expectNoContainerControls(page);
+        await expect(card).toHaveCount(0);
+        expect((await decideRestart(job, "finish-current-turns")).status).toBe(200);
+      }
+      await expect
+        .poll(async () => await readRestart(job.id))
+        .toMatchObject({ status: "approved", finishCurrentTurns: true });
+      // The request counts what it waits for once the daemon holds new messages.
+      await expect
+        .poll(async () => (await readRestart(job.id)).detail)
+        .toMatch(/^Waiting for \d+ active agents/);
       await expect(client.sendMessage(blocker.id, "Do not start this new task.")).rejects.toThrow();
       expect((await client.getDaemonStatus()).pid).toBe(pid);
-      await card.screenshot({ path: testInfo.outputPath("finish-current-turns.png") });
-      await card.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(card).toContainText("Rejected");
-      const cancelled = RestartJobSchema.parse(
-        await (
-          await fetch(`${origin}/api/installation/restart-requests/${job.id}`, {
-            headers: { Authorization: `Bearer ${guestToken}` },
-          })
-        ).json(),
-      );
+      if (kind === "host") {
+        await card.screenshot({ path: testInfo.outputPath("finish-current-turns.png") });
+        await card.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(card).toContainText("Rejected");
+      } else {
+        expect((await decideRestart(await readRestart(job.id), "cancel")).status).toBe(200);
+      }
+      const cancelled = await readRestart(job.id);
+      expect(cancelled.status).toBe("rejected");
       await request(`owner/restarts/${job.id}/decision`, ownerPassword, {
         revision: cancelled.revision,
         decision: "request-again",
@@ -1660,16 +1777,22 @@ for (const kind of ["host", "container"] as const) {
       if (!retry) throw new Error("Missing fresh pending request");
       expect(retry.id).not.toBe(job.id);
       await page.goto(`${origin}/settings/system?restart=${retry.id}`);
-      page.once("dialog", (dialog) => dialog.accept());
-      await page.getByTestId(`restart-finish-${retry.id}`).click();
-
-      const retryCard = page.getByTestId(`restart-request-${retry.id}`);
-      await expect(retryCard).toContainText("Finishing current turns");
-      // The real mock-provider turn ends naturally; this test never cancels it.
-      await page.goto(`${origin}/settings/general?installation=1&restart=${retry.id}`);
-      await expect(page.getByTestId(`restart-request-${retry.id}`)).toContainText("Restarted", {
-        timeout: 100_000,
-      });
+      if (kind === "host") {
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.getByTestId(`restart-finish-${retry.id}`).click();
+        const retryCard = page.getByTestId(`restart-request-${retry.id}`);
+        await expect(retryCard).toContainText("Finishing current turns");
+        // The real mock-provider turn ends naturally; this test never cancels it.
+        await page.goto(`${origin}/settings/general?installation=1&restart=${retry.id}`);
+        await expect(page.getByTestId(`restart-request-${retry.id}`)).toContainText("Restarted", {
+          timeout: 100_000,
+        });
+      } else {
+        expect((await decideRestart(retry, "finish-current-turns")).status).toBe(200);
+        await expect
+          .poll(async () => (await readRestart(retry.id)).status, { timeout: 100_000 })
+          .toBe("succeeded");
+      }
       await client.close();
       const replacement = await connectReadyInstallationDaemon(kind);
       try {
@@ -1690,16 +1813,15 @@ for (const kind of ["host", "container"] as const) {
   });
 }
 
-async function verifyCrossEnvironmentWorkspaceMove(input: {
+async function verifyWorkspaceMove(input: {
   page: Page;
   testInfo: TestInfo;
-  sourceClient: Awaited<ReturnType<typeof connectInstallationDaemon>>;
-  destinationClient: Awaited<ReturnType<typeof connectInstallationDaemon>>;
-  destinationServerId: string;
+  client: Awaited<ReturnType<typeof connectInstallationDaemon>>;
+  serverId: string;
   workspaceId: string;
   directory: string;
 }) {
-  const { page, sourceClient, destinationClient, workspaceId, directory, testInfo } = input;
+  const { page, client, workspaceId, directory, testInfo } = input;
   const targetPath = path.join(root, "Any project");
   await mkdir(targetPath, { recursive: true });
   execFileSync("git", ["init", targetPath]);
@@ -1711,24 +1833,24 @@ async function verifyCrossEnvironmentWorkspaceMove(input: {
     "origin",
     "https://github.com/example/any-project.git",
   ]);
-  await sourceClient.createWorkspace({ source: { kind: "directory", path: targetPath } });
-  const target = (await sourceClient.listProjects()).projects.find(
+  await client.createWorkspace({ source: { kind: "directory", path: targetPath } });
+  const target = (await client.listProjects()).projects.find(
     (project) => project.projectRootPath === targetPath,
   )!;
-  await destinationClient.createAgent({
+  await client.createAgent({
     config: { provider: "mock", cwd: directory, title: "Another retained chat" },
     workspaceId,
   });
   const chatIds = async () =>
-    (await destinationClient.fetchAgents()).entries
+    (await client.fetchAgents()).entries
       .filter(({ agent }) => agent.workspaceId === workspaceId)
       .map(({ agent }) => agent.id)
       .sort();
   const before = await chatIds();
-  expect(before).toHaveLength(2);
+  expect(before.length).toBeGreaterThan(1);
   if (testInfo.project.name === "phone")
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
-  const key = `${input.destinationServerId}:${workspaceId}`;
+  const key = `${input.serverId}:${workspaceId}`;
   const row = page.getByTestId(`sidebar-workspace-row-${key}`);
   await expect(row).toBeVisible();
   if (testInfo.project.name === "phone") {
@@ -1745,7 +1867,7 @@ async function verifyCrossEnvironmentWorkspaceMove(input: {
     await page.getByTestId(`sidebar-workspace-menu-move-project-${key}`).click();
   }
   await page.getByTestId("project-move-project").click();
-  await page.getByText(target.projectDisplayName, { exact: true }).last().click();
+  await page.getByRole("button", { name: target.projectDisplayName, exact: true }).last().click();
   await page.screenshot({ path: testInfo.outputPath("workspace-move-review.png"), fullPage: true });
   await page.getByTestId("project-move-confirm").click();
   await expect(page.getByTestId("project-move-modal")).toHaveCount(0);
@@ -1753,9 +1875,7 @@ async function verifyCrossEnvironmentWorkspaceMove(input: {
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
   const targetRowId = `sidebar-project-row-${target.projectKey}`;
   await expect.poll(() => sidebarProjectForWorkspace(row)).toBe(targetRowId);
-  const moved = (await destinationClient.fetchWorkspaces()).entries.find(
-    (item) => item.id === workspaceId,
-  )!;
+  const moved = (await client.fetchWorkspaces()).entries.find((item) => item.id === workspaceId)!;
   expect(moved.workspaceDirectory).toBe(directory);
   expect(moved.projectMembership).toEqual({
     key: target.projectKey,
@@ -1769,190 +1889,114 @@ async function verifyCrossEnvironmentWorkspaceMove(input: {
   await expect(row).toBeVisible();
   await expect.poll(() => sidebarProjectForWorkspace(row)).toBe(targetRowId);
   expect(
-    (await destinationClient.fetchWorkspaces()).entries.find((item) => item.id === workspaceId)
+    (await client.fetchWorkspaces()).entries.find((item) => item.id === workspaceId)
       ?.projectMembership,
   ).toEqual(moved.projectMembership);
 }
 
-for (const destinationMode of ["existing", "new"] as const) {
-  const sourceKind = destinationMode === "new" ? "container" : "host";
-  const destinationKind = destinationMode === "new" ? "host" : "container";
-  const sourceIndex = destinationMode === "new" ? 0 : 1;
-  const destinationIndex = destinationMode === "new" ? 1 : 0;
-  test(`environment profile selection keeps its project with ${destinationMode === "existing" ? "an existing" : "a new"} destination directory`, async ({
+for (const moves of [false, true]) {
+  const outcome = moves
+    ? "and its workspace moves to another project with every chat"
+    : "and leaves the original unchanged";
+  test(`environment profile selection keeps its project on the Host ${outcome}`, async ({
     page,
   }, testInfo) => {
-    const sourceServerId = daemons[sourceIndex]!.serverId;
-    const destinationServerId = daemons[destinationIndex]!.serverId;
-    const sourcePath = path.join(root, `${sourceKind}-${destinationMode}-workspace`);
-    const destinationPath = path.join(root, `${destinationKind}-${destinationMode}-workspace`);
-    const sourceClient = await connectInstallationDaemon(config, sourceKind);
-    const destinationClient = await connectInstallationDaemon(config, destinationKind);
+    const serverId = daemons[1]!.serverId;
+    const directory = path.join(root, `host-handoff-${moves ? "moved" : "kept"}`);
+    const client = await connectInstallationDaemon(config, "host");
+    const container = await connectInstallationDaemon(config, "container");
     try {
-      for (const kind of [sourceKind, destinationKind]) {
-        const directory = path.join(root, `${kind}-${destinationMode}-workspace`);
-        await mkdir(directory, { recursive: true });
-        execFileSync("git", ["init", directory]);
-        execFileSync("git", [
-          "-C",
-          directory,
-          "remote",
-          "add",
-          "origin",
-          `https://github.com/example/${destinationMode === "new" ? kind : "shared"}-${destinationMode}.git`,
-        ]);
-      }
-      const { workspace: sourceWorkspace } = await sourceClient.createWorkspace({
-        source: { kind: "directory", path: sourcePath },
+      await mkdir(directory, { recursive: true });
+      execFileSync("git", ["init", directory]);
+      execFileSync("git", [
+        "-C",
+        directory,
+        "remote",
+        "add",
+        "origin",
+        `https://github.com/example/${path.basename(directory)}.git`,
+      ]);
+      const { workspace } = await client.createWorkspace({
+        source: { kind: "directory", path: directory },
         title: "Source workspace",
       });
-      const destinationWorkspace =
-        destinationMode === "existing"
-          ? (
-              await destinationClient.createWorkspace({
-                source: { kind: "directory", path: destinationPath },
-                title: "Destination workspace",
-              })
-            ).workspace
-          : null;
-      if (!sourceWorkspace) throw new Error("Missing source workspace");
-      const source = await sourceClient.createAgent({
+      if (!workspace) throw new Error("Missing source workspace");
+      const source = await client.createAgent({
         config: {
           provider: "mock",
           model: "e2e-fast-stream",
           modeId: "load-test",
-          cwd: sourcePath,
-          title: "Environment handoff",
+          cwd: directory,
+          title: "Profile handoff",
         },
-        workspaceId: sourceWorkspace.id,
-        initialPrompt: "Remember the cross environment handoff acceptance task.",
+        workspaceId: workspace.id,
+        initialPrompt: "Remember the profile handoff acceptance task.",
       });
       await expect
-        .poll(async () => (await sourceClient.fetchAgent(source.id))?.agent.status)
+        .poll(async () => (await client.fetchAgent(source.id))?.agent.status)
         .toBe("idle");
+      const containerAgents = (await container.fetchAgents()).entries.length;
       await page.goto(origin);
       await openOwnerUnlock(page);
       await page.getByTestId("installation-password").fill(ownerPassword);
       await page.getByTestId("installation-unlock").click();
       await expect(page.getByTestId("installation-password")).not.toBeVisible();
-      await page.goto(
-        `${origin}${buildHostAgentDetailRoute(sourceServerId, source.id, sourceWorkspace.id)}`,
-      );
+      await page.goto(`${origin}${buildHostAgentDetailRoute(serverId, source.id, workspace.id)}`);
       await expectComposerVisible(page, { timeout: 60_000 });
-      // Compact layouts unmount the sidebar while the handoff sheet is open.
-      if (testInfo.project.name === "phone")
-        await page.getByRole("button", { name: "Open menu", exact: true }).click();
-      const currentProject = (await sourceClient.listProjects()).projects.find(
-        (project) => project.projectRootPath === sourcePath,
-      )!;
-      const projectName = await page
-        .getByTestId(`sidebar-project-row-${currentProject.projectKey}`)
-        .evaluate((element) => element.closest('[role="group"]')?.getAttribute("aria-label"));
-      expect(projectName).toBeTruthy();
-      if (testInfo.project.name === "phone") await page.getByTestId("sidebar-collapse").click();
-      await expect(page.getByTestId("agent-preset-selector")).toBeVisible();
-      await page.getByTestId("agent-preset-selector").click();
-      if (testInfo.project.name === "phone")
-        await page.getByTestId("preset-section-environment").click();
-      const picker = page.getByTestId("account-preset-menu").filter({ visible: true });
-      await expect(
-        picker
-          .getByTestId(`preset-environment-${daemons[1]!.serverId}`)
-          .getByTestId("execution-environment-host-icon"),
-      ).toBeVisible();
-      await expect(
-        picker
-          .getByTestId(`preset-environment-${daemons[0]!.serverId}`)
-          .getByTestId("execution-environment-container-icon"),
-      ).toBeVisible();
-      await page.getByTestId(`preset-environment-${destinationServerId}`).click();
-      await page.getByTestId("preset-account-mock").click();
-      await page.getByRole("button", { name: "Browser handoff", exact: true }).click();
-      await expect(
-        picker
-          .getByTestId(`execution-environment-${destinationKind}-icon`)
-          .first()
-          .locator("svg")
-          .first(),
-      ).toBeVisible();
-      await page.screenshot({
-        path: testInfo.outputPath("profile-environment-cards.png"),
-        fullPage: true,
-      });
-      await page.getByTestId("preset-use-profile").click();
-      await expect(page.getByTestId("preset-handoff-modal")).toBeVisible();
-      await expect(page.getByTestId("preset-destination-project")).toHaveCount(0);
-      await expect(page.getByTestId("preset-destination-add-project")).toHaveCount(0);
+      await openProfilePicker(page);
+      // The Host is the only place to run; the retired container is not a choice.
+      await expect(page.getByTestId(`preset-environment-${daemons[0]!.serverId}`)).toHaveCount(0);
+      await profilePickerRow(page, { provider: "mock", profileId: "handoff" }).click();
+      await chooseNewTaskForProfile(page);
+      await expect(page.getByTestId("preset-destination-directory")).toHaveCount(0);
       await page
         .getByTestId("preset-handoff-context")
         .fill("Continue this task in the same project. Preserve the original chat.");
-      const directory = page.getByTestId("preset-destination-directory");
-      if (destinationMode === "existing") {
-        await directory.fill(destinationPath);
-      } else {
-        await directory.fill(path.join(root, "does-not-exist"));
-        await page.getByTestId("preset-handoff-confirm").click();
-        await expect(
-          page.getByRole("alert").filter({ hasText: "Directory not found:" }),
-        ).toBeVisible();
-        await directory.fill(destinationPath);
-      }
       await expect(page.getByTestId("preset-handoff-confirm")).toBeEnabled();
       await page.screenshot({
-        path: testInfo.outputPath("environment-handoff-review.png"),
+        path: testInfo.outputPath("profile-handoff-review.png"),
         fullPage: true,
       });
       await page.getByTestId("preset-handoff-confirm").click();
       await expect(page.getByTestId("preset-handoff-modal")).not.toBeVisible();
-      await expect
-        .poll(
-          async () =>
-            (await destinationClient.fetchAgents()).entries.filter(
-              ({ agent }) => agent.labels?.["paseo:continued-from"] === source.id,
-            ).length,
-        )
-        .toBe(1);
-      const successor = (await destinationClient.fetchAgents()).entries.find(
-        ({ agent }) => agent.labels?.["paseo:continued-from"] === source.id,
-      )!.agent;
-      expect(successor.cwd).toBe(destinationPath);
-      if (destinationWorkspace) expect(successor.workspaceId).not.toBe(destinationWorkspace.id);
-      const sourceProject = (await sourceClient.listProjects()).projects.find(
-        (project) => project.projectRootPath === sourcePath,
+      const successors = async () =>
+        (await client.fetchAgents()).entries.filter(
+          ({ agent }) => agent.labels?.["paseo:continued-from"] === source.id,
+        );
+      await expect.poll(async () => (await successors()).length).toBe(1);
+      const successor = (await successors())[0]!.agent;
+      expect(successor.cwd).toBe(directory);
+      expect(successor).toMatchObject({
+        provider: "mock",
+        profile: { id: "shared-profile/mock/handoff", name: "Browser handoff" },
+      });
+      const project = (await client.listProjects()).projects.find(
+        (entry) => entry.projectRootPath === directory,
       )!;
-      const destinationProject = (await destinationClient.listProjects()).projects.find(
-        (project) => project.projectRootPath === destinationPath,
-      )!;
-      if (destinationMode === "new")
-        expect(destinationProject.projectKey).not.toBe(sourceProject.projectKey);
-      const workspaces = (await destinationClient.fetchWorkspaces()).entries.filter(
-        (workspace) => workspace.projectId === destinationProject.projectId,
+      const kept = (await client.fetchWorkspaces()).entries.find(
+        (entry) => entry.id === successor.workspaceId,
       );
-      expect(workspaces).toHaveLength(destinationWorkspace ? 2 : 1);
-      expect(
-        workspaces.find((workspace) => workspace.id === successor.workspaceId)?.projectMembership,
-      ).toEqual({ key: sourceProject.projectKey, name: projectName });
-      expect(successor.labels?.["paseo:continued-from-server"]).toBe(sourceServerId);
-      expect((await sourceClient.fetchAgent(source.id))?.agent.cwd).toBe(sourcePath);
-      await expect(page).toHaveURL(new RegExp(`/h/${destinationServerId}/workspace/`));
-      if (destinationMode === "new")
-        await verifyCrossEnvironmentWorkspaceMove({
+      expect(kept?.projectId).toBe(project.projectId);
+      expect((await client.fetchAgent(source.id))?.agent.cwd).toBe(directory);
+      expect((await container.fetchAgents()).entries).toHaveLength(containerAgents);
+      await expect(page).toHaveURL(new RegExp(`/h/${serverId}/workspace/`));
+      if (moves)
+        await verifyWorkspaceMove({
           page,
           testInfo,
-          sourceClient,
-          destinationClient,
-          destinationServerId,
+          client,
+          serverId,
           workspaceId: successor.workspaceId!,
-          directory: destinationPath,
+          directory,
         });
     } finally {
-      await sourceClient.close();
-      await destinationClient.close();
+      await client.close();
+      await container.close();
     }
   });
 }
 
-test("shared profile editor renders cross-environment model compatibility", async ({
+test("shared profile editor keeps saved models through the Host's aliases and catalog changes", async ({
   page,
 }, info) => {
   if (info.project.name === "desktop") await page.setViewportSize({ width: 1440, height: 1000 });
@@ -1962,10 +2006,11 @@ test("shared profile editor renders cross-environment model compatibility", asyn
       ? route.continue()
       : route.abort();
   });
-  let unknownDevCatalog = false;
-  let nonselectableDevModel = false;
+  let unknownCatalog = false;
+  let nonselectableModel = false;
   const observedCatalogs = new Set<string>();
   const savedAliasId = "compatibility-saved-alias";
+  const explicitId = "compatibility-explicit";
   const creationError = "Synthetic alias launch captured without running a provider";
   const capturedCreates: {
     environment: string;
@@ -1973,7 +2018,6 @@ test("shared profile editor renders cross-environment model compatibility", asyn
   }[] = [];
   await page.routeWebSocket(/\/ws(?:\?|$)/, (socket) => {
     const host = new URL(socket.url()).port === String(daemons[1]!.port);
-    // Match the installation's canonical bindings; synthetic models still differ by environment.
     const provider = "claude";
     const server = socket.connectToServer();
     socket.onMessage((message) => {
@@ -2037,33 +2081,28 @@ test("shared profile editor renders cross-environment model compatibility", asyn
           {
             provider,
             enabled: true,
-            label: host ? "Fixture Host Claude" : "Fixture Dev Claude",
-            status: !host && unknownDevCatalog ? "error" : "ready",
-            ...(!host && unknownDevCatalog
+            label: "Fixture Host Claude",
+            status: unknownCatalog ? "error" : "ready",
+            ...(unknownCatalog
               ? { error: "Synthetic catalog unavailable" }
               : {
                   defaultModeId: "default",
                   modes: [{ id: "default", label: "Always Ask" }],
-                  models: host
-                    ? [
-                        {
-                          provider,
-                          id: "host-only-opus",
-                          label: "Host-only Opus",
-                          isDefault: true,
-                        },
-                        { provider, id: "host-opus", label: "Common Opus", aliases: ["opus"] },
-                      ]
-                    : [
-                        {
-                          provider,
-                          id: "dev-opus",
-                          label: "Common Opus",
-                          aliases: ["host-opus", "opus"],
-                          isSelectable: !nonselectableDevModel,
-                          isDefault: true,
-                        },
-                      ],
+                  models: [
+                    {
+                      provider,
+                      id: "host-only-opus",
+                      label: "Host-only Opus",
+                      isDefault: true,
+                    },
+                    {
+                      provider,
+                      id: "host-opus",
+                      label: "Common Opus",
+                      aliases: ["opus"],
+                      isSelectable: !nonselectableModel,
+                    },
+                  ],
                 }),
           },
         ];
@@ -2084,7 +2123,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
     return response.json();
   };
   const before = await readProfiles();
-  const pickerProjects: { kind: "host" | "container"; projectId: string }[] = [];
+  let pickerProjectId: string | undefined;
   try {
     const seeded = await page.request.patch(`${origin}/api/installation/owner/profiles`, {
       headers: { Origin: origin },
@@ -2112,193 +2151,136 @@ test("shared profile editor renders cross-environment model compatibility", asyn
                 model: "opus",
                 modeId: "default",
               },
+              {
+                id: explicitId,
+                provider: "claude",
+                name: "Explicit model",
+                model: "host-only-opus",
+                modeId: "default",
+              },
             ],
           },
         },
       },
     });
     expect(seeded.ok()).toBe(true);
-    await page.goto(`${origin}/settings/accounts/claude`);
-    const settings = page.getByTestId("settings-scroll-page").filter({ visible: true });
-    const dialog = page.getByTestId("agent-profile-page").filter({ visible: true });
-    const model = dialog.getByTestId("agent-profile-model-trigger");
-    const modelField = dialog.getByTestId("agent-profile-model-field");
-    const capture = async (name: string) => {
-      await modelField.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: info.outputPath(`${name}.png`) });
+    await page.goto(`${origin}/settings/profiles`);
+    const editor = page.getByTestId("profile-library-editor").filter({ visible: true });
+    const rowFor = (id: string) =>
+      page.getByTestId(`profile-library-row-shared-profile/claude/${id}`);
+    const name = page.getByRole("textbox", { name: "Agent profile name", exact: true });
+    const openProfile = async (id: string, label: string) => {
+      const back = page.getByRole("button", { name: "All agent profiles", exact: true });
+      if (await back.isVisible()) await back.click();
+      await rowFor(id).click();
+      await expect(name).toHaveValue(label);
     };
-    await expect(settings.getByTestId(`agent-profile-edit-${savedAliasId}`)).toBeVisible();
-    await settings.getByRole("button", { name: "Add profile", exact: true }).click();
-    await expect(dialog).toBeVisible();
-    await expect(model).toContainText("Common Opus");
-    await expect(dialog).not.toContainText("does not support this model");
-    await expect(dialog).not.toContainText("compatibility is unknown");
-    expect([...observedCatalogs].sort()).toEqual(["container", "host"]);
-    await capture("common-default");
+    const savedWorkflow = async (id: string) =>
+      (await readProfiles()).providers.claude.workflows.find(
+        (profile: { id: string }) => profile.id === id,
+      );
 
-    await model.click();
-    await page.getByText("Host-only Opus", { exact: true }).last().click();
-    await expect(page.getByText("host-only-opus", { exact: true })).toHaveCount(0);
-    await expect(model).toContainText("Host-only Opus");
-    await expect(
-      modelField.getByText("Dev container does not support this model.", { exact: true }),
-    ).toBeVisible();
-    await capture("explicit-incompatible");
-    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Explicit incompatible");
-    await page.getByTestId("agent-profile-save-button").click();
-    await expect(dialog).not.toBeVisible();
-    const saved = await readProfiles();
-    const incompatible = saved.providers.claude.workflows.find(
-      (profile: { name: string }) => profile.name === "Explicit incompatible",
-    );
-    expect(incompatible.model).toBe("host-only-opus");
-    expect(incompatible.excludedEnvironments ?? []).toEqual([]);
-    await settings.getByTestId(`agent-profile-edit-${incompatible.id}`).click();
-    await expect(model).toContainText("Host-only Opus");
-    await expect(
-      modelField.getByText("Dev container does not support this model.", { exact: true }),
-    ).toBeVisible();
-    await capture("saved-incompatible");
-    await page.getByTestId("agent-profile-cancel-button").click();
-    await expect(dialog).not.toBeVisible();
+    // An alias and an exact id both name a model from the Host's catalog, the only one read.
+    await openProfile(explicitId, "Explicit model");
+    await expect(editor.getByText("Host-only Opus", { exact: true }).first()).toBeVisible();
+    await openProfile(savedAliasId, "Saved alias");
+    await expect(editor.getByText("Common Opus", { exact: true }).first()).toBeVisible();
+    await page.screenshot({ path: info.outputPath("saved-alias.png") });
+    expect([...observedCatalogs]).toEqual(["host"]);
+    const saveProfile = async (label: string) => {
+      await name.fill(label);
+      const response = page.waitForResponse(`${origin}/api/installation/owner/profiles/library`);
+      await page.getByTestId("profile-library-save").click();
+      expect((await response).ok()).toBe(true);
+    };
+    await saveProfile("Saved alias reviewed");
+    expect(await savedWorkflow(savedAliasId)).toMatchObject({
+      name: "Saved alias reviewed",
+      model: "opus",
+      modeId: "default",
+    });
 
-    await settings.getByTestId(`agent-profile-edit-${savedAliasId}`).click();
-    await expect(model).toHaveText("opus");
-    await expect(dialog).not.toContainText("does not support this model");
-    await expect(dialog).not.toContainText("compatibility is unknown");
-    await capture("saved-alias");
-    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Saved alias reviewed");
-    await page.getByTestId("agent-profile-save-button").click();
-    await expect(dialog).not.toBeVisible();
-    const aliasSaved = await readProfiles();
-    expect(
-      aliasSaved.providers.claude.workflows.find(
-        (profile: { id: string }) => profile.id === savedAliasId,
-      ),
-    ).toMatchObject({ model: "opus", modeId: "default" });
-
-    const aliasRow = settings.getByTestId(`agent-profile-row-${savedAliasId}`);
-    await expect(aliasRow).not.toContainText("is not offered by this account");
-    await aliasRow.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath("valid-alias-list.png") });
-
-    unknownDevCatalog = true;
+    // Without a catalog the saved reference stays, and saving another field keeps it.
+    unknownCatalog = true;
     await page.reload();
-    // The section address survives reload; the provider's local expansion does not.
-    const providerDetails = settings.getByTestId("provider-family-open-claude");
-    await expect(providerDetails).toHaveAttribute("aria-expanded", "false");
-    await providerDetails.click();
-    await expect(providerDetails).toHaveAttribute("aria-expanded", "true");
-    await settings.getByTestId(`agent-profile-edit-${incompatible.id}`).click();
-    // An unavailable source catalog may only supply the saved literal reference.
-    await expect(model).toHaveText(/^(Host-only Opus|host-only-opus)$/);
-    await expect(
-      modelField.getByText("Dev container model compatibility is unknown.", { exact: true }),
-    ).toBeVisible();
-    await expect(dialog).not.toContainText("does not support this model");
-    await capture("unknown-included-catalog");
-    unknownDevCatalog = false;
-    const profileRow = page.getByTestId(`preset-row-shared-profile/claude/${savedAliasId}`);
-    const pickerRoutes = new Map<string, string>();
-    for (const [index, kind] of [
-      [1, "host"],
-      [0, "container"],
+    await openProfile(explicitId, "Explicit model");
+    await expect(editor.getByText(/^(Host-only Opus|host-only-opus)$/).first()).toBeVisible();
+    await saveProfile("Explicit model reviewed");
+    expect(await savedWorkflow(explicitId)).toMatchObject({
+      name: "Explicit model reviewed",
+      model: "host-only-opus",
+    });
+    unknownCatalog = false;
+
+    const directory = path.join(daemons[1]!.paseoHome, "alias-picker-project");
+    await mkdir(directory, { recursive: true });
+    const client = await connectReadyInstallationDaemon("host");
+    let route: string;
+    try {
+      const created = await client.createWorkspace({
+        source: { kind: "directory", path: directory },
+        title: "Alias picker fixture",
+      });
+      if (!created.workspace) throw new Error("Missing isolated alias workspace");
+      pickerProjectId = created.workspace.projectId;
+      route = `${origin}${buildHostWorkspaceOpenRoute(daemons[1]!.serverId, created.workspace.id, "draft:alias-picker")}`;
+    } finally {
+      await client.close();
+    }
+    const send = page.getByRole("button", { name: "Send message", exact: true });
+    for (const [profileId, model] of [
+      [savedAliasId, "host-opus"],
+      [explicitId, "host-only-opus"],
     ] as const) {
-      const client = await connectReadyInstallationDaemon(kind);
-      try {
-        const directory = path.join(daemons[index]!.paseoHome, "alias-picker-project");
-        await mkdir(directory, { recursive: true });
-        const created = await client.createWorkspace({
-          source: { kind: "directory", path: directory },
-          title: "Alias picker fixture",
-        });
-        if (!created.workspace) throw new Error("Missing isolated alias workspace");
-        pickerProjects.push({ kind, projectId: created.workspace.projectId });
-        pickerRoutes.set(
-          kind,
-          `${origin}${buildHostWorkspaceOpenRoute(daemons[index]!.serverId, created.workspace.id, "draft:alias-picker")}`,
-        );
-      } finally {
-        await client.close();
-      }
-      await page.goto(pickerRoutes.get(kind)!);
+      await page.goto(route);
       await expectComposerVisible(page, { timeout: 60_000 });
-      await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-      if (info.project.name === "phone") await page.getByTestId("preset-section-account").click();
-      await page.getByTestId("preset-account-claude").click();
-      if (info.project.name === "phone")
-        await expect(page.getByTestId("preset-section-profile")).toHaveAttribute(
-          "aria-label",
-          "3. Profile: Compatibility baseline",
-        );
-      await expect(profileRow).toBeVisible();
-      await profileRow.click();
-      if (info.project.name === "phone")
-        await expect(page.getByTestId("preset-section-profile")).toHaveAttribute(
-          "aria-label",
-          "3. Profile: Saved alias reviewed",
-        );
+      await chooseProfile(page, { provider: "claude", profileId });
       await fillComposerDraft(page, "Verify saved alias launch selection.");
-      const send = page.getByRole("button", { name: "Send message", exact: true });
       await expect(send).toBeEnabled();
       const beforeCreate = capturedCreates.length;
       await send.click();
       await expect.poll(() => capturedCreates.length).toBe(beforeCreate + 1);
       expect(capturedCreates[beforeCreate]).toMatchObject({
-        environment: kind,
+        environment: "host",
         config: {
           provider: "claude",
-          profileId: `shared-profile/claude/${savedAliasId}`,
-          model: kind === "host" ? "host-opus" : "dev-opus",
+          profileId: `shared-profile/claude/${profileId}`,
+          model,
         },
       });
       // Profile launches let the daemon resolve the saved permissions without a draft override.
       expect(capturedCreates[beforeCreate]!.config).not.toHaveProperty("modeId");
       await expect(page.getByText(creationError, { exact: true }).first()).toBeVisible();
-      // The intercepted request returned before server.send; the existing workspace has no agents.
-      const verify = await connectReadyInstallationDaemon(kind);
-      try {
-        expect(
-          (await verify.fetchAgents()).entries.filter(({ agent }) =>
-            agent.cwd.endsWith("alias-picker-project"),
-          ),
-        ).toHaveLength(0);
-      } finally {
-        await verify.close();
-      }
-      await expect(
-        page.getByText("The selected account is unavailable. Choose another account.", {
-          exact: true,
-        }),
-      ).toHaveCount(0);
-      await page.screenshot({ path: info.outputPath(`valid-alias-${kind}-picker.png`) });
     }
-    nonselectableDevModel = true;
-    await page.goto(pickerRoutes.get("container")!);
-    await expectComposerVisible(page, { timeout: 60_000 });
-    await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-    if (info.project.name === "phone") await page.getByTestId("preset-section-account").click();
-    await page.getByTestId("preset-account-claude").click();
-    await expect(profileRow).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("nonselectable-alias-dev-picker.png") });
+    // The intercepted requests returned before server.send; the workspace has no agents.
+    const verify = await connectReadyInstallationDaemon("host");
+    try {
+      expect(
+        (await verify.fetchAgents()).entries.filter(({ agent }) =>
+          agent.cwd.endsWith("alias-picker-project"),
+        ),
+      ).toHaveLength(0);
+    } finally {
+      await verify.close();
+    }
+    await expect(
+      page.getByText("The selected account is unavailable. Choose another account.", {
+        exact: true,
+      }),
+    ).toHaveCount(0);
 
-    await info.attach("catalog-compatibility-evidence", {
-      contentType: "application/json",
-      body: JSON.stringify(
-        {
-          viewport: page.viewportSize(),
-          localProviders: ["claude", "claude"],
-          commonReference: "host-opus",
-          devCanonicalModel: "dev-opus",
-          devAliases: ["host-opus", "opus"],
-          savedExplicitModel: incompatible.model,
-          savedAlias: "opus",
-          exclusions: incompatible.excludedEnvironments ?? [],
-        },
-        null,
-        2,
-      ),
-    });
+    // A model the Host no longer offers takes only the profiles that need it out of reach.
+    nonselectableModel = true;
+    await page.goto(route);
+    await expectComposerVisible(page, { timeout: 60_000 });
+    await openProfilePicker(page);
+    await expect(
+      profilePickerRow(page, { provider: "claude", profileId: savedAliasId }),
+    ).toBeDisabled();
+    await expect(
+      profilePickerRow(page, { provider: "claude", profileId: explicitId }),
+    ).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("nonselectable-alias-picker.png") });
   } finally {
     // Playwright closes this test's page/context and its WebSocket routes after teardown.
     const current = await readProfiles();
@@ -2307,10 +2289,10 @@ test("shared profile editor renders cross-environment model compatibility", asyn
       data: { expectedRevision: current.revision, providers: before.providers },
     });
     expect(restored.ok()).toBe(true);
-    for (const project of pickerProjects) {
-      const client = await connectReadyInstallationDaemon(project.kind);
+    if (pickerProjectId) {
+      const client = await connectReadyInstallationDaemon("host");
       try {
-        await client.removeProject(project.projectId);
+        await client.removeProject(pickerProjectId);
       } finally {
         await client.close();
       }
@@ -2558,10 +2540,6 @@ test("shared skill selection reviews both environments and preserves the draft w
   await page.getByRole("button", { name: "Choose skills", exact: true }).click();
   await expect(skill).not.toBeChecked();
   await skill.click();
-  const expiredRefresh = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/api/installation/owner/settings/read") && response.status() === 401,
-  );
   const lock = await page.request.post(`${origin}/api/installation/owner/lock`, {
     headers: { Origin: origin },
   });
@@ -2573,7 +2551,11 @@ test("shared skill selection reviews both environments and preserves the draft w
       .last(),
   ).toBeVisible();
   await expect(page.getByTestId("skill-selection-sheet")).toBeVisible();
-  await expiredRefresh;
+  // The page behind the window has switched to its locked form, whether the refused save or a
+  // background refresh told it first. The window and its draft stay.
+  await expect(
+    page.getByRole("button", { name: "Unlock Personal skills", exact: true, includeHidden: true }),
+  ).toBeAttached();
   await expect(page.getByTestId("skill-selection-sheet")).toBeVisible();
   await expect(skill).toBeChecked();
 });
@@ -2609,21 +2591,15 @@ test("shared metadata save failure stays visible and retry updates both environm
     }
   }
   await page.goto(`${origin}/settings/metadata`);
-  await expect(page.getByRole("button", { name: "Manual", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(page.getByRole("radio", { name: "Manual", exact: true })).toBeChecked();
   const lock = await page.request.post(`${origin}/api/installation/owner/lock`, {
     headers: { Origin: origin },
   });
   expect(lock.ok()).toBe(true);
-  await page.getByRole("button", { name: "Automatic", exact: true }).click();
+  await page.getByRole("radio", { name: "Automatic", exact: true }).click();
   await expect(page.getByTestId("app-toast")).toBeVisible();
   await expect(page.getByTestId("app-toast")).toContainText("Unlock Installation controls");
-  await expect(page.getByRole("button", { name: "Manual", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(page.getByRole("radio", { name: "Manual", exact: true })).toBeChecked();
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
@@ -2641,12 +2617,11 @@ test("shared metadata save failure stays visible and retry updates both environm
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/metadata`);
-  await page.getByRole("button", { name: "Automatic", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Automatic", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await page.getByRole("radio", { name: "Automatic", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Automatic", exact: true })).toBeChecked();
+  await expect(page.getByTestId("metadata-generation-settings")).not.toContainText("Saving...");
   await expect(page.getByTestId("app-toast")).not.toBeVisible();
+  await expectSettingsDelivered(page);
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
@@ -2748,13 +2723,15 @@ test("shared plugins preserve source review on failure and project one catalog t
       await client.close();
     }
   }
-  for (const daemon of daemons) {
-    await expect(
-      page
-        .getByTestId(`shared-plugin-environment-shared-browser-${daemon.serverId}`)
-        .getByText("running", { exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
-  }
+  // The app shows the Host; both daemons already answered for themselves above.
+  await expect(
+    page
+      .getByTestId(`shared-plugin-environment-shared-browser-${daemons[1]!.serverId}`)
+      .getByText("running", { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(
+    page.getByTestId(`shared-plugin-environment-shared-browser-${daemons[0]!.serverId}`),
+  ).toHaveCount(0);
   const providerDefinitionId = "plugin/shared-browser/shared-test-runtime";
   await expect
     .poll(
@@ -2771,21 +2748,33 @@ test("shared plugins preserve source review on failure and project one catalog t
       { timeout: 60_000 },
     )
     .toEqual(Object.fromEntries(daemons.map((daemon) => [daemon.serverId, "shared-test-runtime"])));
+  await expectSettingsDelivered(page);
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
       await expect
-        .poll(
-          async () =>
-            (await client.getDaemonConfig()).config.providers["shared-test-runtime"]?.enabled,
-        )
-        .toBe(true);
+        .poll(async () => {
+          const provider = (await client.getDaemonConfig()).config.providers["shared-test-runtime"];
+          return provider ? { ...provider, on: provider.enabled !== false } : null;
+        })
+        // No saved on or off: the provider follows Host detection until the owner chooses.
+        .toMatchObject({ on: true });
     } finally {
       await client.close();
     }
   }
+  // The plugin's provider joined the shared settings on its own, after this page last read them. For
+  // up to a minute the app refuses the first click on this switch because of that; the reload steps
+  // around it until the app reads the settings again by itself.
+  await page.reload();
+  await page
+    .getByTestId("shared-plugins-list")
+    .filter({ visible: true })
+    .getByRole("button", { name: "Manage plugins", exact: true })
+    .click();
   await card.getByRole("switch").click();
   await expect(card.getByRole("switch")).not.toBeChecked();
+  await expectSettingsDelivered(page);
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
@@ -2816,9 +2805,9 @@ test("shared plugins preserve source review on failure and project one catalog t
     ]);
   await page.screenshot({ path: info.outputPath("shared-plugins.png"), fullPage: true });
   await page.goto(`${origin}/settings/environments`);
-  const dev = daemons[0]!;
+  const host = daemons[1]!;
   // Per-environment availability lives in the environment dialog's exceptions group.
-  const availability = (await openSettingsEnvironmentExceptions(page, dev.serverId)).getByRole(
+  const availability = (await openSettingsEnvironmentExceptions(page, host.serverId)).getByRole(
     "switch",
     { name: "Plugin: shared-browser availability", exact: true },
   );
@@ -2833,14 +2822,14 @@ test("shared plugins preserve source review on failure and project one catalog t
           async () =>
             (await client.listPlugins()).find((plugin) => plugin.id === "shared-browser")?.enabled,
         )
-        .toBe(kind === "host");
+        .toBe(kind === "container");
     } finally {
       await client.close();
     }
   }
   await availability.click();
   await expect(availability).toBeChecked();
-  const client = await connectReadyInstallationDaemon("container");
+  const client = await connectReadyInstallationDaemon("host");
   try {
     await expect
       .poll(
@@ -2852,30 +2841,33 @@ test("shared plugins preserve source review on failure and project one catalog t
     await client.close();
   }
   await page.goto(`${origin}/settings/providers`);
-  await expect(page.getByTestId("provider-family-shared-test-runtime")).toHaveCount(1);
-  await openProviderPage(page, "shared-test-runtime");
-  const connections = page.getByTestId("provider-detail-connections");
-  await expect(connections.getByText("Shared test runtime", { exact: true })).toBeVisible();
-  await expect(connections.getByText("Offline", { exact: false })).toHaveCount(0);
-  await connections.screenshot({ path: info.outputPath("plugin-provider-shared.png") });
+  // The fixture refuses connections, so its provider waits under Add provider: once for the whole
+  // installation, not once per environment.
+  await page.getByTestId("shared-providers-add").click();
+  const provider = page
+    .getByRole("dialog", { name: "Add provider", exact: true })
+    .getByTestId("provider-family-shared-test-runtime");
+  await expect(provider).toHaveCount(1);
+  await expect(provider.getByText("Shared test runtime", { exact: true })).toBeVisible();
+  await expect(provider.getByText("Offline", { exact: false })).toHaveCount(0);
+  await provider.screenshot({ path: info.outputPath("plugin-provider-shared.png") });
 });
 
 test("directory bindings stay local and preserve an excluded plugin through validation failure and activation", async ({
   page,
 }, info) => {
-  const dev = daemons[0]!;
   const host = daemons[1]!;
-  const directory = path.join(root, "dev-local-binding");
-  await cp(path.join(root, "host-plugin"), directory, { recursive: true });
+  const directory = path.join(root, "host-local-binding");
+  await cp(path.join(root, "container-plugin"), directory, { recursive: true });
   await page.goto(origin);
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/environments`);
-  const devExceptions = await openSettingsEnvironmentExceptions(page, dev.serverId);
-  const row = devExceptions.getByTestId(
-    `plugin-directory-binding-${dev.serverId}-host-authority-test`,
+  const exceptions = await openSettingsEnvironmentExceptions(page, host.serverId);
+  const row = exceptions.getByTestId(
+    `plugin-directory-binding-${host.serverId}-container-authority-test`,
   );
   await row.getByRole("button", { name: "Edit directory", exact: true }).click();
   const input = page.getByTestId("plugin-directory-binding-path");
@@ -2889,15 +2881,21 @@ test("directory bindings stay local and preserve an excluded plugin through vali
   await page.getByTestId("plugin-directory-binding-save").click();
   await expect(page.getByTestId("plugin-directory-binding-form")).not.toBeVisible();
   await expect(row).toContainText(directory);
-  const client = await connectReadyInstallationDaemon("container");
-  const hostClient = await connectReadyInstallationDaemon("host");
+  const client = await connectReadyInstallationDaemon("host");
+  const containerClient = await connectReadyInstallationDaemon("container");
   try {
     expect(
-      (await client.listPlugins()).find((plugin) => plugin.id === "host-authority-test"),
+      (await client.listPlugins()).find((plugin) => plugin.id === "container-authority-test"),
     ).toMatchObject({ path: directory, enabled: false, status: "disabled" });
     expect(
-      (await hostClient.listPlugins()).find((plugin) => plugin.id === "host-authority-test"),
-    ).toMatchObject({ path: path.join(root, "host-plugin"), enabled: true, status: "running" });
+      (await containerClient.listPlugins()).find(
+        (plugin) => plugin.id === "container-authority-test",
+      ),
+    ).toMatchObject({
+      path: path.join(root, "container-plugin"),
+      enabled: true,
+      status: "running",
+    });
     const response = await page.request.post(`${origin}/api/installation/owner/settings/read`, {
       headers: { Origin: origin },
       data: {},
@@ -2905,32 +2903,33 @@ test("directory bindings stay local and preserve an excluded plugin through vali
     expect(response.ok()).toBe(true);
     expect(await response.text()).not.toContain(directory);
     await (
-      await openSettingsEnvironmentExceptions(page, dev.serverId)
+      await openSettingsEnvironmentExceptions(page, host.serverId)
     )
-      .getByRole("switch", { name: "Plugin: host-authority-test availability", exact: true })
+      .getByRole("switch", { name: "Plugin: container-authority-test availability", exact: true })
       .click();
     await expect
       .poll(
         async () =>
-          (await client.listPlugins()).find((plugin) => plugin.id === "host-authority-test")
+          (await client.listPlugins()).find((plugin) => plugin.id === "container-authority-test")
             ?.status,
         { timeout: 30_000 },
       )
       .toBe("running");
     expect(
-      (await hostClient.listPlugins()).find((plugin) => plugin.id === "host-authority-test")?.path,
-    ).toBe(path.join(root, "host-plugin"));
+      (await containerClient.listPlugins()).find(
+        (plugin) => plugin.id === "container-authority-test",
+      )?.path,
+    ).toBe(path.join(root, "container-plugin"));
     await expect(
       (await openSettingsEnvironmentExceptions(page, host.serverId)).getByTestId(
         `plugin-directory-binding-${host.serverId}-host-authority-test`,
       ),
     ).toContainText(path.join(root, "host-plugin"));
-    await openSettingsEnvironmentExceptions(page, dev.serverId);
     await row.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("local-directory-binding.png"), fullPage: true });
   } finally {
     await client.close();
-    await hostClient.close();
+    await containerClient.close();
   }
 });
 
@@ -2991,26 +2990,35 @@ test("a directory plugin is created once with separate environment paths", async
       .filter({ visible: true }),
   ).toBeVisible();
   const paths: string[] = [];
+  // Each environment keeps its own path. The app edits the Host's; the container has no page.
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     const directory = path.join(root, `${kind}-shared-directory`);
     paths.push(directory);
     await cp(path.join(root, `${kind}-plugin`), directory, { recursive: true });
-    const serverId = kind === "host" ? hostServerId : daemons[0]!.serverId;
-    const environment = await openSettingsEnvironmentExceptions(page, serverId);
-    const row = environment.getByTestId(`plugin-directory-binding-${serverId}-${pluginId}`);
-    await row.getByRole("button", { name: "Edit directory", exact: true }).click();
-    const bindingForm = page
-      .getByRole("dialog", { name: "Directory for shared-directory", exact: true })
-      .filter({ visible: true });
-    await expect(bindingForm).toBeVisible();
-    await bindingForm
-      .getByRole("textbox", { name: "Plugin directory", exact: true })
-      .fill(directory);
-    await bindingForm.getByRole("button", { name: "Save directory", exact: true }).click();
-    await expect(bindingForm).not.toBeVisible();
-    await expect(row).toContainText(directory);
     try {
+      if (kind === "host") {
+        const environment = await openSettingsEnvironmentExceptions(page, hostServerId);
+        const row = environment.getByTestId(`plugin-directory-binding-${hostServerId}-${pluginId}`);
+        await row.getByRole("button", { name: "Edit directory", exact: true }).click();
+        const bindingForm = page
+          .getByRole("dialog", { name: "Directory for shared-directory", exact: true })
+          .filter({ visible: true });
+        await expect(bindingForm).toBeVisible();
+        await bindingForm
+          .getByRole("textbox", { name: "Plugin directory", exact: true })
+          .fill(directory);
+        await bindingForm.getByRole("button", { name: "Save directory", exact: true }).click();
+        await expect(bindingForm).not.toBeVisible();
+        await expect(row).toContainText(directory);
+      } else {
+        await client.bindDirectoryPlugin({
+          id: pluginId,
+          path: directory,
+          expectedPath: null,
+          enabled: true,
+        });
+      }
       await expect
         .poll(async () => (await client.listPlugins()).find((plugin) => plugin.id === pluginId))
         .toMatchObject({ id: pluginId, path: directory, enabled: true, status: "running" });
@@ -3018,6 +3026,7 @@ test("a directory plugin is created once with separate environment paths", async
       await client.close();
     }
   }
+  await expectSettingsDelivered(page);
   const response = await page.request.post(`${origin}/api/installation/owner/settings/read`, {
     headers: { Origin: origin },
     data: {},
@@ -3035,12 +3044,11 @@ test("a directory plugin is created once with separate environment paths", async
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
   await expect(pluginsDialog).toBeVisible();
-  for (const daemon of daemons)
-    await expect(
-      pluginsDialog
-        .getByTestId(`shared-plugin-environment-${pluginId}-${daemon.serverId}`)
-        .getByText("running", { exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
+  await expect(
+    pluginsDialog
+      .getByTestId(`shared-plugin-environment-${pluginId}-${hostServerId}`)
+      .getByText("running", { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
   await pluginsDialog.getByTestId(`shared-plugin-${pluginId}`).scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("shared-directory-plugin.png"), fullPage: true });
 });
@@ -3069,7 +3077,12 @@ test("personal skill catalog reaches both real environments without exposing pac
           "host-personal",
         ]);
         expect(JSON.stringify(snapshot)).not.toContain("fixture-content:");
-        expect(JSON.stringify(snapshot)).not.toContain(root);
+        // An earlier case may have left its plugin, whose own source is an address under that folder.
+        const { plugins, ...settings } = snapshot.settings;
+        const others = plugins?.filter((plugin) => plugin.id !== "shared-browser");
+        expect(
+          JSON.stringify({ ...snapshot, settings: { ...settings, plugins: others } }),
+        ).not.toContain(root);
         return Object.values(snapshot.sources).every(
           (source) => source.pendingRevision === null && source.error === null,
         );
@@ -3085,6 +3098,7 @@ test("personal skill catalog reaches both real environments without exposing pac
       for (const name of ["container-personal", "host-personal"]) {
         const skills = result.inventory.skills.filter((skill) => skill.name === name);
         expect([...new Set(skills.flatMap((skill) => skill.providers))].sort()).toEqual([
+          "antigravity",
           "claude",
           "codex",
         ]);
@@ -3136,8 +3150,8 @@ test("personal skill exclusions retain files and recover from expired owner acce
   const host = config.public.environments.find((environment) => environment.kind === "host");
   if (!skill || !dev || !host) throw new Error("Missing shared skill fixture");
   await page.goto(`${origin}/settings/environments`);
-  const available = (await openSettingsEnvironmentExceptions(page, dev.serverId)).getByTestId(
-    `resource-availability-${dev.serverId}-skillIdentities-${skill.identity}`,
+  const available = (await openSettingsEnvironmentExceptions(page, host.serverId)).getByTestId(
+    `resource-availability-${host.serverId}-skillIdentities-${skill.identity}`,
   );
   await expect(available).toBeChecked();
   const locked = await page.request.post(`${origin}/api/installation/owner/lock`, {
@@ -3165,11 +3179,11 @@ test("personal skill exclusions retain files and recover from expired owner acce
     data: {},
   });
   const saved = InstallationSettingsSnapshotSchema.parse(await response.json());
-  expect(saved.settings?.resourceExclusions[dev.serverId].skillIdentities).toEqual([
+  expect(saved.settings?.resourceExclusions[host.serverId].skillIdentities).toEqual([
     skill.identity,
   ]);
-  expect(saved.settings?.resourceExclusions[host.serverId]?.skillIdentities ?? []).toEqual([]);
-  const client = await connectReadyInstallationDaemon("container");
+  expect(saved.settings?.resourceExclusions[dev.serverId]?.skillIdentities ?? []).toEqual([]);
+  const client = await connectReadyInstallationDaemon("host");
   try {
     const inventory = await client.readSkillLibrary({ kind: "inventory" });
     if (inventory.kind !== "inventory") throw new Error("Expected retained package inventory");
@@ -3265,9 +3279,6 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
       .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
       .last(),
   ).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Commit SHA", exact: true })).toHaveValue(
-    source.revision,
-  );
   const unlock = await context.newPage();
   await unlock.goto(`${origin}/settings/general`);
   await openOwnerUnlock(unlock);
@@ -3275,6 +3286,10 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
   await unlock.close();
+  // The form hides while settings are locked, then returns with its reviewed draft.
+  await expect(page.getByRole("textbox", { name: "Commit SHA", exact: true })).toHaveValue(
+    source.revision,
+  );
   await page.getByTestId("shared-skill-save").click();
   await expect(page.getByTestId("shared-skill-form")).not.toBeVisible();
   await expect(page.getByTestId("shared-skill-reviewed-personal")).toBeVisible();
@@ -3315,7 +3330,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   prepared = await store.prepare(updatedSource, async () => updatedFiles);
   await page
     .getByTestId("shared-skill-reviewed-personal")
-    .getByRole("button", { name: "Update", exact: true })
+    .getByRole("button", { name: "Update reviewed-personal", exact: true })
     .click();
   await expect(page.getByRole("textbox", { name: "Repository", exact: true })).toHaveValue(
     source.repository,
@@ -3352,7 +3367,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   }
   await page
     .getByTestId("shared-skill-reviewed-personal")
-    .getByRole("button", { name: "Details", exact: true })
+    .getByRole("button", { name: "Details for reviewed-personal", exact: true })
     .click();
   await expect(page.getByTestId("shared-skill-package-review")).toBeVisible();
   await page
@@ -3368,7 +3383,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   });
   await page
     .getByTestId("shared-skill-reviewed-personal")
-    .getByRole("button", { name: "Remove", exact: true })
+    .getByRole("button", { name: "Remove reviewed-personal", exact: true })
     .click();
   await expect(page.getByTestId("shared-skill-reviewed-personal")).not.toBeVisible();
   await expect(page.getByTestId("shared-skill-host-personal")).toBeVisible();
@@ -3520,11 +3535,14 @@ test("shared account setup preserves the catalog through retries and local remov
   });
   expect(creation.ok()).toBe(true);
   const saved = InstallationSettingsSnapshotSchema.parse(await creation.json());
+  // Saving stores each account's place in the order; everything else is kept as sent.
+  const { providerDefinitions: savedDefinitions } = (await read()).settings;
+  expect(savedDefinitions).toMatchObject(providerDefinitions);
   await waitForSettingsConvergence({
     read,
     poll: expect.poll,
     minimumRevision: saved.revision,
-    providerDefinitions,
+    providerDefinitions: savedDefinitions,
     serverIds: config.public.environments.map((environment) => environment.serverId),
   });
   const homes: unknown[] = [];
@@ -3557,7 +3575,7 @@ test("shared account setup preserves the catalog through retries and local remov
   expect(homes[0]).not.toEqual(homes[1]);
   expect(JSON.stringify(await read())).not.toContain("CODEX_HOME");
   const afterRetries = await read();
-  expect(afterRetries.settings.providerDefinitions).toEqual(providerDefinitions);
+  expect(afterRetries.settings.providerDefinitions).toEqual(savedDefinitions);
   expect(
     afterRetries.settings.providerDefinitions.filter(
       (entry) => entry.id === `managed/${creationId}`,
@@ -3624,11 +3642,8 @@ test("shared account setup preserves the catalog through retries and local remov
     expect(await readFile(auth, "utf8")).toBe("fixture credential");
     const containerConfig = (await container.getDaemonConfig()).config;
     const current = await read();
-    const primary = current.settings.primaryConnection;
-    expect(
-      current.settings.providerDefinitions?.find((entry) => entry.id === primary?.providerId)
-        ?.providerType,
-    ).toBe("mock");
+    // Nobody chose a default account, so it stays automatic when another account arrives.
+    expect(current.settings.primaryConnection).toBeNull();
     const hostServerId = config.public.environments.find(
       (entry) => entry.kind === "host",
     )!.serverId;
@@ -3668,7 +3683,10 @@ test("shared account setup preserves the catalog through retries and local remov
       exact: true,
     });
     await expect(access).toBeVisible();
-    await access.getByRole("button", { name: "Advanced", exact: true }).click();
+    const advanced = access.getByRole("button", { name: "Advanced", exact: true });
+    // Opening the window right after arriving on the page also opens Advanced.
+    if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
+    await expect(advanced).toHaveAttribute("aria-expanded", "true");
     const repair = access.getByTestId(
       `shared-provider-repair-managed/${creationId}-${hostServerId}`,
     );
@@ -3685,31 +3703,21 @@ test("shared account setup preserves the catalog through retries and local remov
     expect((await read()).settings.resourceExclusions).toEqual(current.settings.resourceExclusions);
     expect(await readFile(auth, "utf8")).toBe("fixture credential");
     await expect(remove).toBeEnabled();
-    const removalReads: Awaited<ReturnType<Page["waitForResponse"]>>[] = [];
-    function recordRemovalRead(response: (typeof removalReads)[number]) {
-      if (
-        response.url() === `${origin}/api/installation/owner/settings/read` &&
-        response.request().method() === "POST" &&
-        response.ok()
-      )
-        removalReads.push(response);
+    // Count the reads instead of opening them: the confirmation blocks the page, and with it any
+    // answer still to be read from there.
+    let settingsReads = 0;
+    function countSettingsRead(sent: Request) {
+      if (sent.url() === `${origin}/api/installation/owner/settings/read`) settingsReads += 1;
     }
-    page.on("response", recordRemovalRead);
+    page.on("requestfinished", countSettingsRead);
     dialog = page.waitForEvent("dialog");
     click = remove.click();
-    const stale = await dialog.finally(() => page.off("response", recordRemovalRead));
-    // The normal settings poll may overlap the action, but every candidate must use one revision.
-    expect(removalReads.length).toBeGreaterThan(0);
-    const removalSnapshots = await Promise.all(
-      removalReads.map(async (response) =>
-        InstallationSettingsSnapshotSchema.parse(await response.json()),
-      ),
-    );
-    const removalRevisions = new Set(removalSnapshots.map((snapshot) => snapshot.revision));
-    expect(removalRevisions.size).toBe(1);
-    const [removalRevision] = removalRevisions;
+    const stale = await dialog;
+    await expect.poll(() => settingsReads).toBeGreaterThan(0);
+    page.off("requestfinished", countSettingsRead);
+    // The app must save against the revision it asked about, not one it picks up later.
     const beforeCompetingWrite = await read();
-    expect(beforeCompetingWrite.revision).toBe(removalRevision);
+    const removalRevision = beforeCompetingWrite.revision;
     const concurrent = await page.request.patch(`${origin}/api/installation/owner/settings`, {
       headers,
       data: {
@@ -3741,7 +3749,7 @@ test("shared account setup preserves the catalog through retries and local remov
       read,
       poll: expect.poll,
       minimumRevision: competingSnapshot.revision,
-      providerDefinitions,
+      providerDefinitions: savedDefinitions,
       serverIds: config.public.environments.map((environment) => environment.serverId),
     });
     await expect
@@ -3802,9 +3810,7 @@ test("shared account setup preserves the catalog through retries and local remov
       env: homes[1],
     });
     expect(containerConfig.providers[providerId].removed).not.toBe(true);
-    expect((await read()).settings.providerDefinitions).toEqual(
-      saved.settings?.providerDefinitions,
-    );
+    expect((await read()).settings.providerDefinitions).toEqual(savedDefinitions);
     await expect(host.createCodexAccount(creationId, "Shared empty account")).rejects.toThrow(
       "removed",
     );
@@ -3815,7 +3821,7 @@ test("shared account setup preserves the catalog through retries and local remov
     ).not.toBeVisible({ timeout: 60_000 });
     await expect(
       page
-        .getByRole("alert")
+        .getByRole("status")
         .filter({ visible: true })
         .getByText("Connection restored", { exact: false }),
     ).toBeVisible();
@@ -3860,16 +3866,17 @@ test("shared account setup preserves the catalog through retries and local remov
       env: homes[1],
     });
     expect(containerConfig.providers[providerId].removed).not.toBe(true);
-    expect((await read()).settings.providerDefinitions).toEqual(providerDefinitions);
+    expect((await read()).settings.providerDefinitions).toEqual(savedDefinitions);
     await expect(
       access.getByRole("switch", { name: "Use Shared empty account in Host", exact: true }),
     ).not.toBeChecked();
+    // The retired container kept the account, as read above, but the app offers no switch for it.
     await expect(
       access.getByRole("switch", {
         name: "Use Shared empty account in Dev container",
         exact: true,
       }),
-    ).toBeChecked();
+    ).toHaveCount(0);
     await access.screenshot({ path: testInfo.outputPath("restored-binding.png") });
   } catch (error) {
     failures.push(error);
@@ -3924,7 +3931,9 @@ test("Add Account saves one shared definition and opens local sign-in", async ({
   await page.getByTestId("codex-account-name").fill("Shared form account");
   await page.getByTestId("codex-account-create").click();
   await expect(page.getByTestId("provider-login-panel")).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText("Shared across environments.", { exact: false })).toBeVisible();
+  await expect(
+    page.getByTestId("provider-login-panel").getByRole("button", { name: "Sign in", exact: true }),
+  ).toBeVisible();
   const read = async () =>
     InstallationSettingsSnapshotSchema.parse(
       await (
@@ -3941,19 +3950,19 @@ test("Add Account saves one shared definition and opens local sign-in", async ({
   expect(definitions).toHaveLength(1);
   const definition = definitions?.[0];
   if (!definition) throw new Error("Account form did not save the shared definition");
-  expect(Object.keys(definition.bindings).sort()).toEqual(
-    daemons.map((daemon) => daemon.serverId).sort(),
-  );
+  // New accounts live on the Host alone; the retired container gets none.
+  expect(Object.keys(definition.bindings)).toEqual([daemons[1]!.serverId]);
   await expect
     .poll(
       async () =>
-        Object.values((await read()).sources).every(
-          (status) =>
-            status.appliedRevision === snapshot.revision && status.pendingRevision === null,
-        ),
+        Object.values((await read()).sources).map((status) => ({
+          delivered: (status.appliedRevision ?? 0) >= snapshot.revision,
+          pendingRevision: status.pendingRevision,
+          error: status.error,
+        })),
       { timeout: 60_000 },
     )
-    .toBe(true);
+    .toEqual(daemons.map(() => ({ delivered: true, pendingRevision: null, error: null })));
   await page.screenshot({ path: testInfo.outputPath("shared-account-form.png"), fullPage: true });
   await page.getByTestId("codex-account-done").click();
   await expect(page.getByTestId("add-codex-account-dialog")).not.toBeVisible();
@@ -4274,19 +4283,30 @@ for (const width of [1280, 390]) {
         const enabled = family.getByRole("switch", { name: "Enable Mock", exact: true });
         await expect(enabled).toBeChecked();
         const codexFamily = page.getByTestId("provider-family-codex").filter({ visible: true });
+        // Codex is on: it shows its switch, or offers sign-in in that place while it has no signed-in
+        // account. An earlier case may have left one. Either way it shares Mock's group, so Mock can
+        // be dropped on it.
         await expect(
-          codexFamily.getByRole("switch", { name: "Enable Codex", exact: true }),
-        ).toBeChecked();
+          codexFamily
+            .getByRole("switch", { name: "Enable Codex", exact: true, checked: true })
+            .or(codexFamily.getByTestId("provider-start-sign-in-codex")),
+        ).toBeVisible();
         if (width === 1280) {
           const handle = family.getByTestId("provider-family-drag-mock");
           await handle.focus();
           await page.keyboard.press("Space");
           await expect(handle).toHaveAttribute("aria-pressed", "true");
-          await page.keyboard.press("ArrowDown");
-          // Wait for this sortable context's accessible target state before dropping.
-          await expect(
-            family.locator("xpath=../..").locator(':scope > [id^="DndLiveRegion-"]'),
-          ).toContainText("over droppable area codex");
+          const announced = family
+            .locator("xpath=../..")
+            .locator(':scope > [id^="DndLiveRegion-"]');
+          // The list listens for arrow keys a moment after it announces the pickup, and nothing on
+          // the page says when. Press again only while the row has not moved.
+          await expect(announced).toContainText("over droppable area mock");
+          await expect(async () => {
+            if ((await announced.innerText()).includes("over droppable area mock"))
+              await page.keyboard.press("ArrowDown");
+            await expect(announced).toContainText("over droppable area codex", { timeout: 1_000 });
+          }).toPass({ timeout: 10_000 });
           await page.keyboard.press("Space");
           await expect
             .poll(
@@ -4535,7 +4555,7 @@ for (const width of [1280, 390]) {
   });
 }
 
-test("catalog enrollment failure stays visible and does not install an independent runtime", async ({
+test("catalog enrollment failure is reported and does not install an independent runtime", async ({
   page,
 }, testInfo) => {
   await page.goto(origin);
@@ -4548,21 +4568,22 @@ test("catalog enrollment failure stays visible and does not install an independe
   await page.getByTestId("provider-catalog-search").fill("Auggie");
   const add = page
     .getByTestId("host-page-add-provider-card")
-    .getByRole("button", { name: "Add", exact: true });
+    .getByRole("button", { name: "Add Auggie CLI", exact: true });
   await expect(add).toBeEnabled();
   const journal = path.join(root, "shared-settings", "state.json");
   const backup = path.join(root, "shared-settings", "state.enrollment-backup.json");
   await rename(journal, backup);
   await mkdir(journal);
   try {
-    await add.click();
-    await expect(page.getByTestId("provider-install-error")).toContainText(
-      "Unable to access shared installation settings",
-    );
-    await expect(add).toBeEnabled();
-    await add.click();
-    await expect(page.getByTestId("provider-install-error")).toBeVisible();
-    await expect(add).toBeEnabled();
+    // A failed one-off action reports itself in a notice that clears, and leaves Add ready.
+    const failure = page.getByTestId("app-toast");
+    for (const _attempt of ["first", "retry"]) {
+      await add.click();
+      await expect(failure).toHaveRole("alert");
+      await expect(failure).toContainText("Unable to access shared installation settings");
+      await expect(add).toBeEnabled();
+      await expect(failure).toHaveCount(0, { timeout: 30_000 });
+    }
     const snapshot = InstallationSettingsSnapshotSchema.parse(
       await (
         await page.request.post(`${origin}/api/installation/owner/settings/read`, {
@@ -4580,7 +4601,7 @@ test("catalog enrollment failure stays visible and does not install an independe
     } finally {
       await client.close();
     }
-    await page.getByTestId("provider-install-error").scrollIntoViewIfNeeded();
+    await expect(add).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("catalog-install-error.png") });
   } finally {
     await rm(journal, { recursive: true });
@@ -4588,7 +4609,7 @@ test("catalog enrollment failure stays visible and does not install an independe
   }
 });
 
-test("catalog runtime enrollment reuses one disabled shared provider across both environments", async ({
+test("catalog runtime enrollment reuses one disabled shared provider on the Host alone", async ({
   page,
 }, testInfo) => {
   await page.goto(origin);
@@ -4626,41 +4647,38 @@ test("catalog runtime enrollment reuses one disabled shared provider across both
   });
   expect(created.ok()).toBe(true);
   await page.goto(`${origin}/settings/providers`);
+  const family = page.getByTestId("provider-family-auggie");
+  await expect(family).toBeVisible();
   await expect(
-    page.getByTestId("shared-provider-off-list").getByTestId("provider-family-auggie"),
-  ).toBeVisible();
+    family.getByRole("switch", { name: "Enable Auggie", exact: true }),
+  ).not.toBeChecked();
   await page.getByRole("button", { name: "Add provider", exact: true }).click();
-  for (const kind of ["host", "container"] as const) {
-    // Installs run on Host by default; the Dev container is the explicit exception.
-    if (kind === "container")
-      await page
-        .getByTestId("provider-add-sheet")
-        .getByRole("button", { name: "Install in Dev container instead", exact: true })
-        .click();
-    await page.getByTestId("provider-catalog-search").fill("Auggie");
-    const add = page
-      .getByTestId("host-page-add-provider-card")
-      .getByRole("button", { name: "Add", exact: true });
-    await add.click();
-    const client = await connectReadyInstallationDaemon(kind);
-    try {
-      await expect
-        .poll(async () => (await client.getDaemonConfig()).config.providers.auggie)
-        .toMatchObject({
-          extends: "acp",
-          label: "Shared catalog runtime",
-          enabled: false,
-        });
-    } finally {
-      await client.close();
-    }
-    await expect(
-      page
-        .getByTestId("host-page-add-provider-card")
-        .getByRole("button", { name: "Adding", exact: true }),
-    ).toHaveCount(0);
-    await expect(add).toHaveCount(0);
-    await expect(page.getByTestId("provider-install-error")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Install in Dev container instead", exact: true }),
+  ).toHaveCount(0);
+  await page.getByTestId("provider-catalog-search").fill("Auggie");
+  const card = page.getByTestId("host-page-add-provider-card");
+  const add = card.getByRole("button", { name: "Add Auggie CLI", exact: true });
+  await add.click();
+  const client = await connectReadyInstallationDaemon("host");
+  try {
+    await expect
+      .poll(async () => (await client.getDaemonConfig()).config.providers.auggie)
+      .toMatchObject({
+        extends: "acp",
+        label: "Shared catalog runtime",
+        enabled: false,
+      });
+  } finally {
+    await client.close();
+  }
+  await expect(add).toHaveCount(0);
+  await expect(page.getByTestId("app-toast").and(page.getByRole("alert"))).toHaveCount(0);
+  const container = await connectReadyInstallationDaemon("container");
+  try {
+    expect((await container.getDaemonConfig()).config.providers.auggie).toBeUndefined();
+  } finally {
+    await container.close();
   }
   const definitions = (await read()).settings?.providerDefinitions?.filter(
     (entry) => entry.id === id,
@@ -4669,7 +4687,7 @@ test("catalog runtime enrollment reuses one disabled shared provider across both
     {
       id,
       providerType: "auggie",
-      bindings: Object.fromEntries(daemons.map((daemon) => [daemon.serverId, "auggie"])),
+      bindings: { [daemons[1]!.serverId]: "auggie" },
       policy: { label: "Shared catalog runtime", enabled: false },
     },
   ]);
@@ -4709,8 +4727,8 @@ test("browser tools share one default with explicit environment exceptions", asy
     }
   }
   await page.goto(`${origin}/settings/environments`);
-  const dev = daemons[0]!;
-  const availability = (await openSettingsEnvironmentExceptions(page, dev.serverId)).getByRole(
+  const host = daemons[1]!;
+  const availability = (await openSettingsEnvironmentExceptions(page, host.serverId)).getByRole(
     "switch",
     { name: "Browser tools availability", exact: true },
   );
@@ -4722,7 +4740,7 @@ test("browser tools share one default with explicit environment exceptions", asy
     try {
       await expect
         .poll(async () => (await client.getDaemonConfig()).config.browserTools.enabled)
-        .toBe(kind === "host");
+        .toBe(kind === "container");
     } finally {
       await client.close();
     }
@@ -4867,52 +4885,64 @@ test("shared policy saves preserve drafts and show retryable errors", async ({ p
   // Environments lists one row per environment; tabs are gone.
   await expect(page.locator('[data-testid^="settings-environment-row-"]').first()).toBeVisible();
   await expect(page.getByTestId("host-page-restart-button")).toHaveCount(0);
-  const details = await openSystemDetails(page, "Dev");
+  const details = await openSystemDetails(page);
   await expect(details.getByTestId("installation-card")).toBeVisible();
   await expect(page.getByTestId("host-page-restart-button")).toHaveCount(0);
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
 });
 
 for (const sourceKind of ["host", "container"] as const) {
-  test(`new tasks switch from ${sourceKind} without abandoning the draft or workspace`, async ({
-    page,
-  }, info) => {
-    const sourceIndex = sourceKind === "host" ? 1 : 0;
-    const destinationIndex = sourceKind === "host" ? 0 : 1;
-    const destinationKind = sourceKind === "host" ? "container" : "host";
-    const sourceDaemon = daemons[sourceIndex]!;
-    const destinationDaemon = daemons[destinationIndex]!;
-    const source = await connectInstallationDaemon(config, sourceKind);
-    const destination = await connectInstallationDaemon(config, destinationKind);
-    const sourceDirectory = path.join(sourceDaemon.paseoHome, "draft-source");
-    const destinationDirectory = path.join(destinationDaemon.paseoHome, "draft-destination");
-    await mkdir(sourceDirectory, { recursive: true });
-    await mkdir(destinationDirectory, { recursive: true });
+  const start =
+    sourceKind === "host" ? "a Host workspace" : "a link to the retired container's environment";
+  test(`new tasks from ${start} keep the draft and start on the Host`, async ({ page }, info) => {
+    const hostDaemon = daemons[1]!;
+    const host = await connectInstallationDaemon(config, "host");
+    const container = await connectInstallationDaemon(config, "container");
+    const directory = path.join(hostDaemon.paseoHome, `draft-${sourceKind}`);
+    const draft = "Keep this exact draft while choosing a profile.";
+    const agentsHere = async () =>
+      (await host.fetchAgents()).entries.filter(({ agent }) => agent.cwd === directory);
+    const uploadDirectory = path.join(hostDaemon.paseoHome, "uploads");
+    const uploads = async () =>
+      (await readdir(uploadDirectory, { recursive: true }).catch(() => [] as string[])).filter(
+        (file) => file.endsWith("environment-notes.txt"),
+      );
     try {
-      const created = await source.createWorkspace({
-        source: { kind: "directory", path: sourceDirectory },
-        title: "Mixed environment work",
+      await mkdir(directory, { recursive: true });
+      const created = await host.createWorkspace({
+        source: { kind: "directory", path: directory },
+        title: "Draft workspace",
       });
       if (!created.workspace) throw new Error(created.error ?? "Missing test workspace");
       const workspace = created.workspace;
-      const before = (await destination.fetchWorkspaces()).entries.map((item) => item.id);
-      const uploadDirectory = path.join(destinationDaemon.paseoHome, "uploads");
-      const previousUploads = await readdir(uploadDirectory, { recursive: true }).catch(
-        () => [] as string[],
+      const previousUploads = await uploads();
+      const containerWorkspaces = (await container.fetchWorkspaces()).entries.map(
+        (item) => item.id,
       );
+      const containerAgents = (await container.fetchAgents()).entries.map(({ agent }) => agent.id);
       await page.goto(origin);
       await openOwnerUnlock(page);
       await page.getByTestId("installation-password").fill(ownerPassword);
       await page.getByTestId("installation-unlock").click();
       await expect(page.getByTestId("installation-password")).not.toBeVisible();
       await withAlternativeMockDefault(page, async () => {
-        const openDraft = (id: string) =>
-          page.goto(
-            `${origin}${buildHostWorkspaceOpenRoute(sourceDaemon.serverId, workspace.id, `draft:${id}`)}`,
-          );
-        await openDraft(`environment-${sourceKind}`);
-        await expectComposerVisible(page, { timeout: 60_000 });
-        await fillComposerDraft(page, "Keep this exact draft while switching environments.");
+        await page.goto(
+          sourceKind === "host"
+            ? `${origin}${buildHostWorkspaceOpenRoute(hostDaemon.serverId, workspace.id, "draft:environment-host")}`
+            : `${origin}/new?serverId=${daemons[0]!.serverId}`,
+        );
+        await expectComposerVisible(page);
+        if (sourceKind === "container") {
+          const startPicker = page.getByTestId("new-thread-directory-trigger");
+          await startPicker.click();
+          await page
+            .getByText(path.basename(directory), { exact: true })
+            .filter({ visible: true })
+            .last()
+            .click();
+          await expect(startPicker).toContainText(path.basename(directory));
+        }
+        await fillComposerDraft(page, draft);
         await page.getByRole("button", { name: "Add attachment", exact: true }).click();
         const chooser = page.waitForEvent("filechooser");
         await page.getByText("Upload file", { exact: true }).click();
@@ -4923,160 +4953,72 @@ for (const sourceKind of ["host", "container"] as const) {
           mimeType: "text/plain",
           buffer: Buffer.from("Keep these attachment bytes."),
         });
-        await expect(page.getByTestId("composer-file-attachment-pill")).toContainText(
-          "environment-notes.txt",
-        );
-        await expect(page.getByTestId("task-environment")).toHaveCount(0);
-        await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-        if (info.project.name === "phone")
-          await page.getByTestId("preset-section-environment").click();
-        if (destinationKind === "host") page.once("dialog", (dialog) => void dialog.accept());
-        await page.getByTestId(`preset-environment-${destinationDaemon.serverId}`).click();
-        await expect(
-          page.getByText(
-            `Choose this workspace's folder in ${destinationKind === "host" ? "Host" : "Dev container"}.`,
-          ),
-        ).toBeVisible();
+        const attachment = page.getByTestId("composer-file-attachment-pill");
+        await expect(attachment).toContainText("environment-notes.txt");
+        await openProfilePicker(page);
+        await expect(page.getByTestId(`preset-environment-${daemons[0]!.serverId}`)).toHaveCount(0);
+        await profilePickerRow(page, { provider: "mock", profileId: "handoff" }).click();
+        // Choosing a profile neither hands the draft over nor touches its text and files.
         await expect(page.getByTestId("preset-handoff-modal")).toHaveCount(0);
-        expect((await destination.fetchWorkspaces()).entries.map((item) => item.id)).toEqual(
-          before,
-        );
-        await page.getByTestId("task-environment-folder").click();
-        await page.getByTestId("project-directory-host-path").fill("/missing-task-directory");
-        await page.getByTestId("project-directory-open-path").click();
-        await expect(page.getByTestId("project-directory-error")).toBeVisible();
-        await page.getByRole("button", { name: "Shared folders", exact: true }).click();
-        await page.getByTestId("project-directory-root-home").click();
-        await page.getByTestId("project-directory-child-draft-destination").click();
-        await page.getByRole("button", { name: "Select this folder", exact: true }).click();
-        await expect(page.getByTestId("task-environment")).toHaveCount(0);
         await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toHaveValue(
-          "Keep this exact draft while switching environments.",
+          draft,
         );
+        await expect(attachment).toContainText("environment-notes.txt");
         await page.screenshot({
           path: info.outputPath("task-environment-draft.png"),
           fullPage: true,
         });
-        await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-        if (info.project.name === "desktop") {
-          await expect(page.getByTestId("preset-environment-card")).toBeVisible();
-        } else {
-          await expect(page.getByTestId("preset-section-environment")).toBeVisible();
-        }
-        if (info.project.name === "phone") await page.getByTestId("preset-section-account").click();
-        await page.getByTestId("preset-account-mock").click();
-        if (info.project.name === "phone")
-          await expect(page.getByTestId("preset-section-profile")).toHaveAttribute(
-            "aria-label",
-            "3. Profile: Selection baseline",
-          );
-        await page.getByRole("button", { name: "Browser handoff", exact: true }).click();
-        if (info.project.name === "phone")
-          await expect(page.getByTestId("preset-section-profile")).toHaveAttribute(
-            "aria-label",
-            "3. Profile: Browser handoff",
-          );
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
-        await expect
-          .poll(async () => {
-            let count = 0;
-            for (const { agent } of (await destination.fetchAgents()).entries) {
-              if (agent.cwd === destinationDirectory) count += 1;
-            }
-            return count;
-          })
-          .toBe(1);
-        const task = (await destination.fetchAgents()).entries.find(
-          ({ agent }) => agent.cwd === destinationDirectory,
-        )!.agent;
+        const send = page.getByRole("button", { name: /^(Send message|Create)$/ });
+        await expect(send).toBeInViewport();
+        await send.click();
+        await expect.poll(async () => (await agentsHere()).length).toBe(1);
+        const task = (await agentsHere())[0]!.agent;
         expect(task).toMatchObject({
           provider: "mock",
           model: "ten-second-stream",
           currentModeId: "load-test",
           profile: { id: "shared-profile/mock/handoff", name: "Browser handoff" },
         });
-        await expect(page.getByTestId("agent-preset-selector")).toHaveAttribute(
+        await expect(page.getByTestId("agent-preset-selector").first()).toHaveAttribute(
           "aria-label",
-          /^Profile \(Browser handoff,/,
+          /Browser handoff/,
         );
-
-        const uploadedFiles = (await readdir(uploadDirectory, { recursive: true })).filter(
-          (file) => file.endsWith("environment-notes.txt") && !previousUploads.includes(file),
-        );
-        expect(uploadedFiles).toHaveLength(1);
-        expect(await readFile(path.join(uploadDirectory, uploadedFiles[0]!), "utf8")).toBe(
+        const uploaded = (await uploads()).filter((file) => !previousUploads.includes(file));
+        expect(uploaded).toHaveLength(1);
+        expect(await readFile(path.join(uploadDirectory, uploaded[0]!), "utf8")).toBe(
           "Keep these attachment bytes.",
         );
-        const companion = (await destination.fetchWorkspaces()).entries.find(
-          (item) => item.id === task.workspaceId,
-        )!;
-        expect(companion.projectMembership?.environmentOwner).toEqual({
-          serverId: sourceDaemon.serverId,
-          workspaceId: workspace.id,
-        });
+        if (sourceKind === "host") expect(task.workspaceId).toBe(workspace.id);
         await expect(page).toHaveURL(
-          new RegExp(`/h/${sourceDaemon.serverId}/workspace/${workspace.id}`),
+          new RegExp(`/h/${hostDaemon.serverId}/workspace/${task.workspaceId}`),
         );
         await page.reload();
-        await expectComposerVisible(page, { timeout: 60_000 });
-        if (info.project.name === "desktop") {
+        await expectComposerVisible(page);
+        if (info.project.name === "desktop")
           await expect(
-            page.getByTestId(`sidebar-workspace-row-${sourceDaemon.serverId}:${workspace.id}`),
+            page.getByTestId(`sidebar-workspace-row-${hostDaemon.serverId}:${task.workspaceId}`),
           ).toBeVisible();
-          await expect(
-            page.getByTestId(`sidebar-workspace-row-${destinationDaemon.serverId}:${companion.id}`),
-          ).toHaveCount(0);
-        }
-        await page.screenshot({
-          path: info.outputPath("mixed-environment-workspace.png"),
-          fullPage: true,
-        });
-        await openDraft(`second-environment-${sourceKind}`);
-        await expectComposerVisible(page, { timeout: 60_000 });
-        await expect(page.getByTestId("task-environment")).toHaveCount(0);
-        await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-        if (info.project.name === "phone")
-          await page.getByTestId("preset-section-environment").click();
-        if (destinationKind === "host") page.once("dialog", (dialog) => void dialog.accept());
-        await page.getByTestId(`preset-environment-${destinationDaemon.serverId}`).click();
-        await expect(page.getByText(destinationDirectory, { exact: true })).toBeVisible();
-        await expect(page.getByTestId("task-environment-folder")).toHaveCount(0);
-        expect(
-          (await destination.fetchWorkspaces()).entries.filter((item) => !before.includes(item.id)),
-        ).toHaveLength(1);
-        await page.goto(`${origin}/new?serverId=${sourceDaemon.serverId}`);
-        await expectComposerVisible(page, { timeout: 60_000 });
-        await fillComposerDraft(page, "Keep the new workspace draft too.");
-        await expect(page.getByTestId("new-workspace-environment")).toHaveCount(0);
-        await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
-        if (info.project.name === "phone")
-          await page.getByTestId("preset-section-environment").click();
-        if (destinationKind === "host") page.once("dialog", (dialog) => void dialog.accept());
-        await page.getByTestId(`preset-environment-${destinationDaemon.serverId}`).click();
-        await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toHaveValue(
-          "Keep the new workspace draft too.",
+        // The retired container gained nothing.
+        expect((await container.fetchWorkspaces()).entries.map((item) => item.id)).toEqual(
+          containerWorkspaces,
         );
-        await expect(page.getByTestId("preset-handoff-modal")).toHaveCount(0);
-        await expect(page.getByTestId("new-workspace-environment")).toHaveCount(0);
-        await expect(
-          page.getByRole("button", { name: /^(Send message|Create)$/ }),
-        ).toBeInViewport();
-        await page.screenshot({
-          path: info.outputPath("new-workspace-environment.png"),
-          fullPage: true,
-        });
+        expect((await container.fetchAgents()).entries.map(({ agent }) => agent.id)).toEqual(
+          containerAgents,
+        );
       });
     } finally {
-      await source.close();
-      await destination.close();
+      await host.close();
+      await container.close();
     }
   });
 }
 
 for (const target of ["host", "container-daemon"]) {
-  test(`source batch review for ${target} shows contributions and rejects a changed revision`, async ({
-    page,
-  }, info) => {
+  const outcome =
+    target === "host"
+      ? "shows contributions and rejects a changed revision"
+      : "is not offered once the container is retired";
+  test(`source batch review for ${target} ${outcome}`, async ({ page }, info) => {
     const id = randomUUID();
     const revision = randomUUID();
     const update = {
@@ -5132,10 +5074,17 @@ for (const target of ["host", "container-daemon"]) {
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
     const card = page.getByTestId(`restart-request-${id}`);
+    if (target === "container-daemon") {
+      // The link opens what the container left behind, which the owner can only clear.
+      await expectOnlyCancelForRetiredContainer(page, id);
+      await expect(card).toHaveCount(0);
+      expect(decisions).toEqual([]);
+      return;
+    }
     await expect(card.getByRole("button")).toHaveText([
       "Details",
       "Install update and restart",
-      "Cancel",
+      "Cancel update",
     ]);
     await expect(card).not.toContainText(update.sha256);
     await expect(card).not.toContainText("Complementary workflow");
@@ -5144,7 +5093,7 @@ for (const target of ["host", "container-daemon"]) {
       "Details",
       "Previous submissions (1)",
       "Install update and restart",
-      "Cancel",
+      "Cancel update",
     ]);
     await expect(
       card.getByText("Superseded sidebar correction (superseded)", { exact: true }),
@@ -5161,9 +5110,9 @@ for (const target of ["host", "container-daemon"]) {
     await expect(card).toContainText("Complementary workflow");
     await expect(card).toContainText(update.sourceCommit);
     await expect(card).toContainText(update.sha256);
-    const scope = target === "host" ? "Install interface and Host daemon" : "Install Dev daemon";
-    await expect(card).toContainText(scope);
+    await expect(card).toContainText("Install interface and Host daemon");
     await expect(page.getByTestId(`restart-force-${id}`)).toHaveCount(0);
+    page.once("dialog", (dialog) => dialog.accept());
     await card.getByRole("button", { name: "Install update and restart", exact: true }).click();
     await expect(
       page.getByRole("alert").filter({ hasText: "Restart request is missing or changed" }).first(),
@@ -5173,43 +5122,33 @@ for (const target of ["host", "container-daemon"]) {
   });
 }
 
-test("supervisor maintenance is visible and cancellable without offering an initial force restart", async ({
+test("legacy container supervisor maintenance stays with the coordinator and can be cancelled", async ({
   page,
-}, testInfo) => {
-  const created = await request("restart-requests", hostToken, {
+}) => {
+  const supervisorPlanSha256 = "a".repeat(64);
+  const created = await request("restart-requests?supervisorMaintenance=1", hostToken, {
     target: "container-daemon",
     reason: "Repair the Dev profile launcher. Dev tasks and terminals will reconnect.",
-    supervisorPlanSha256: "a".repeat(64),
+    supervisorPlanSha256,
   });
   expect(created.status).toBe(201);
   const job = RestartJobSchema.parse(await created.json());
+  expect(job.supervisorPlanSha256).toBe(supervisorPlanSha256);
   await page.goto(`${origin}/settings/general?installation=1&restart=${job.id}`);
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
-  const card = page.getByTestId(`restart-request-${job.id}`);
-  await expect(card).toContainText("Dev supervisor");
-  await expect(page.getByTestId(`restart-finish-${job.id}`)).toBeEnabled({ timeout: 30_000 });
-  await expect(card.getByRole("button")).toHaveText([
-    "Details",
-    "Finish turns and restart",
-    "Cancel",
-  ]);
+  const leftover = await expectOnlyCancelForRetiredContainer(page, job.id);
+  await expect(page.getByTestId(`restart-request-${job.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`restart-force-${job.id}`)).toHaveCount(0);
-  await card.getByRole("button", { name: "Details", exact: true }).click();
-  await expect(card).toContainText("a".repeat(64));
-  await page.screenshot({
-    path: testInfo.outputPath("supervisor-maintenance-review.png"),
-    fullPage: true,
-  });
-  await card.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(
-    card.getByRole("button", { name: "Finish turns and restart", exact: true }),
-  ).toHaveCount(0);
-  const outcome = await fetch(`${origin}/api/installation/restart-requests/${job.id}`, {
-    headers: { Authorization: `Bearer ${hostToken}`, Origin: origin },
-  });
-  expect((await outcome.json()).status).toBe("rejected");
+  // An approval must name the exact reviewed plan.
+  expect((await decideRestart(job, "finish-current-turns")).ok).toBe(false);
+  expect((await decideRestart(job, "approve", { supervisorPlanSha256: "b".repeat(64) })).ok).toBe(
+    false,
+  );
+  expect((await readRestart(job.id)).status).toBe("pending");
+  await leftover.getByRole("button", { name: "Cancel request", exact: true }).click();
+  await expect.poll(async () => (await readRestart(job.id)).status).toBe("rejected");
 });
 
 test("a new thread starts in a directory the Host lists, and in one it does not list yet", async ({
@@ -5268,6 +5207,13 @@ test("a new thread starts in a directory the Host lists, and in one it does not 
         await browse.click({ timeout: 2000 });
         await expect(page.getByTestId("project-directory-browser")).toBeVisible({ timeout: 2000 });
       }).toPass({ timeout: 30_000 });
+      await page.getByTestId("project-directory-host-path").fill("/missing-task-directory");
+      await page.getByTestId("project-directory-open-path").click();
+      await expect(page.getByTestId("project-directory-error")).toBeVisible();
+      await page.getByRole("button", { name: "Shared folders", exact: true }).click();
+      await page.getByTestId("project-directory-root-home").click();
+      await page.getByTestId("project-directory-child-shared-creation").click();
+      await expect(page.getByTestId("project-directory-error")).toHaveCount(0);
       await page.getByTestId("project-directory-host-path").fill(unlisted);
       await page.getByTestId("project-directory-open-path").click();
       await page.getByTestId("project-directory-select").click();
@@ -5287,7 +5233,7 @@ test("disabled restart explains the correction on hover, focus and touch without
   const job = {
     id,
     revision: randomUUID(),
-    target: "container-daemon",
+    target: "host",
     requestedBy: "host-agent",
     reason: "Install prepared changes",
     createdAt: new Date().toISOString(),
@@ -5300,13 +5246,11 @@ test("disabled restart explains the correction on hover, focus and touch without
     route.fulfill({ json: [job] }),
   );
   const preparations: unknown[] = [];
-  let preparingIds: string[] = [];
   await page.route("**/api/installation/owner/dev-repair/query", (route) =>
-    route.fulfill({ json: { available: true, preparingIds } }),
+    route.fulfill({ json: { available: true, preparingIds: [] } }),
   );
   await page.route("**/api/installation/owner/dev-repair/prepare", (route) => {
     preparations.push(route.request().postDataJSON());
-    preparingIds = [id];
     return route.fulfill({ status: 202, json: { id, revision: job.revision } });
   });
   const decisions: unknown[] = [];
@@ -5320,15 +5264,14 @@ test("disabled restart explains the correction on hover, focus and touch without
   await page.getByTestId("installation-unlock").click();
   const card = page.getByTestId(`restart-request-${id}`);
   await expect(card).toContainText("Source repair needed");
-  await expect(
-    page.getByTestId("settings-sidebar").getByTestId("installation-restart-banner"),
-  ).toHaveAccessibleName(SYSTEM_WAITING);
-  await expect(card).toContainText("Prepare Dev repair captures the installed Host source");
-  await expect(card).toContainText("your running version is unchanged");
+  await expect(systemHealth(page)).toContainText("1 restart request");
+  await expect(card).toContainText("The requesting agent must repair this update");
+  await expect(card).toContainText("Your running version is unchanged");
   await expect(card.getByRole("button", { name: "Cancel update", exact: true })).toBeVisible();
+  // The card itself says why, once, without opening Details.
   await expect(
     card.getByText("Existing release notes were edited; resolve explicitly", { exact: true }),
-  ).toHaveCount(0);
+  ).toHaveCount(1);
   await card.screenshot({ path: info.outputPath("update-awaiting-agent-repair.png") });
   const button = page.getByTestId(`restart-install-${id}`);
   const explanation = page.getByTestId(`restart-install-${id}-explanation`);
@@ -5349,19 +5292,15 @@ test("disabled restart explains the correction on hover, focus and touch without
   }
   expect(decisions).toEqual([]);
   await expect(button).toBeDisabled();
-  const prepare = page.getByTestId(`dev-repair-${id}`);
-  await expect(prepare).toBeEnabled();
-  await prepare.click();
-  expect(preparations).toEqual([{ id, revision: job.revision }]);
-  await expect(prepare).toHaveText("Preparing repair");
-  await expect(prepare).toBeDisabled();
+  // Preparing a repair captured the Host's source for the Dev container; the Host needs none.
+  await expect(page.getByTestId(`dev-repair-${id}`)).toHaveCount(0);
+  expect(preparations).toEqual([]);
   await expect(card.getByRole("button", { name: "Cancel update", exact: true })).toBeEnabled();
   expect(decisions).toEqual([]);
   job.sourceBatch.status = "ready";
   job.revision = randomUUID();
-  await expect(
-    page.getByTestId("settings-sidebar").getByTestId("installation-restart-banner"),
-  ).toHaveAccessibleName(SYSTEM_WAITING);
+  await expect(card).toContainText("Approval needed");
+  await expect(systemHealth(page)).toContainText("1 restart request");
   expect(decisions).toEqual([]);
 });
 
@@ -5396,6 +5335,9 @@ test("native helper review binds approval and cancellation through real owner ro
   );
   await first.screenshot({ path: info.outputPath("helper-exact-review.png") });
   await first.getByTestId(`helper-${canceled.id}-cancel`).click();
+  // A finished request leaves the open list for History.
+  const details = page.getByTestId("system-installation-details-host").filter({ visible: true });
+  await openRequestSection(details, "history");
   await expect(first).toContainText("Helper installation was canceled.");
   expect(helperInstallations).toEqual([]);
   const previous = {
@@ -5414,6 +5356,7 @@ test("native helper review binds approval and cancellation through real owner ro
   expect(helperInstallations).toEqual([approved.id]);
   await card.screenshot({ path: info.outputPath("helper-installed.png") });
   await page.reload();
+  await openRequestSection(await openSystemDetails(page), "history");
   await expect(card).toContainText("The approved helper is installed and verified.");
   expect(helperInstallations).toEqual([approved.id]);
 });
@@ -5451,46 +5394,25 @@ test("native helper recovery remains visible through refresh and locked controls
     await expect(error).toBeVisible();
     await error.getByRole("button", { name: "Dismiss", exact: true }).click();
     await expect(error).toHaveCount(0);
-    // Keep the recovery link while revealing the owner controls on either width.
-    const advanced = page.getByTestId("settings-system-advanced").filter({ visible: true });
-    const toggle = advanced.getByTestId("settings-system-advanced-toggle");
-    await expect(toggle).toBeVisible();
-    if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const lock = advanced.getByTestId("installation-lock");
-    await expect(lock).toBeVisible();
-    await lock.click();
-    await expect(advanced.getByTestId("installation-locked")).toBeChecked();
+    await lockOwnerSettings(page);
     await expect
       .poll(async () => {
         const summary = await fetch(`${origin}/api/installation/restart-summary`);
         return (await summary.json()).nativeHelper.recovery;
       })
       .toBe(1);
-    await expect(hostDetails).toBeVisible();
+    // Locked, System still counts the recovery but shows neither the request nor its controls.
+    await openSystemDetails(page);
+    await expect(systemHealth(page)).toContainText("Native helper");
     await expect(card).toHaveCount(0);
-    await advanced.getByTestId("installation-owner-unlock").click();
+    await openOwnerUnlock(page);
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
     await expect(card).toContainText("Needs recovery");
     await card.screenshot({ path: info.outputPath("helper-needs-recovery.png") });
     helperVerificationFailures.delete(id);
     expect(helperVerificationFailures.has(id)).toBe(false);
-    const openHistory = async () => {
-      const pane = await openSystemPane(page);
-      const hostButton = pane.getByRole("button", { name: "Host", exact: true });
-      await expect(hostButton).toBeVisible();
-      if ((await hostButton.getAttribute("aria-expanded")) === "false") {
-        await hostButton.click();
-      }
-      await expect(hostDetails).toBeVisible();
-      const historyToggle = hostDetails.getByTestId("restart-history-toggle");
-      await expect(historyToggle).toBeEnabled();
-      if ((await historyToggle.getAttribute("aria-expanded")) === "false") {
-        await historyToggle.click();
-      }
-      await expect(hostDetails.getByTestId("restart-history-content")).toBeVisible();
-    };
+    const openHistory = async () => openRequestSection(await openSystemDetails(page), "history");
     await card.getByTestId(`helper-${id}-verify-installed`).click();
     // Once verified, the recovered helper moves from active review into History.
     await openHistory();
@@ -5666,7 +5588,7 @@ for (const width of [1280, 390]) {
       }
       await connections
         .getByTestId(`provider-account-${account.id}`)
-        .getByRole("button", { name: "Shared Claude fixture: Connect account", exact: true })
+        .getByRole("button", { name: "Connect Shared Claude fixture", exact: true })
         .click();
       // On phone the modal test ID marks only its header, not the sibling scroll body.
       const dialog = page
@@ -5739,15 +5661,17 @@ test("automatic maintenance shows readiness and preserves owner opt-in across re
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/general?installation=1`);
   await page.goto(`${origin}/settings/system`);
-  await page.getByTestId("system-advanced-toggle").click();
   const control = page.getByTestId("maintenance-permission-host");
-  for (const service of ["host", "container-daemon", "coordinator", "supervisor"]) {
+  for (const service of ["host", "coordinator"]) {
     await expect(page.getByTestId(`maintenance-permission-${service}`)).toBeVisible();
     await expect(page.getByTestId(`maintenance-permission-${service}`)).toHaveAttribute(
       "aria-checked",
       "false",
     );
   }
+  // The container's own permissions left with it.
+  for (const service of ["container-daemon", "supervisor"])
+    await expect(page.getByTestId(`maintenance-permission-${service}`)).toHaveCount(0);
   const info = page.getByTestId("maintenance-info-host");
   if (testInfo.project.name === "phone") await info.click();
   else await info.hover();
@@ -5762,13 +5686,11 @@ test("automatic maintenance shows readiness and preserves owner opt-in across re
   await expect(page.getByTestId("maintenance-readiness")).toContainText("Needs your approval");
   await control.click();
   await expect(control).toHaveAttribute("aria-checked", "true");
-  for (const service of ["container-daemon", "coordinator", "supervisor"])
-    await expect(page.getByTestId(`maintenance-permission-${service}`)).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
+  await expect(page.getByTestId("maintenance-permission-coordinator")).toHaveAttribute(
+    "aria-checked",
+    "false",
+  );
   await page.reload();
-  await page.getByTestId("system-advanced-toggle").click();
   await expect(control).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("maintenance-readiness-toggle").click();
   await expect(page.getByTestId("maintenance-readiness")).toContainText("Automatic");
@@ -5779,7 +5701,7 @@ test("automatic maintenance shows readiness and preserves owner opt-in across re
 });
 
 for (const failed of [false, true]) {
-  test(`degraded recovery exact approval displays ${failed ? "retained failure" : "verified success"} without replay`, async ({
+  test(`degraded recovery exact approval records ${failed ? "retained failure" : "verified success"} without replay`, async ({
     page,
   }, info) => {
     failEngineRecovery = failed;
@@ -5795,17 +5717,21 @@ for (const failed of [false, true]) {
     await openOwnerUnlock(page);
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
-    await expect(
-      page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
-    ).toBeAttached();
     const card = page.getByTestId(`restart-request-${job.id}`);
-    await expect(card).toBeVisible();
-    await expect(page.getByTestId(`restart-finish-${job.id}`)).toHaveCount(0);
-    await expect(page.getByTestId(`restart-queue-${job.id}`)).toHaveCount(0);
-    await card.getByRole("button", { name: "Details", exact: true }).click();
-    await expect(card).toContainText("Volatile Dev work may be interrupted");
-    await page.getByTestId(`restart-recover-${job.id}`).click();
-    await expect(card).toContainText(failed ? "Failed" : "Restarted");
+    await expectOnlyCancelForRetiredContainer(page, job.id);
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId(`restart-recover-${job.id}`)).toHaveCount(0);
+    // The coordinator alone recovers a legacy container, and only for the exact reviewed plan.
+    expect((await decideRestart(job, "approve")).ok).toBe(false);
+    expect(
+      (await decideRestart(job, "approve", { engineRecoveryPlanSha256: "f".repeat(64) })).ok,
+    ).toBe(false);
+    expect(engineRecoveries).not.toContain(job.id);
+    const engineRecoveryPlanSha256 = "e".repeat(64);
+    expect((await decideRestart(job, "approve", { engineRecoveryPlanSha256 })).status).toBe(200);
+    await expect
+      .poll(async () => (await readRestart(job.id)).status)
+      .toBe(failed ? "failed" : "succeeded");
     const terminal = await fetch(
       `${origin}/api/installation/restart-requests/${job.id}?engineRecovery=1`,
       { headers: { Authorization: `Bearer ${hostToken}` } },
@@ -5820,6 +5746,10 @@ for (const failed of [false, true]) {
       ),
     });
     expect(engineRecoveries.filter((id) => id === job.id)).toHaveLength(1);
+    // Approving a finished recovery again must not run it a second time.
+    expect(
+      (await decideRestart(await readRestart(job.id), "approve", { engineRecoveryPlanSha256 })).ok,
+    ).toBe(false);
     await page.reload();
     await expect(page.getByTestId(`restart-recover-${job.id}`)).toHaveCount(0);
     expect(engineRecoveries.filter((id) => id === job.id)).toHaveLength(1);
