@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { SidebarStatusRows } from "@/components/sidebar/status-rows";
-import { publishPromptRow } from "./prompt-rows";
 import { registerSettingsJump } from "@/screens/settings/settings-jump";
 
 const mocks = vi.hoisted(() => ({
@@ -11,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => false),
   decide: vi.fn(),
   cancelsRunning: undefined as true | undefined,
-  docked: false,
   upgrade: {
     id: "sample",
     release: "release-26.12.200-beta",
@@ -23,10 +21,6 @@ const mocks = vi.hoisted(() => ({
     automatic: undefined as boolean | undefined,
     acknowledgedAt: undefined as string | undefined,
   },
-}));
-vi.mock("@/appearance/shape", async (original) => ({
-  ...(await original<typeof import("@/appearance/shape")>()),
-  useIsDockedChrome: () => mocks.docked,
 }));
 vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: vi.fn() }));
 vi.mock("./card", () => ({
@@ -351,56 +345,6 @@ it("offers Cancel install on a running install only when the coordinator support
     });
   } finally {
     act(() => root.unmount());
-    node.remove();
-  }
-});
-
-it("gives an urgent prompt its own button, and Next only opens its card", async () => {
-  await page.viewport(1280, 800);
-  const node = document.createElement("div");
-  document.body.append(node);
-  const root = createRoot(node);
-  const reload = vi.fn();
-  const dismiss = vi.fn();
-  const prompt = { stamp: "1", tag: "App", dismissLabel: "Dismiss", onDismiss: dismiss };
-  const unpublish = [
-    publishPromptRow({
-      ...prompt,
-      key: "outdated-tab",
-      line: "Tab out of date",
-      urgent: true,
-      openLabel: "Reload",
-      onOpen: reload,
-    }),
-    publishPromptRow({
-      ...prompt,
-      key: "models",
-      line: "New model",
-      openLabel: "Review",
-      onOpen: vi.fn(),
-    }),
-  ];
-  try {
-    act(() => root.render(<SidebarStatusRows />));
-    await page.getByRole("button", { name: "Reload", exact: true }).click();
-    expect(reload).toHaveBeenCalledOnce();
-    expect(dismiss).not.toHaveBeenCalled();
-    await expect
-      .element(page.getByRole("button", { name: "Review", exact: true }))
-      .not.toBeInTheDocument();
-
-    // Next is the docked themes' button. It must never reload a tab the owner is typing in.
-    mocks.docked = true;
-    act(() => root.render(<SidebarStatusRows key="docked" />));
-    await page.getByRole("button", { name: /^Open next item/ }).click();
-    await expect.element(page.getByTestId("global-prompt-card").first()).toBeVisible();
-    expect(reload).toHaveBeenCalledOnce();
-  } finally {
-    mocks.docked = false;
-    act(() => {
-      for (const remove of unpublish) remove();
-      root.unmount();
-    });
     node.remove();
   }
 });

@@ -504,7 +504,6 @@ function useGlobalQuestionList(
           kind: "prompt",
           title: prompt.line,
           fault,
-          urgent: prompt.urgent,
           counts,
           postponed,
         },
@@ -513,9 +512,7 @@ function useGlobalQuestionList(
         icon: fault ? FAULT_ICON : undefined,
         row: (action) => <PromptRowItem prompt={prompt} onOpenCard={openAt} action={action} />,
         searchContext: prompt.detail,
-        // Next runs this without the owner picking the row, so an urgent prompt, whose button may
-        // reload the tab mid-draft, only opens its card.
-        open: prompt.card || prompt.urgent ? () => openAt?.(key) : prompt.onOpen,
+        open: prompt.card ? () => openAt?.(key) : prompt.onOpen,
       });
     }
     // The first one still listed as a card; what is above it draws its own line.
@@ -1042,7 +1039,7 @@ function PromptCard({ prompt, onBeforeOpen }: { prompt: PromptRow; onBeforeOpen:
 
 /**
  * A prompt as an ordinary row. Its line does what the prompt's main button did, with Dismiss
- * beside it; an urgent one shows that button too, so Dismiss is not the only one in sight. One that has more to read opens its card instead, which has its buttons.
+ * beside it; one that has more to read opens its card instead, which has its buttons.
  */
 function PromptRowItem({
   prompt,
@@ -1079,11 +1076,6 @@ function PromptRowItem({
         </Text>
       </PressHighlight>
       {action}
-      {prompt.urgent ? (
-        <Button size={touch ? "md" : "sm"} variant="outline" onPress={prompt.onOpen}>
-          {prompt.openLabel}
-        </Button>
-      ) : null}
       {prompt.card ? null : (
         <Button size={touch ? "md" : "sm"} variant="ghost" onPress={prompt.onDismiss}>
           {prompt.dismissLabel}

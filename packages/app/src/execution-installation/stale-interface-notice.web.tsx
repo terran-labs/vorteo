@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { usePublishPromptRow, type PromptRow } from "@/open-questions/prompt-rows";
+import { SidebarCallout } from "@/components/sidebar-callout";
 import { resolveLiveRevision } from "@/utils/live-revision";
 import {
   interfaceIdentityKey,
@@ -122,26 +122,17 @@ function reloadTab() {
 export function StaleInterfaceNotice() {
   const { t } = useTranslation();
   const changed = useChangedInterface();
-  // Not stored: a dismissal lasts until the served interface changes again.
+  // Dismissal lasts until the served interface changes again.
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const row = useMemo<PromptRow | null>(
-    () =>
-      changed && changed !== dismissed
-        ? {
-            key: "stale-interface",
-            stamp: changed,
-            tag: t("sidebar.questions.prompts.appTag"),
-            line: t("staleInterface.title"),
-            detail: t("staleInterface.description"),
-            urgent: true,
-            openLabel: t("staleInterface.reload"),
-            onOpen: reloadTab,
-            dismissLabel: t("sidebar.questions.prompts.dismiss"),
-            onDismiss: () => setDismissed(changed),
-          }
-        : null,
-    [changed, dismissed, t],
+  const dismiss = useCallback(() => setDismissed(changed), [changed]);
+  if (!changed || changed === dismissed) return null;
+  return (
+    <SidebarCallout
+      title={t("staleInterface.title")}
+      description={t("staleInterface.description")}
+      onDismiss={dismiss}
+      actions={[{ label: t("staleInterface.reload"), onPress: reloadTab }]}
+      testID="stale-interface-notice"
+    />
   );
-  usePublishPromptRow(row);
-  return null;
 }

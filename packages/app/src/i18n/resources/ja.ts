@@ -2983,7 +2983,7 @@ export const ja: TranslationResources = {
     dismiss: "閉じる",
   },
   staleInterface: {
-    title: "古いタブです",
+    title: "このタブは最新ではありません",
     description:
       "このタブを読み込んだ後に Vorteo が更新されたため、一部のボタンが動作しない場合があります。準備ができたら再読み込みしてください。",
     reload: "再読み込み",

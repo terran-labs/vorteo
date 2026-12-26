@@ -1103,7 +1103,7 @@ test("a prompt waits behind every question and stays listed until its last sourc
   const questions = collectGlobalOpenQuestions(
     collectThreadQuestions([host("host", [{ ...lead, questions: [question("ask")] }] as never)]),
   );
-  const item = (key: string, kind: "prompt" | "approval" | "update", fault = false) => ({
+  const item = (key: string, kind: "prompt" | "approval", fault = false) => ({
     key,
     kind,
     title: key,
@@ -1114,21 +1114,11 @@ test("a prompt waits behind every question and stays listed until its last sourc
     questions,
     standalone: [
       item("tidy", "prompt"),
-      item("install", "update"),
       item("stopped", "approval"),
-      // An outdated tab's buttons may not work, so it cannot wait below the list's visible part.
-      { ...item("outdated-tab", "prompt"), urgent: true },
       item("broken", "prompt", true),
     ],
   });
-  expect(list.map((member) => member.key)).toEqual([
-    "broken",
-    "outdated-tab",
-    "install",
-    "stopped",
-    "host:lead:ask",
-    "tidy",
-  ]);
+  expect(list.map((member) => member.key)).toEqual(["broken", "stopped", "host:lead:ask", "tidy"]);
 
   // Settings shows the same prompt over the workspace sidebar, which stays mounted behind it.
   const dismissed: string[] = [];

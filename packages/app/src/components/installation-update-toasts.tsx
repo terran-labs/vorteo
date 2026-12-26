@@ -24,7 +24,6 @@ export function InstallationUpdateToasts() {
   if (pathname === "/welcome") return null;
   return (
     <>
-      <StaleInterfaceNotice />
       <SidebarCalloutPrompts />
       <OperationalNotices />
     </>
@@ -68,6 +67,7 @@ function OperationalNotices() {
         <View>
           <FloatingCalloutPresentation>
             <InstallationRestartBanner placement="floating" />
+            <StaleInterfaceNotice />
             {__DEV__ && isWeb && typeof document !== "undefined" ? (
               <DevelopmentConsoleErrorNotice />
             ) : null}

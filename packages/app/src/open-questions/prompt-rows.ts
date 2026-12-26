@@ -24,11 +24,6 @@ interface PromptBase {
 interface ActionPrompt extends PromptBase {
   /** What the line leaves out, shown under it in the full view. */
   detail?: string;
-  /**
-   * The interface may not work until this is dealt with: it stands right after what is broken,
-   * and its row shows the main button too.
-   */
-  urgent?: boolean;
   openLabel: string;
   onOpen: () => void;
   /** The button that puts it away; its source remembers that as it always did. */
@@ -43,7 +38,6 @@ interface ActionPrompt extends PromptBase {
  */
 interface CardPrompt extends PromptBase {
   detail?: undefined;
-  urgent?: undefined;
   card: (leave: () => void) => ReactNode;
 }
 
