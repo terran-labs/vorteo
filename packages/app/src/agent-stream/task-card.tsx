@@ -211,14 +211,9 @@ function useFixedFooter(fixedFooter: ReactNode, spacingInset: number) {
   return { footerHeight, footer };
 }
 
-/** A scrolled body rules off the header; a docked card always does while its body is open. */
-function showHeaderDivider(
-  panelHeight: number | "fill" | undefined,
-  bodyVisible: boolean,
-  scrolled: boolean,
-  docked: boolean,
-): boolean {
-  return bodyVisible && (docked || (panelHeight === undefined && scrolled));
+/** A docked card rules off the header while its body is open; standard floating themes rely on scroll edge fades. */
+function showHeaderDivider(bodyVisible: boolean, docked: boolean): boolean {
+  return bodyVisible && docked;
 }
 
 function TaskCardNotice({ notice, inset }: { notice: ReactNode; inset: number }) {
@@ -399,9 +394,7 @@ function TaskCardView({
                 style={[
                   taskCardStyles.headerDivider,
                   {
-                    opacity: showHeaderDivider(panelHeight, bodyVisible, divider.scrolled, docked)
-                      ? 1
-                      : 0,
+                    opacity: showHeaderDivider(bodyVisible, docked) ? 1 : 0,
                   },
                 ]}
               />

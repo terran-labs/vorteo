@@ -199,7 +199,7 @@ const styles = StyleSheet.create((theme) => ({
     right: 0,
     bottom: 0,
     left: 0,
-    height: theme.borderWidth[1],
+    height: theme.docked ? theme.borderWidth[1] : 0,
     backgroundColor: theme.colors.border,
   },
   content: {

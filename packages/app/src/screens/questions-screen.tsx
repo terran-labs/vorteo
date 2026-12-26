@@ -183,7 +183,7 @@ const styles = StyleSheet.create((theme) => ({
   searchBarRow: {
     paddingHorizontal: theme.spacing[6],
     paddingVertical: theme.spacing[2],
-    borderBottomWidth: theme.borderWidth[1],
+    borderBottomWidth: theme.docked ? theme.borderWidth[1] : 0,
     borderBottomColor: theme.colors.divider,
     backgroundColor: theme.colors.surface0,
   },

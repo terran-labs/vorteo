@@ -356,7 +356,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     minHeight: 44,
     paddingHorizontal: theme.spacing[1],
-    borderBottomWidth: theme.borderWidth[1],
+    borderBottomWidth: theme.docked ? theme.borderWidth[1] : 0,
     borderBottomColor: theme.colors.border,
   },
   note: {

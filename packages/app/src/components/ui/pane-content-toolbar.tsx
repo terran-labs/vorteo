@@ -1,4 +1,5 @@
 import { useContext, useMemo, type ReactNode } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { CardPaneDividerContext } from "@/components/use-scroll-divider";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
@@ -34,10 +35,11 @@ export function PaneContentToolbar({
   testID?: string;
 }) {
   const divider = useContext(CardPaneDividerContext);
+  const docked = useIsDockedChrome();
   return (
     <View style={[styles.toolbar, style, divider && styles.cardToolbar]} testID={testID}>
       {children}
-      {divider ? (
+      {divider && docked ? (
         <View
           pointerEvents="none"
           testID={testID ? `${testID}-divider` : undefined}
@@ -222,7 +224,7 @@ const styles = StyleSheet.create((theme) => ({
   toolbar: {
     height: WORKSPACE_SECONDARY_HEADER_HEIGHT,
     backgroundColor: theme.colors.surface0,
-    borderBottomWidth: 1,
+    borderBottomWidth: theme.docked ? 1 : 0,
     borderBottomColor: theme.colors.divider,
     flexShrink: 0,
   },
