@@ -30,7 +30,7 @@ import { WorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
 import { WorkspaceSubagentCount } from "@/subagents/workspace-count";
 
 import { memo, useContext, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Pin } from "lucide-react-native";
 import { sidebarIndent } from "@/components/sidebar/indent";
@@ -51,6 +51,8 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
 import { densityIconBox } from "@/styles/density";
+import { isWeb } from "@/constants/platform";
+import { LIST_ROW_ICON_TEXT_GAP } from "@/styles/list-row-metrics";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
@@ -80,10 +82,7 @@ import {
   useSidebarWorkspaceBudget,
   useWorkspaceRowMode,
 } from "./workspace-row-budget";
-import {
-  SidebarWorkspaceFlexibleDetail,
-  SidebarWorkspaceTrailingMarks,
-} from "./workspace-menu-reveal";
+import { SidebarWorkspaceTrailingMarks } from "./workspace-menu-reveal";
 
 export { SIDEBAR_WORKSPACE_HOVER_GROUP, SIDEBAR_CALM_OPACITY } from "./row-tone";
 export {
@@ -308,6 +307,16 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const layout = useSidebarWorkspaceBudget()?.layout;
   const titleWidth = layout?.titleWidth ?? 48;
   const titleGap = layout && inlineUnistylesStyle({ gap: layout.titleGap });
+  const reservedTitleWidth = titleWidth + (layout?.titleGap ?? LIST_ROW_ICON_TEXT_GAP);
+  const rowRightStyle = useMemo(
+    () => [
+      sidebarWorkspaceRowStyles.rowRight,
+      styles.alignedActions,
+      // Beside a long title the counts keep their width until the title is down to its minimum.
+      isWeb && inlineUnistylesStyle({ maxWidth: webCalc(`100% - ${reservedTitleWidth}px`) }),
+    ],
+    [reservedTitleWidth],
+  );
   // Thread rows as marks also fade a long Space name at its edge instead of an ellipsis.
   const fadeTitle = useLayoutSetting("sidebarRows") === "mark";
   const workspaceBranchTitleClipStyle = useMemo(
@@ -369,9 +378,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
                   {workspaceLabel}
                 </Text>
               )}
-              <View style={[sidebarWorkspaceRowStyles.rowRight, styles.alignedActions]}>
-                {children}
-              </View>
+              <View style={rowRightStyle}>{children}</View>
             </View>
             <WorkspaceStatusLine workspace={workspace} enabled={workspaceStatusLine === "always"} />
             <WorkspaceMetaRow
@@ -842,11 +849,15 @@ export function SidebarWorkspaceTrailingActionBase({
   const lit = useSidebarRowTone() === "lit";
   if (presentation === "absent") return null;
   return (
-    <SidebarWorkspaceFlexibleDetail
-      style={[lit && styles.litIcon, presentation === "hidden" && sidebarWorkspaceRowStyles.hidden]}
+    <View
+      style={[
+        styles.trailingContent,
+        lit && styles.litIcon,
+        presentation === "hidden" && sidebarWorkspaceRowStyles.hidden,
+      ]}
     >
       {children}
-    </SidebarWorkspaceFlexibleDetail>
+    </View>
   );
 }
 
@@ -874,12 +885,20 @@ function FactoryReviewBadge() {
   );
 }
 
+/** Browsers accept `calc()` for a width, which React Native's types leave out. */
+function webCalc(expression: string) {
+  return `calc(${expression})` as unknown as ViewStyle["maxWidth"];
+}
+
 // The status dot centres on the title's first line, so both share its line height.
 const TITLE_LINE_HEIGHT = 20;
 
 const styles = StyleSheet.create((theme) => ({
   alignedRow: { alignItems: "center" },
   alignedActions: { alignItems: "center", gap: 4 },
+  // Counts and last activity. On web the labels and then the title give up space first; these clip
+  // last, before a control is pushed out.
+  trailingContent: { flexShrink: isWeb ? 1 : 1000, minWidth: 0, overflow: "hidden" },
   fixedMark: { width: SIDEBAR_TRAILING_ICON_SLOT, flexShrink: 0, alignItems: "center" },
   serviceSlot: {
     alignItems: "center",

@@ -13,6 +13,15 @@ export function useWorkspaceCardHost(agentId: string): string | null {
   return value?.agentId === agentId ? value.hostName : null;
 }
 
+/**
+ * A draft's first message is drawn before its thread exists. The focused thread takes over the
+ * workspace's cards as soon as it does, so the message uses that thread's text column from the start.
+ */
+export function useJoinsWorkspaceCards(joins: boolean | undefined): boolean {
+  const value = useContext(SupportingCardsContext);
+  return !!joins && !!value?.hostName;
+}
+
 /** All details remain reachable when their sidebar is closed. */
 export function useInlineCardsHost(agentId: string): string | null {
   const value = useContext(SupportingCardsContext);

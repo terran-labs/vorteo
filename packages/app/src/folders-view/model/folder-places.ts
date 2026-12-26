@@ -4,6 +4,12 @@ import type { TreePatch, TreeState } from "./tree-wire";
 
 export type FolderPlaceRecords = Pick<TreeState, "folderPlaces" | "folderPlacesByServer">;
 
+/** A directory path without the trailing separators a picker or a typed path may leave. */
+export function directoryKey(path: string): string {
+  const trimmed = path.replace(/[/\\]+$/, "");
+  return trimmed.length > 0 ? trimmed : path;
+}
+
 function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }

@@ -10,10 +10,11 @@ import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { GraphFlowsGate } from "../gate";
 import { flowRoute } from "../routes";
 import { useFlowsOutOfReach, useNewestFlow } from "../use-flows";
+import { FlowPracticeSection } from "./practice-section";
 import { FlowStatisticsSection } from "./statistics-section";
 import { FlowWorkSection } from "./work-section";
 
-/** One flow's work and statistics on a page of their own, so a board can be linked. */
+/** One flow's work, practice and statistics on a page of their own, so a board can be linked. */
 export function FlowBoardScreen(props: { serverId: string; flowId: string }) {
   return (
     <GraphFlowsGate serverId={props.serverId}>
@@ -32,7 +33,8 @@ function BoardPage({ serverId, flowId }: { serverId: string; flowId: string }) {
     () => router.navigate(flowRoute(serverId, flowId)),
     [flowId, serverId],
   );
-  const graph = flow.data;
+  const graph = flow.data?.graph;
+  const version = flow.data?.version ?? null;
   const actions = useMemo(
     () =>
       graph ? (
@@ -57,6 +59,7 @@ function BoardPage({ serverId, flowId }: { serverId: string; flowId: string }) {
       {graph ? (
         <View style={styles.sections}>
           <FlowWorkSection serverId={serverId} flow={graph} active={focused} />
+          <FlowPracticeSection serverId={serverId} flow={graph} newest={version} active={focused} />
           <FlowStatisticsSection serverId={serverId} flow={graph} active={focused} />
         </View>
       ) : null}

@@ -20,6 +20,12 @@ export interface QueueDeliveryPort {
    * allows it. Null when no complete history is available, which never marks an item unconfirmed.
    */
   history?(agentId: string): Promise<AgentStreamEvent[] | null>;
+  /**
+   * Whether an ordinary queued item is obsolete and must be dropped without starting a turn
+   * (for example, a graph reminder waiting on a manually stopped thread). Checked before claiming
+   * and again before starting a turn.
+   */
+  shouldDrop?(agentId: string, item: QueueItem): Promise<boolean>;
   prepare(
     agentId: string,
     item: QueueItem,
@@ -507,6 +513,42 @@ export class QueueDeliveryWorker {
     return true;
   }
 
+  private async dropIfObsolete(
+    agentId: string,
+    item: QueueItem,
+  ): Promise<"keep" | "dropped" | "changed"> {
+    if (item.sendNow || !(await this.port.shouldDrop?.(agentId, item))) return "keep";
+    const dropped = await this.store.drop(agentId, item);
+    if (!dropped) return "changed";
+    this.port.changed(dropped);
+    return "dropped";
+  }
+
+  private async claimAndDeliver(
+    agentId: string,
+    snapshot: QueueSnapshot,
+    head: QueueItem,
+  ): Promise<boolean> {
+    const canStart = this.admissionGuard(agentId);
+    const turn = { paused: snapshot.paused, ownerWordsQueued: ownerWordsQueued(snapshot) };
+    if (
+      !head.sendNow &&
+      !(await this.port.prepare(agentId, head, canStart, this.goalGuard(agentId), {
+        ownerWordsQueued: turn.ownerWordsQueued,
+      }))
+    )
+      return false;
+    await this.clearFailure(agentId);
+    const item = await this.store.claim(agentId);
+    if (!item || item.delivery.status !== "dispatching") return false;
+    this.port.changed(await this.store.read(agentId));
+    if (!canStart()) {
+      this.port.changed(await this.store.release(agentId, item));
+      return false;
+    }
+    return this.deliver(agentId, item, canStart, turn);
+  }
+
   private async drain(agentId: string): Promise<void> {
     while (!this.unavailable(agentId)) {
       const snapshot = await this.store.read(agentId);
@@ -543,30 +585,16 @@ export class QueueDeliveryWorker {
         return;
       }
       if (head.delivery.status !== "queued") return;
+      const obsolete = await this.dropIfObsolete(agentId, head);
+      if (obsolete === "dropped") continue;
+      if (obsolete === "changed") return;
       // Queue order holds: everything behind an item open for editing waits for its hold.
       const hold = activeEditHold(head, this.now());
       if (hold) {
         this.wakeAfterHold(agentId, hold.expiresAt);
         return;
       }
-      const canStart = this.admissionGuard(agentId);
-      if (
-        !head.sendNow &&
-        !(await this.port.prepare(agentId, head, canStart, this.goalGuard(agentId), {
-          ownerWordsQueued: ownerWordsQueued(snapshot),
-        }))
-      )
-        return;
-      await this.clearFailure(agentId);
-      const item = await this.store.claim(agentId);
-      if (!item || item.delivery.status !== "dispatching") return;
-      this.port.changed(await this.store.read(agentId));
-      if (!canStart()) {
-        this.port.changed(await this.store.release(agentId, item));
-        return;
-      }
-      const turn = { paused: snapshot.paused, ownerWordsQueued: ownerWordsQueued(snapshot) };
-      if (!(await this.deliver(agentId, item, canStart, turn))) return;
+      if (!(await this.claimAndDeliver(agentId, snapshot, head))) return;
     }
   }
 
@@ -615,6 +643,11 @@ export class QueueDeliveryWorker {
       const clientMessageId = await this.store.dispatchClientMessageId(agentId, item.id);
       if (!canStart()) {
         this.port.changed(await this.store.release(agentId, item));
+        return null;
+      }
+      const obsolete = await this.dropIfObsolete(agentId, item);
+      if (obsolete !== "keep") {
+        if (obsolete === "dropped") this.requested.add(agentId);
         return null;
       }
       stream = await this.port.start(

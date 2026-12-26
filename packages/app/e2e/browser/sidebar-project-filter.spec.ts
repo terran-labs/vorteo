@@ -51,7 +51,7 @@ test.describe("Sidebar project filter", () => {
       await expect(
         // Grouping is the sidebar's own Active and All heading.
         page.getByRole("menuitem").filter({ hasText: /^(Sort|Title|Show|Project)/ }),
-      ).toHaveText([/^Sort/, /^Title/, "Show", "Project", "Show background"]);
+      ).toHaveText([/^Sort/, /^Title/, "Show", "Project"]);
       await closeSidebarDisplayPreferences(page);
 
       await openSidebarProjectFilter(page);

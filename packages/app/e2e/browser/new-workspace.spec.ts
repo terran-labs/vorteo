@@ -18,7 +18,6 @@ import {
   expectPickerSelected,
   expectStartingRefPickerTriggerPr,
   fillNewWorkspaceDraft,
-  newWorkspaceProjectPicker,
   openGlobalNewWorkspaceComposer,
   openBranchPicker,
   openNewWorkspaceComposer,
@@ -32,10 +31,8 @@ import {
   searchAndSelectBranchInPicker,
   selectBranchInPicker,
   selectGitHubPrInPicker,
-  selectNewWorkspaceHost,
   selectPickerOptionByKeyboard,
   selectWorkspaceIsolation,
-  showProjectScreens,
   submitNewWorkspacePrompt,
 } from "../support/helpers/new-workspace";
 import {
@@ -60,10 +57,6 @@ import {
   selectSidebarProjectGrouping,
   selectSidebarStatusGrouping,
 } from "../support/helpers/sidebar";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
-import { chooseAddProjectMethod, expectAddProjectPage } from "../support/helpers/add-project-flow";
-import { seedSavedSettingsHosts } from "../support/helpers/settings";
-import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
   expectSidebarWorkspaceSelected,
   expectWorkspaceHeader,
@@ -255,56 +248,6 @@ test.describe("New workspace flow", () => {
       await fixture.cleanup();
     }
     localGithubFixtures.clear();
-  });
-
-  test("adds a project from the selected empty host", async ({ page }) => {
-    const repo = await createTempGitRepo("new-workspace-project-picker-");
-    const primaryServerId = getServerId();
-    // The Environment step only offers connected hosts, so the empty host must be reachable.
-    const emptyHost = await startIsolatedHostDaemon("empty-new-workspace-host");
-
-    try {
-      const openedProject = await openProjectViaDaemon(client, repo.path);
-      localWorkspaceIds.add(openedProject.workspaceId);
-      await showProjectScreens(page);
-      await seedSavedSettingsHosts(page, [
-        {
-          serverId: primaryServerId,
-          label: "Primary host",
-          endpoint: `127.0.0.1:${getE2EDaemonPort()}`,
-        },
-        {
-          serverId: emptyHost.serverId,
-          label: "Empty host",
-          endpoint: `127.0.0.1:${emptyHost.port}`,
-        },
-      ]);
-
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await openGlobalNewWorkspaceComposer(page);
-
-      const projectTrigger = newWorkspaceProjectPicker(page);
-      await projectTrigger.click();
-      await page.getByPlaceholder("Search projects").fill("no matching project");
-      await expect(page.getByTestId("new-workspace-project-picker-add-project")).toBeVisible();
-      await page.keyboard.press("Escape");
-
-      await selectNewWorkspaceHost(page, "Empty host");
-      await expect(projectTrigger).toContainText("No project");
-      await projectTrigger.click();
-
-      const addProject = page.getByTestId("new-workspace-project-picker-add-project");
-      await expect(addProject).toContainText("Add project");
-      await expect(addProject).toContainText(/(?:⌘|Ctrl\+)O/);
-      await addProject.click();
-
-      await expectAddProjectPage(page, "method");
-      await chooseAddProjectMethod(page, "open-folder");
-    } finally {
-      await emptyHost.close();
-      await repo.cleanup();
-    }
   });
 
   test("sidebar workspace navigation updates URL and header", async ({ page }) => {

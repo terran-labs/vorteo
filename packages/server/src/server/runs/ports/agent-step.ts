@@ -1,4 +1,4 @@
-import { stepLabels, ticketLabel } from "../daemon/labels.js";
+import { stepKey, stepLabels, stepMessageId } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
 import type { StepDoer } from "../graph/schema.js";
 import type { StepLink, Ticket } from "../record/moves.js";
@@ -121,6 +121,8 @@ export interface AgentStepOptions {
   isOpen(runId: string, ticket: Ticket): Promise<boolean>;
   /** The account that did the step of that name. Null when no thread did it in this run. */
   accountOfStep(runId: string, stepName: string): Promise<string | null>;
+  /** Resolves once the step may begin: at once, unless its profile does one step at a time. */
+  waitForTurn(input: StepToStart, signal: AbortSignal): Promise<void>;
   onError(runId: string, error: unknown): void;
   /** Stands still while the run is paused, and so do the waits, looks and limits below. */
   schedule: RunClock["schedule"];
@@ -176,12 +178,8 @@ const MOST_REMINDERS = 2;
 /** How long a step waits for room when it has no time limit of its own. */
 const LONGEST_WAIT_MINUTES = 60;
 
-function stepKey(runId: string, ticket: Ticket): string {
-  return `${runId}/${ticketLabel(ticket)}`;
-}
-
 function messageId({ run, ticket }: StepToStart, part: string): string {
-  return `graph-run:${stepKey(run.runId, ticket)}:${part}`;
+  return stepMessageId(run.runId, ticket, part);
 }
 
 function linkTo(agentId: string): StepLink {
@@ -192,9 +190,6 @@ function agentDoer({ step }: StepToStart): AgentProfileDoer {
   const { doer, name } = step;
   if (doer.by !== "agent-profile") {
     throw new UnsupportedDoerError(name, "only a step done by an agent profile gets a thread.");
-  }
-  if (doer.oneAtATime) {
-    throw new UnsupportedDoerError(name, "one at a time is not built.");
   }
   return doer;
 }
@@ -208,6 +203,7 @@ export function createAgentStepPort({
   report,
   isOpen,
   accountOfStep,
+  waitForTurn,
   onError,
   schedule,
   whileGoing,
@@ -446,6 +442,8 @@ export function createAgentStepPort({
   }
 
   async function begin(input: StepToStart, signal: AbortSignal): Promise<StepLink> {
+    // Before the time a step may wait for room starts to run: the steps ahead take what they take.
+    await waitForTurn(input, signal);
     const overdue = new AbortController();
     const minutes = input.step.timeLimitMinutes ?? LONGEST_WAIT_MINUTES;
     const giveUpWaiting = () => {

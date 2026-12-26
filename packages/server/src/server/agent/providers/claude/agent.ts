@@ -2114,7 +2114,7 @@ export class ClaudeAgentClient implements AgentClient {
     force = false,
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is irrelevant, and force only skips the reuse of
-    // a recent discovery answer.
+    // a recent version check and discovery answer.
     let claudeCodeVersion: string | undefined;
     try {
       claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
@@ -2139,6 +2139,7 @@ export class ClaudeAgentClient implements AgentClient {
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
           env,
+          cliVersion: claudeCodeVersion,
           paseoHome: this.paseoHome,
           signal,
           force,
@@ -2172,7 +2173,6 @@ export class ClaudeAgentClient implements AgentClient {
     );
     signal.throwIfAborted();
     const modeCatalog = claudeModeCatalog(env);
-    void claudeCodeVersion;
     return {
       models,
       ...modeCatalog,

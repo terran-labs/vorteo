@@ -1,4 +1,4 @@
-import { folderPlacesOf } from "@/folders-view/model/folder-places";
+import { directoryKey, folderPlacesOf } from "@/folders-view/model/folder-places";
 import type { TreeFolder, TreeState } from "@/folders-view/model/tree-wire";
 
 type FolderPlace = TreeState["folderPlaces"][string];
@@ -13,12 +13,6 @@ interface ProjectPlacement {
 export interface FolderProjectTarget {
   serverId: string;
   projectId: string;
-}
-
-/** A directory path without the trailing separators a picker or a typed path may leave. */
-function directoryKey(path: string): string {
-  const trimmed = path.replace(/[/\\]+$/, "");
-  return trimmed.length > 0 ? trimmed : path;
 }
 
 export function isSameDirectory(left: FolderPlace, right: FolderPlace): boolean {

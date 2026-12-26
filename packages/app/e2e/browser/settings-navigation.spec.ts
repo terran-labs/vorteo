@@ -3,6 +3,7 @@ import {
   settingsEnvironmentDetails,
   revealSettingsLocation,
 } from "../support/helpers/settings";
+import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import {
   buildHostWorkspaceRoute,
@@ -92,6 +93,18 @@ async function openWorkspace(
 // section into view, so these tests open sections that show at the current end of the list.
 // Wide enough that Profiles, where Settings opens, keeps the section list beside it.
 const SHORT_SETTINGS_VIEWPORT = { width: 1200, height: 500 };
+
+/** Opens Settings from the sidebar's menu while a sheet still covers it. */
+async function dispatchSidebarSettings(page: Page): Promise<void> {
+  const menu = page.getByTestId("sidebar-footer-overflow").filter({ visible: true }).first();
+  const settings = page.getByTestId("sidebar-settings").first();
+  // The sidebar is still sliding in, and a menu opened from a moving button closes again.
+  await expect(async () => {
+    if ((await settings.count()) === 0) await menu.dispatchEvent("click");
+    await expect(settings).toBeVisible({ timeout: 2_000 });
+  }).toPass();
+  await settings.dispatchEvent("click");
+}
 
 test.describe("Settings sidebar scroll position", () => {
   test.use({ viewport: SHORT_SETTINGS_VIEWPORT });
@@ -424,12 +437,7 @@ test.describe("Settings — compact master-detail", () => {
         .filter({ visible: true })
         .first()
         .dispatchEvent("click");
-      await page
-        .getByTestId("sidebar-footer-overflow")
-        .filter({ visible: true })
-        .first()
-        .dispatchEvent("click");
-      await page.getByTestId("sidebar-settings").first().dispatchEvent("click");
+      await dispatchSidebarSettings(page);
       await expectAppRoute(page, buildSettingsRoute());
       await expect(newAgent).toHaveCount(0);
 
@@ -637,12 +645,7 @@ for (const width of [1280, 390]) {
         .filter({ visible: true })
         .first()
         .dispatchEvent("click");
-    await page
-      .getByTestId("sidebar-footer-overflow")
-      .filter({ visible: true })
-      .first()
-      .dispatchEvent("click");
-    await page.getByTestId("sidebar-settings").first().dispatchEvent("click");
+    await dispatchSidebarSettings(page);
     await expect(page.getByTestId("command-center-panel")).not.toBeVisible();
     const input = page.getByTestId("settings-search-input").filter({ visible: true });
     await expect(input).toHaveCount(1);

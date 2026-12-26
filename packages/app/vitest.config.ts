@@ -25,6 +25,7 @@ const unitTestRootFiles = [
   "vitest-environment.test.ts",
   // Upstream Node test of a Playwright helper; specs stay excluded under e2e/browser.
   "e2e/support/helpers/stream-smoothness.test.ts",
+  "e2e/support/provider-isolation.test.ts",
 ];
 const unitTestInclude = [
   "src/**/*.{test,spec}.{ts,tsx}",
@@ -232,6 +233,8 @@ export default defineConfig({
       "react-native-gesture-handler > invariant",
       "expo-haptics",
       "expo-keep-awake",
+      // The real sheet library, for the suites that do not use the stand-in below.
+      "@gorhom/bottom-sheet/lib/module/index.js",
     ],
     exclude: [
       "react-native-enriched-markdown",

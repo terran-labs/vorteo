@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FACTORY_ACTIONS, ONE_ISSUE_GRAPH } from "../../factory/lean/practice/one-issue.js";
 import { checkGraph, type GraphCheckContext } from "./checks.js";
 import {
   graphSchema,
@@ -6,11 +7,12 @@ import {
   type GraphItem,
   type GraphStep,
   type SavedGraph,
+  type StepCommand,
 } from "./schema.js";
 
 const context: GraphCheckContext = {
   lookupGraph: (id) => (id === buildOnePiece.id ? buildOnePiece : undefined),
-  actions: new Set(["merge", "open-pull-request"]),
+  actions: new Set(["open-pull-request", ...FACTORY_ACTIONS]),
 };
 
 function graph(items: GraphItem[]): SavedGraph {
@@ -158,6 +160,13 @@ const change = step("Deploy", {
   doer: { by: "command", command: { kind: "change", text: "deploy" }, retries: 0 },
 });
 
+type WaitSignalName = Extract<StepCommand, { kind: "wait" }>["signal"];
+function waitFor(signal: WaitSignalName, target: string): GraphStep {
+  return step("Wait", {
+    doer: { by: "command", command: { kind: "wait", signal, target }, retries: 0 },
+  });
+}
+
 const impossibleExit = graph([
   repeat(2, [step("Proceed", { outcomes: ["drop", "redo"], again: ["redo"] })]),
   choose({ drop: [dropped], "out of tries": [] }),
@@ -204,6 +213,23 @@ const badGraphs: BadGraph[] = [
     issue: "a check that gives values",
     saved: graph([{ ...tests, again: [], gives: ["files"] }]),
   },
+  {
+    rule: "C15",
+    issue: "a wait that gives values",
+    saved: graph([{ ...waitFor("time", "10"), gives: ["files"] }]),
+  },
+  ...(
+    [
+      ["time", "tomorrow"],
+      ["pull-request-merged", "the open one"],
+      ["workflow-run", "../ci.yml"],
+      ["named-checks", " \n"],
+    ] as const
+  ).map(([signal, target]) => ({
+    rule: "T6",
+    issue: `a wait for ${signal} with a target nobody can look up`,
+    saved: graph([waitFor(signal, target)]),
+  })),
   {
     rule: "C15",
     issue: "a step done by you that gives values",
@@ -289,9 +315,20 @@ describe("checkGraph", () => {
   it.each([
     buildOnePiece,
     softwareChange,
+    ONE_ISSUE_GRAPH,
     {
       ...graph([giveList, { ...each, items: [piece, choose({ Done: [], Dropped: [plan] })] }]),
       name: "Build each piece in its own worktree",
+    },
+    {
+      ...graph([
+        waitFor("time", "2026-12-25T09:00:00-08:00"),
+        waitFor("pull-request-merged", "https://github.com/redwood/homes/pull/12"),
+        waitFor("pull-request-closed", "redwood/homes#12"),
+        waitFor("workflow-run", "ci.yml"),
+        waitFor("named-checks", "lint\ntests (1, 2)"),
+      ]),
+      name: "Every kind of wait",
     },
   ])("accepts $name", (saved) => {
     expect(checkGraph(graphSchema.parse(saved), context)).toEqual([]);

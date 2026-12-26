@@ -667,6 +667,11 @@ export class MessageQueueService {
     return this.store.acceptedHistory(agentId);
   }
 
+  async messageState(agentId: string, messageId: string) {
+    await this.initialize();
+    return this.store.messageState(agentId, messageId);
+  }
+
   async suppressHistoryRestoration(agentId: string, messageIds: readonly string[]): Promise<void> {
     await this.initialize();
     await this.store.suppressHistoryRestoration(agentId, messageIds);

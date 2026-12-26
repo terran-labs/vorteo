@@ -115,8 +115,8 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
   function stillHidden(agentId: string): boolean {
     if (doubted.has(agentId) || !index || !sources.hasEveryRecord()) return false;
     const now = pictureNow(index);
-    // A turn or a run that came and went leaves it finished again, and so does a result dealt with
-    // in another way. Each starts its quiet hours again.
+    // A turn or a run that came and went leaves it finished again, and so does a result handled at
+    // another time. Each starts its quiet hours again.
     if (!now.isFinished(agentId) || now.signsOfLife(agentId) !== hidden.get(agentId)?.signs)
       return false;
     const workspaceId = now.workspaceOf(agentId);

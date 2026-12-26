@@ -31,6 +31,8 @@ export function buildDraftAgentControls(input: {
     selectedProvider: formState.selectedProvider,
     selectedProfileId: formState.selectedProfileId,
     accountChosenByOwner: formState.accountChosenByOwner,
+    settingsChanged: formState.settingsChanged,
+    readyProviders: formState.readyProviders,
     modeOptions: formState.modeOptions,
     selectedMode: formState.selectedMode,
     onSelectMode: formState.setModeFromUser,
@@ -52,6 +54,7 @@ export function buildDraftAgentControls(input: {
     onRetryModelProvider: formState.refreshProviderModels,
     isRetryingModelProvider: formState.isProviderModelsRefreshing,
     modelSelectorServerId: formState.selectedServerId,
+    workingDir: formState.workingDir,
   };
 }
 

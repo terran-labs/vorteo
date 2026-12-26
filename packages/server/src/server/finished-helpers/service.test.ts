@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import {
   getFinishedHelperTabLabel,
   getOpenAgentTabLabel,
@@ -14,10 +14,11 @@ import { createAgentMessageDelivery } from "../agent/agent-messages/index.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { writeFileAtomic } from "../atomic-file.js";
+import { extractAttention } from "../persistence-hooks.js";
 import { createGraphStore } from "../runs/graph/store.js";
 import { createRunRecordStore } from "../runs/record/store.js";
 import { ScheduleStore } from "../schedule/store.js";
-import { extractAttention } from "../persistence-hooks.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { noteScheduleChange, openFinishedHelpers } from "./open.js";
@@ -26,10 +27,16 @@ const MINUTE = 60_000;
 const logger = pino({ level: "silent" });
 
 /** The real records, thread manager, schedules and message delivery, on a clock of our own. */
-async function daemon(before: (home: string) => Promise<unknown> = async () => {}) {
-  const home = await mkdtemp(path.join(os.tmpdir(), "finished-helpers-"));
+async function daemon(
+  before: (home: string) => Promise<unknown> = async () => {},
+  existingHome?: string,
+) {
+  const home = existingHome ?? (await mkdtemp(path.join(os.tmpdir(), "finished-helpers-")));
   await before(home);
-  const storage = new AgentStorage(path.join(home, "agents"), logger);
+  const disk = { write: writeFileAtomic };
+  const storage = new AgentStorage(path.join(home, "agents"), logger, (...file) =>
+    disk.write(...file),
+  );
   await storage.initialize();
   const workspace = (workspaceId: string) =>
     createPersistedWorkspaceRecord({
@@ -96,17 +103,35 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
       logger,
     });
   const helpers = open();
-  onTestFinished(async () => {
+  /** As the daemon stops: the records are saved before the notes about them. */
+  const stop = async () => {
     await messages.close();
-    await helpers.stop();
     for (const agent of manager.listAgents({ includeInternal: true }))
       await manager.closeAgent(agent.id);
     await manager.flush();
+    await storage.flush();
+    await helpers.stop();
+  };
+  onTestFinished(async () => {
+    await stop();
     await rm(home, { recursive: true, force: true });
   });
 
-  /** A thread whose first turn has ended, and whose result was read. */
-  const thread = async (startedBy?: string, workspaceId = "shared") => {
+  /**
+   * Its starter was told of the result and got through a turn. Written directly, because a real turn
+   * of a starter that is a helper too would open its own result again.
+   */
+  const handled = async (id: string, startedBy: string) => {
+    await manager.flush();
+    const at = new Date().toISOString();
+    await storage.updateStopFacts(id, () => ({
+      stopSeenByParentId: startedBy,
+      stopSeenByParentAt: at,
+      stopHandledByParentAt: at,
+    }));
+  };
+  /** A thread whose first turn has ended. Nobody told its starter. */
+  const unhandled = async (startedBy?: string, workspaceId = "shared") => {
     const { id } = await manager.createAgent({ provider: "codex", cwd: home }, randomUUID(), {
       workspaceId,
       labels: startedBy ? { [PARENT_AGENT_ID_LABEL]: startedBy } : {},
@@ -114,7 +139,12 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
     });
     await manager.runAgent(id, "Do it");
     await manager.flush();
-    await manager.clearAgentAttention(id);
+    return id;
+  };
+  /** The same, and its starter handled the result. Nobody opened it. */
+  const thread = async (startedBy?: string, workspaceId?: string) => {
+    const id = await unhandled(startedBy, workspaceId);
+    if (startedBy) await handled(id, startedBy);
     return id;
   };
   /** Looks again every 20 minutes for this long. */
@@ -132,12 +162,16 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
   };
   return {
     home,
+    disk,
+    stop,
     storage,
     manager,
     messages,
     prompts,
     helpers,
     open,
+    handled,
+    unhandled,
     thread,
     watch,
     records,
@@ -180,7 +214,7 @@ test.each<[string, AgentPromptSource]>([
   ["a message", { kind: "agent-message", agentId: "worker" }],
   ["a finish notice", { kind: "agent-notification", agentId: "worker", event: "finished" }],
 ])("a hidden thread still receives %s, and is listed again", async (_name, source) => {
-  const { helpers, thread, watch, messages, prompts, manager, storage } = await daemon();
+  const { helpers, handled, thread, watch, messages, prompts, manager, storage } = await daemon();
   await helpers.start();
   const lead = await thread();
   const helper = await thread(lead);
@@ -209,13 +243,13 @@ test.each<[string, AgentPromptSource]>([
   await manager.waitForAgentEvent(below);
   expect(JSON.stringify(prompts)).toContain("One more thing");
   expect(helpers.hiddenSince(below)).toBeNull();
-  // Nobody has read the new result, so it stays, and so does the one above it.
+  // Its starter has not handled the new result, so it stays, and so does the one above it.
   await helpers.look();
   await watch(25);
   expect(helpers.hiddenSince(below)).toBeNull();
   expect(helpers.hiddenSince(helper)).toBeNull();
-  // Once read, the quiet hours start again.
-  await manager.clearAgentAttention(below);
+  // Once handled, the quiet hours start again.
+  await handled(below, helper);
   await helpers.look();
   await watch(23);
   expect(helpers.hiddenSince(below)).toBeNull();
@@ -354,11 +388,11 @@ test("a run lists the hidden thread that started it at once, even one that alrea
     await expect.poll(() => helpers.hiddenSince(starter), { timeout: 10_000 }).toBeNull();
 });
 
-test("a helper stays when an owner may have answered its approval, or its result may be unread", async () => {
+test("a helper stays when an owner may have answered its approval, and not for being unread", async () => {
   const { helpers, thread, watch, manager, storage } = await daemon();
   await helpers.start();
   const lead = await thread();
-  const [approved, byAgent, unknown] = [await thread(lead), await thread(lead), await thread(lead)];
+  const [approved, byAgent] = [await thread(lead), await thread(lead)];
   const allow = { behavior: "allow" } as const;
   await manager.respondToPermission(approved, "ask", allow, {
     ownerAdmitted: false,
@@ -367,35 +401,166 @@ test("a helper stays when an owner may have answered its approval, or its result
   await manager.respondToPermission(byAgent, "ask", allow, { ownerAdmitted: false });
   // A session that is loaded again does not know who answered. The record does.
   await manager.closeAgent(approved);
-  const loadAgain = async (id: string) => {
-    const record = storage.getLoadedRecord(id)!;
-    await manager.resumeAgentFromPersistence(record.persistence!, { cwd: record.cwd }, id, {
-      workspaceId: "shared",
-      labels: record.labels,
-      createdByAgentId: lead,
-      attention: extractAttention(record),
-    });
-    await manager.flush();
-  };
-  await loadAgain(approved);
+  const record = storage.getLoadedRecord(approved)!;
+  await manager.resumeAgentFromPersistence(record.persistence!, { cwd: record.cwd }, approved, {
+    workspaceId: "shared",
+    labels: record.labels,
+    createdByAgentId: lead,
+  });
+  await manager.flush();
   await manager.closeAgent(approved);
-  await manager.closeAgent(unknown);
-  await storage.upsert({ ...storage.getLoadedRecord(unknown)!, requiresAttention: undefined });
-  // Loading a session is not reading its result, whether it stays loaded or not.
-  await loadAgain(unknown);
   await helpers.look();
   await watch(25);
+  // Nobody opened this one, and its starter has handled it.
   expect(helpers.hiddenSince(byAgent)).not.toBeNull();
   expect(helpers.hiddenSince(approved)).toBeNull();
-  expect(helpers.hiddenSince(unknown)).toBeNull();
-  await manager.closeAgent(unknown);
+});
+
+test("a helper marked unread stays, also when the clock was set back since it was handled", async () => {
+  const { helpers, thread, watch, manager, storage } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-25T12:00:00.000Z") });
+  onTestFinished(() => void vi.useRealTimers());
+  const [loaded, closed, reloaded] = [await thread(lead), await thread(lead), await thread(lead)];
+  const marked = [loaded, closed, reloaded];
+  await manager.closeAgent(closed);
+  for (const id of marked) await manager.clearAgentAttention(id);
+  vi.setSystemTime(new Date("2026-12-25T11:55:00.000Z"));
+  for (const id of marked) await manager.markAgentUnread(id);
+  await manager.closeAgent(reloaded);
+  const record = storage.getLoadedRecord(reloaded)!;
+  await manager.resumeAgentFromPersistence(record.persistence!, { cwd: record.cwd }, reloaded, {
+    workspaceId: "shared",
+    labels: record.labels,
+    createdByAgentId: lead,
+    attention: extractAttention(record),
+  });
+  await manager.flush();
   await helpers.look();
   await watch(25);
-  expect(helpers.hiddenSince(unknown)).toBeNull();
-  await manager.clearAgentAttention(unknown);
+  for (const id of marked) expect(helpers.hiddenSince(id)).toBeNull();
+  for (const id of marked) await manager.clearAgentAttention(id);
   await helpers.look();
   await watch(24);
-  expect(helpers.hiddenSince(unknown)).not.toBeNull();
+  for (const id of marked) expect(helpers.hiddenSince(id)).not.toBeNull();
+});
+
+/** Tells the starter that this thread stopped, the way a finish notice that reached it does. */
+const tell = ({ manager, storage }: Daemon, id: string, starter: string) =>
+  manager.noteStopNoticeTaken(id, starter, storage.getLoadedRecord(id)!.updatedAt);
+
+test.each<[string, (on: Daemon, id: string, starter: string) => Promise<unknown>]>([
+  ["its starter was never told", async () => {}],
+  ["its starter is still in the turn that was told", tell],
+  [
+    "its starter's turn failed after it was told",
+    async (on, id, starter) => {
+      await tell(on, id, starter);
+      await expect(on.manager.runAgent(starter, "Emit a turn failure")).rejects.toThrow();
+    },
+  ],
+])("a helper that was read stays listed when %s", async (_name, happens) => {
+  const on = await daemon();
+  const { helpers, thread, unhandled, watch, manager, storage } = on;
+  await helpers.start();
+  const lead = await thread();
+  const helper = await unhandled(lead);
+  await manager.clearAgentAttention(helper);
+  await happens(on, helper, lead);
+  await manager.flush();
+  expect(storage.getLoadedRecord(helper)!.stopHandledByParentAt).toBeUndefined();
+  await helpers.look();
+  await watch(48);
+  expect(helpers.hiddenSince(helper)).toBeNull();
+});
+
+test("the 24 hours start when the starter handled the result, and again after new activity", async () => {
+  const on = await daemon();
+  const { helpers, thread, unhandled, watch, manager } = on;
+  await helpers.start();
+  const lead = await thread();
+  const helper = await unhandled(lead);
+  await manager.clearAgentAttention(helper);
+  const handle = async () => {
+    await manager.flush();
+    await tell(on, helper, lead);
+    await manager.runAgent(lead, "Go on");
+    await manager.flush();
+    await helpers.look();
+  };
+  await helpers.look();
+  await watch(23);
+  await handle();
+  await watch(23);
+  expect(helpers.hiddenSince(helper)).toBeNull();
+  await watch(1);
+  expect(helpers.hiddenSince(helper)).not.toBeNull();
+
+  await manager.runAgent(helper, "One more thing");
+  await manager.clearAgentAttention(helper);
+  expect(helpers.hiddenSince(helper)).toBeNull();
+  await helpers.look();
+  await watch(25);
+  expect(helpers.hiddenSince(helper)).toBeNull();
+  await handle();
+  await watch(23);
+  expect(helpers.hiddenSince(helper)).toBeNull();
+  await watch(1);
+  expect(helpers.hiddenSince(helper)).not.toBeNull();
+});
+
+test("a helper that an earlier version marked unread after it was handled stays", async () => {
+  const { helpers, thread, watch, manager, storage } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  const [marked, other] = [await thread(lead), await thread(lead)];
+  await manager.closeAgent(marked);
+  const record = storage.getLoadedRecord(marked)!;
+  const later = new Date(Date.parse(record.stopHandledByParentAt!) + MINUTE).toISOString();
+  await storage.upsert({
+    ...record,
+    requiresAttention: true,
+    attentionReason: "finished",
+    attentionTimestamp: later,
+    markedUnread: undefined,
+  });
+  await helpers.look();
+  await watch(25);
+  expect(helpers.hiddenSince(other)).not.toBeNull();
+  expect(helpers.hiddenSince(marked)).toBeNull();
+});
+
+test.each([
+  ["the daemon keeps running", false],
+  ["the daemon restarts", true],
+])("an old handling that could not be removed does not count when %s", async (_name, restarts) => {
+  const first = await daemon();
+  await first.helpers.start();
+  const lead = await first.thread();
+  const [helper, other] = [await first.thread(lead), await first.thread(lead)];
+  // The first write without the handling is the one that removes it as the next turn starts.
+  let failed = 0;
+  first.disk.write = async (file, text) => {
+    const isRemoval =
+      file.includes(helper) && !JSON.parse(String(text)).stopHandledByParentAt && failed === 0;
+    if (!isRemoval) return writeFileAtomic(file, text);
+    failed += 1;
+    throw new Error("The disk is full");
+  };
+  await first.manager.runAgent(helper, "One more thing");
+  await first.manager.clearAgentAttention(helper);
+  await first.manager.flush();
+  await first.helpers.look();
+  expect(failed).toBe(1);
+
+  if (restarts) await first.stop();
+  const on = restarts ? await daemon(undefined, first.home) : first;
+  if (restarts) await on.helpers.start();
+  await on.helpers.look();
+  await on.watch(25);
+  expect(on.helpers.hiddenSince(other)).not.toBeNull();
+  expect(on.helpers.hiddenSince(helper)).toBeNull();
 });
 
 test("a thread with a child on another machine stays after a crash, and if hiding was off", async () => {

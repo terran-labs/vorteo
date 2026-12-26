@@ -103,7 +103,7 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function setup(threads = new FakeThreads()) {
+function setup(threads = new FakeThreads(), waitForTurn = async (): Promise<void> => {}) {
   const timers = new Set<Timer>();
   const troubles: string[][] = [];
   const errors: unknown[] = [];
@@ -125,6 +125,7 @@ function setup(threads = new FakeThreads()) {
     },
     isOpen: async () => true,
     accountOfStep: async (_runId, step) => (step === "Build" ? "account-1" : null),
+    waitForTurn,
     onError: (_runId, error) => errors.push(error),
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,
@@ -225,6 +226,20 @@ it("gives up on a step that never gets room, and says what it waited for", async
   deadline?.expire();
   await started;
   expect(timers.size).toBe(0);
+});
+
+it("waits for its turn before anything else, for as long as that takes", async () => {
+  const turn = Promise.withResolvers<void>();
+  const { port, threads, timers } = setup(new FakeThreads(), () => turn.promise);
+  const started = port.start(buildStep({ timeLimitMinutes: 1 }));
+  await settle();
+  // No limit runs yet: the steps ahead may take longer than this one may.
+  expect({ created: threads.created.length, timers: timers.size }).toEqual({
+    created: 0,
+    timers: 0,
+  });
+  turn.resolve();
+  expect(await started).toEqual(link);
 });
 
 it("does not give a reminder that was on its way when the run was paused or the step stopped", async () => {

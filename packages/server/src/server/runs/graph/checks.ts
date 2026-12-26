@@ -10,6 +10,7 @@ import {
   type GraphStep,
   type SavedGraph,
 } from "./schema.js";
+import { readSignal } from "./signal.js";
 
 export interface GraphCheckContext {
   lookupGraph(id: string): SavedGraph | undefined;
@@ -19,7 +20,7 @@ export interface GraphCheckContext {
 }
 
 export interface GraphProblem {
-  rule: `C${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15}` | "K2";
+  rule: `C${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15}` | "K2" | "T6";
   place: string;
   reason: string;
 }
@@ -99,18 +100,42 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
       problems.push({ rule, place, reason });
     }
 
-    /** What a check and You report is fixed, so a graph cannot count on more. */
+    /** What a check, a wait and You report is fixed, so a graph cannot count on more. */
     function checkReported({ doer, outcomes, gives }: GraphStep, place: string): void {
-      const isCheck = doer.by === "command" && doer.command.kind === "check";
-      if (isCheck && outcomes.some((word) => word !== "passed")) {
+      const kind = doer.by === "command" ? doer.command.kind : null;
+      const onlyPasses = kind === "check" || kind === "wait";
+      if (onlyPasses && outcomes.some((word) => word !== "passed")) {
         report(
           "C3",
           place,
-          'A check has only one normal outcome. Leave its outcomes empty to use "passed".',
+          `A ${kind} has only one normal outcome. Leave its outcomes empty to use "passed".`,
         );
       }
-      if (gives.length && (isCheck || doer.by === "you")) {
+      if (gives.length && (onlyPasses || doer.by === "you")) {
         report("C15", place, "Only a step that reports values can give them. Leave gives empty.");
+      }
+    }
+
+    function checkCommand(
+      { command, retries }: Extract<GraphStep["doer"], { by: "command" }>,
+      place: string,
+      hasWorktree: boolean,
+    ): void {
+      if (command.kind === "change" && retries !== 0) {
+        report("K2", place, "Set retries to zero for a change command.");
+      }
+      if (command.kind === "wait" && !readSignal(command)) {
+        report("T6", place, `Nothing can be waited for by the target "${command.target}".`);
+      }
+      if (command.kind === "action" && !context.actions.has(command.action)) {
+        report("C3", place, `Unknown action "${command.action}". Choose an available action.`);
+      }
+      if (command.kind === "action" && command.action === "merge" && !hasWorktree) {
+        report(
+          "C13",
+          place,
+          "Merge requires a graph that changes files and must run outside parallel sides.",
+        );
       }
     }
 
@@ -130,22 +155,7 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
           );
         }
       }
-      if (doer.by === "command") {
-        const { command, retries } = doer;
-        if (command.kind === "change" && retries !== 0) {
-          report("K2", place, "Set retries to zero for a change command.");
-        }
-        if (command.kind === "action" && !context.actions.has(command.action)) {
-          report("C3", place, `Unknown action "${command.action}". Choose an available action.`);
-        }
-        if (command.kind === "action" && command.action === "merge" && !hasWorktree) {
-          report(
-            "C13",
-            place,
-            "Merge requires a graph that changes files and must run outside parallel sides.",
-          );
-        }
-      }
+      if (doer.by === "command") checkCommand(doer, place, hasWorktree);
       if (doer.by !== "graph") return troubleFor(step);
       if (step.outcomes.some((word) => word !== DONE_END)) {
         report(

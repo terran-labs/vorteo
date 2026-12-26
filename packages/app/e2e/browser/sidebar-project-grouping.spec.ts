@@ -5,16 +5,12 @@ import {
   beginWorkspaceFromProject,
   createWorkspaceWithoutAgent,
   expectProjectContainsWorkspaces,
-  expectProjectSettingsName,
   expectProjectWorkspaceCountForHost,
   expectSeparateProjects,
-  openGroupedProjectSettings,
   openGroupedProjectWorkspace,
   expectWorkspaceHost,
-  openProjectsForSettingsHost,
   openProjectDirectory,
   openProjectDirectoryWithHosts,
-  renameProject,
   selectWorkspaceHost,
 } from "../support/helpers/project-grouping";
 import {
@@ -408,29 +404,6 @@ test.describe("Sidebar project grouping", () => {
       { projectName: "First clone", workspaceName: "First clone workspace" },
       { projectName: "Second clone", workspaceName: "Second clone workspace" },
     ]);
-  });
-
-  // Product regression, reported to Builds on 2026-10-25: since the single settings page
-  // (537b619e2) Projects lists only the installation's first host, so a second host's project
-  // settings are unreachable. Remove the fixme once other hosts' projects are listed and labelled.
-  test.fixme("renames only the selected host's grouped project", async ({
-    page,
-    crossHostProject,
-  }) => {
-    await openScenario(page, crossHostProject);
-    await openGroupedProjectSettings(page, {
-      serverId: getServerId(),
-      projectName: GROUPED_PROJECT_NAME,
-    });
-    await renameProject(page, "Primary-only project name");
-    await expectProjectSettingsName(page, "Primary-only project name");
-    const secondaryHost = crossHostProject.hosts[0];
-    if (!secondaryHost) throw new Error("Expected a secondary host");
-    await openProjectsForSettingsHost(page, {
-      serverId: secondaryHost.serverId,
-      projectName: GROUPED_PROJECT_NAME,
-    });
-    await expectProjectSettingsName(page, GROUPED_PROJECT_NAME);
   });
 
   test("creates a workspace on the selected host from a grouped project", async ({

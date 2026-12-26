@@ -7,7 +7,14 @@ import { runLsCommand } from "./ls.js";
 import { runRenameCommand } from "./rename.js";
 
 export function createProjectCommand(): Command {
-  const project = new Command("project").description("Manage projects");
+  const project = new Command("project")
+    .description("Manage the project records behind folders")
+    // On stderr, so a script that reads the output is unaffected.
+    .hook("preAction", () => {
+      process.stderr.write(
+        "Folders stand in for projects in the app. This command still manages the project records behind them.\n",
+      );
+    });
 
   addJsonAndDaemonHostOptions(
     project

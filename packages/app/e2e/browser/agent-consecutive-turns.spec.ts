@@ -43,6 +43,8 @@ interface TurnFrame {
   at: number;
   userRow: ElementFrame;
   attachment: ElementFrame;
+  /** The picture itself, not the grey box that holds its place while it loads. */
+  attachmentDrawn: boolean;
   footerRow: ElementFrame;
   spinner: ElementFrame;
   agentTab: ElementFrame;
@@ -159,6 +161,8 @@ async function recordTurnFrames(page: Page, prompt: string): Promise<void> {
         const style = getComputedStyle(candidate);
         if (Number(style.opacity) <= 0) return false;
         if (hasColor(style.backgroundColor)) return true;
+        // React Native Web draws a picture as a background image, over a clear `<img>`.
+        if (style.backgroundImage.includes("url(")) return true;
         const hasPaintedBorder = ["Top", "Right", "Bottom", "Left"].some(
           (side) =>
             Number.parseFloat(style.getPropertyValue(`border-${side.toLowerCase()}-width`)) > 0 &&
@@ -219,6 +223,8 @@ async function recordTurnFrames(page: Page, prompt: string): Promise<void> {
     };
     const findImageAttachment = (row: Element | undefined) =>
       row?.querySelector('[role="button"][aria-label="Open image attachment"]');
+    const isPictureDrawn = (attachment: Element | null | undefined) =>
+      Boolean(attachment?.querySelector("img"));
     const findAgentTabState = () => {
       const agentTab = Array.from(
         document.querySelectorAll('[data-testid^="workspace-tab-agent_"]'),
@@ -275,6 +281,7 @@ async function recordTurnFrames(page: Page, prompt: string): Promise<void> {
         at: performance.now(),
         userRow: snapshot(promptRow, viewport),
         attachment: snapshot(attachment, viewport),
+        attachmentDrawn: isPictureDrawn(attachment),
         footerRow: snapshot(footerRow, viewport, spinner.painted),
         spinner,
         agentTab: snapshot(agentTab),
@@ -468,6 +475,12 @@ function expectRowContinuity(frames: TurnFrame[]): void {
       Math.abs(contentTop - baselineContentTop) > 1
     );
   });
+  const movedSideways = frames.findIndex(
+    (frame, index) =>
+      index > first &&
+      hasPaintedLayout(frame.userRow) &&
+      geometryChanged(frame.userRow.rect?.right, baselineFrame?.userRow.rect?.right),
+  );
   const viewportChanged = frames.findIndex(
     (frame, index) =>
       index > first &&
@@ -481,6 +494,9 @@ function expectRowContinuity(frames: TurnFrame[]): void {
   );
   const attachmentMissing = frames.findIndex(
     (frame, index) => index >= first && !hasPaintedLayout(frame.attachment),
+  );
+  const attachmentReloaded = frames.findIndex(
+    (frame, index) => index >= first && !frame.attachmentDrawn,
   );
   const violations = [
     ...(first < 0 ? ["submitted row never became visible"] : []),
@@ -496,8 +512,12 @@ function expectRowContinuity(frames: TurnFrame[]): void {
       : []),
     ...(viewportChanged >= 0 ? ["scroll viewport moved or shrank"] : []),
     ...(attachmentMissing >= 0 ? ["submitted image attachment left the painted layout"] : []),
+    ...(movedSideways >= 0 ? ["submitted row moved sideways"] : []),
+    ...(attachmentReloaded >= 0 ? ["submitted image went back to its loading box"] : []),
   ];
   let failure = Math.max(0, first);
+  if (attachmentReloaded >= 0) failure = attachmentReloaded;
+  if (movedSideways >= 0) failure = movedSideways;
   if (attachmentMissing >= 0) failure = attachmentMissing;
   if (viewportChanged >= 0) failure = viewportChanged;
   if (contentShifted >= 0) failure = contentShifted;

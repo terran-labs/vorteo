@@ -150,29 +150,6 @@ export function labelledWorkspaceAgent(
   return { ...agent, labels: { ...agent.labels, ...labels } };
 }
 
-/** A project the owner picked in the sheet, on the daemon it was picked on. */
-export interface SheetPick {
-  serverId: string;
-  viewKey: string;
-}
-
-/**
- * The owner's pick in the sheet, as the resolver's `picked`: only on the daemon it was made on, and
- * only while that project is the one selected, so a pick the picker refused never counts.
- */
-export function sheetPickedPlace(input: {
-  pick: SheetPick | null;
-  serverId: string;
-  selectedViewKey: string | null;
-  selectedSourceDirectory: string | null;
-}): SidebarFolderPlace | null {
-  const { pick, serverId, selectedSourceDirectory } = input;
-  if (pick === null || pick.serverId !== serverId || pick.viewKey !== input.selectedViewKey)
-    return null;
-  if (!selectedSourceDirectory) return null;
-  return { serverId, path: selectedSourceDirectory };
-}
-
 /**
  * The labels a draft tab sends for its thread: the pending submission's while it lasts, else the
  * ones kept when it was consumed, so a retried create is still filed in its folder.
@@ -224,20 +201,15 @@ export function projectAtDirectory<P extends DirectoryProject>(
 }
 
 /**
- * What the sheet starts from. With the project screens shown, the project picked and its
- * directory, as before. Without them the directory decides: the thread starts there, and the
- * project is whichever is rooted there, never one the owner chose. No directory starts in the
- * node's home.
+ * What the sheet starts from. The directory decides: the thread starts there, and the project is
+ * whichever is rooted there, never one the owner chose. No directory starts in the node's home.
  */
 export function sheetStartTarget<P extends DirectoryProject>(input: {
-  projectScreensShown: boolean;
-  picker: { project: P | null; sourceDirectory: string | null };
   /** Where the folder, the pick or the daemon's starting place resolved. */
   startDirectory: string | null;
   projects: readonly P[];
   serverId: string;
 }): { project: P | null; sourceDirectory: string | null } {
-  if (input.projectScreensShown) return input.picker;
   const { startDirectory, serverId } = input;
   if (startDirectory === null) return { project: null, sourceDirectory: null };
   return {
@@ -247,7 +219,7 @@ export function sheetStartTarget<P extends DirectoryProject>(input: {
 }
 
 /**
- * The directory a sheet with no project picker starts with as its pick: the root of the project
+ * The directory the sheet starts with as its pick: the root of the project
  * its route names on the daemon it targets, else the route's directory on the route's own daemon.
  * A route that names a folder has none, because the folder decides.
  */

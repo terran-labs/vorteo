@@ -53,6 +53,10 @@ export interface UseAgentFormStateResult {
   selectedProfileId?: string;
   /** True only when the owner pressed the account; automatic fills leave it false. */
   accountChosenByOwner: boolean;
+  /** The account, model, mode or thinking level was set on this draft, by the owner or a profile. */
+  settingsChanged: boolean;
+  /** The accounts `applyProfileFromUser` accepts now; it ignores a profile on any other. */
+  readyProviders: readonly string[];
   selectedServerId: string | null;
   selectedProvider: AgentProvider | null;
   selectedMode: string;
@@ -484,12 +488,19 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   const modelError = snapshotError;
 
   const workingDirIsEmpty = !workingDir.trim();
+  const readyProviders = useMemo(
+    () => [...selectableProviderDefinitionMap.keys()],
+    [selectableProviderDefinitionMap],
+  );
+  const settingsChanged = Object.values(userModified).some(Boolean);
 
   return useMemo(
     () => ({
       selectedServerId: serverId,
       selectedProfileId: formState.profileId,
       accountChosenByOwner: formState.accountChosenByOwner === true,
+      settingsChanged,
+      readyProviders,
       selectedProvider: formState.provider,
       selectedMode: formState.modeId,
       setModeFromUser,
@@ -528,6 +539,8 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formState.thinkingOptionId,
       formState.profileId,
       formState.accountChosenByOwner,
+      settingsChanged,
+      readyProviders,
       workingDir,
       setModeFromUser,
       setModelFromUser,

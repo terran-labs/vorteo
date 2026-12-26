@@ -50,7 +50,9 @@ import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import {
+  defaultProfileAccount,
   materializeAgentProfile,
+  profileCanRun,
   profilePickerAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
@@ -81,6 +83,8 @@ export interface AgentProfilePickerRow {
   /** Empty when the profile names no model. */
   modelId: string;
   unavailable?: boolean;
+  /** On a draft, the accounts the profile can start on now; empty while none is ready. */
+  readyAccounts?: readonly string[];
   /** Icon registry key and identity colour; either may be empty for the default glyph. */
   icon: string;
   color: string;
@@ -147,6 +151,7 @@ function pickerProfileChoice(
   config: ReturnType<typeof useDaemonConfig>["config"],
   choices?: ProfileApplyChoices,
   useAccountOrder?: boolean,
+  draftReadyProviders?: readonly string[],
 ) {
   const compatibleAccounts = profilePickerAccounts({
     profile: saved,
@@ -154,9 +159,11 @@ function pickerProfileChoice(
     providers: config?.providers ?? {},
     useAccountOrder,
   });
-  const preferred = config?.sharedProviderPreferences?.defaultProvider;
-  const defaultAccount =
-    compatibleAccounts.find((candidate) => candidate === preferred) ?? compatibleAccounts[0];
+  const defaultAccount = defaultProfileAccount({
+    accounts: compatibleAccounts,
+    preferred: config?.sharedProviderPreferences?.defaultProvider,
+    ready: draftReadyProviders,
+  });
   const { chosenByOwner, recreate, overrides } = splitApplyChoices(choices);
   const provider = overrides.provider ?? defaultAccount;
   if (!provider || !compatibleAccounts.includes(provider)) return null;
@@ -185,6 +192,26 @@ export interface UseAgentProfilePickerInput {
    */
   availableProviders: readonly string[];
   target: AgentProfileApplyTarget;
+  /**
+   * The accounts a draft accepts now, from the draft itself. Its own copy of the statuses can lag
+   * behind this hook's, and it drops a profile on an account it does not know is ready.
+   */
+  readyProviders?: readonly string[];
+  /** The folder a draft's thread will start in. A live thread uses its own. */
+  draftWorkingDir?: string;
+}
+
+/** The Host routes a launch with the thread's folder, whose own config can add models. */
+function useThreadFolder({ serverId, target, draftWorkingDir }: UseAgentProfilePickerInput) {
+  const agentCwd = useSessionStore((state) =>
+    target.kind === "agent"
+      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.cwd ?? null)
+      : null,
+  );
+  const { entries: folderEntries } = useProvidersSnapshot(serverId, {
+    cwd: target.kind === "agent" ? agentCwd : draftWorkingDir,
+  });
+  return { agentCwd, folderEntries };
 }
 
 /**
@@ -230,11 +257,7 @@ export function useAgentProfilePicker(
   const supportsAfterTurn = useHostFeature(serverId, "agentProfileSwitchAfterTurn");
   const hostFullerRecord = useHostFeature(serverId, "agentProfileSwitchFullerRecord");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
-  const agentCwd = useSessionStore((state) =>
-    target.kind === "agent"
-      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.cwd ?? null)
-      : null,
-  );
+  const { agentCwd, folderEntries } = useThreadFolder(input);
   const projectPath =
     target.kind === "draft" ? target.controls.project?.iconWorkingDir || null : agentCwd;
   const toast = useToast();
@@ -516,13 +539,22 @@ export function useAgentProfilePicker(
     () =>
       applicableProfiles.map((profile) => ({
         id: profile.id,
-        unavailable:
-          profilePickerAccounts({
-            profile,
-            available: availableProviders,
-            providers: daemonConfig?.providers ?? {},
-            useAccountOrder: canRouteExistingProfile,
-          }).length === 0,
+        unavailable: !profileCanRun({
+          profile,
+          available: availableProviders,
+          providers: daemonConfig?.providers ?? {},
+          entries: folderEntries,
+          useAccountOrder: canRouteExistingProfile,
+        }),
+        ...(input.readyProviders
+          ? {
+              readyAccounts: profilePickerAccounts({
+                profile,
+                available: availableProviders,
+                providers: daemonConfig?.providers ?? {},
+              }).filter((account) => input.readyProviders?.includes(account)),
+            }
+          : {}),
         provider: profile.provider,
         modelId: profile.model?.trim() ?? "",
         icon: profile.icon ?? "",
@@ -541,9 +573,11 @@ export function useAgentProfilePicker(
       applicableProfiles,
       availableProviders,
       entries,
+      folderEntries,
       formatFeatureCount,
       daemonConfig,
       canRouteExistingProfile,
+      input.readyProviders,
     ],
   );
 
@@ -629,6 +663,7 @@ export function useAgentProfilePicker(
         daemonConfig,
         choices,
         routeProfile,
+        input.readyProviders,
       );
       if (!selected) {
         toast.error("The selected account is unavailable. Choose another account.");
@@ -692,6 +727,7 @@ export function useAgentProfilePicker(
     },
     [
       findProfile,
+      input.readyProviders,
       alreadyRuns,
       applyCurrentModel,
       daemonConfig,

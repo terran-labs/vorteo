@@ -716,6 +716,7 @@ export const en = {
     },
   },
   agentControls: {
+    offline: "Reconnect to this environment to select a profile",
     provider: {
       fallback: "Provider",
       select: "Select agent provider",
@@ -1792,7 +1793,7 @@ export const en = {
       actions: {
         exitFocusMode: "Exit focus mode",
         newTab: "New tab",
-        newAgent: "New thread",
+        newAgent: "New thread in a tab",
         newTerminal: "New terminal",
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",
@@ -3200,6 +3201,7 @@ export const en = {
       initialPromptRequired: "Initial prompt is required",
       noProviders: "No available providers on the selected host",
       modelDefaultsLoading: "Model defaults are still loading",
+      waitingForModels: "Your message will be sent when the models finish loading.",
       noModelAvailable: "No model is available for the selected provider",
       workspaceDirectoryNotFound: "Thread directory not found",
       hostDisconnected: "Host is not connected",

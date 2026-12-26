@@ -585,7 +585,7 @@ async function createPauseResumeFixture(root: string, opts: FixtureOptions) {
         `repos/${repository}/pulls/201/files`,
         () => ({
           status: 200,
-          body: planProposal.files.map((filename) => ({ filename, status: "modified" })),
+          body: planProposal.files.map((filename) => ({ filename, status: null })),
         }),
       ],
       [

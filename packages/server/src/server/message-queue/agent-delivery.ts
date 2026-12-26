@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import type { QueueAttachmentStore } from "./attachments.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
@@ -6,6 +7,7 @@ import { ensureUnarchivedAgentLoaded } from "../agent/agent-loading.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import { buildConfigOverrides } from "../persistence-hooks.js";
+import { isGraphReminderMessageId } from "../runs/daemon/labels.js";
 import type { QueueDeliveryPort } from "./delivery.js";
 
 interface AgentDeliveryOptions {
@@ -88,12 +90,30 @@ async function admitOrdinaryQueuedTurn(
   return current?.lifecycle === "idle" && current.pendingPermissions.size === 0;
 }
 
+/**
+ * A graph-run reminder waiting on a manually stopped thread must never start a foreground turn or
+ * clear the manual-stop mark, even on daemon startup before graph recovery runs.
+ */
+async function isObsoleteGraphReminder(
+  agentManager: AgentManager,
+  agentStorage: AgentStorage,
+  agentId: string,
+  item: QueueItem,
+): Promise<boolean> {
+  if (item.sendNow || !isGraphReminderMessageId(item.id)) return false;
+  const record = await agentStorage.get(agentId);
+  if (!record) return false;
+  return Boolean(agentManager.isManuallyStopped?.(record) ?? record.manuallyStoppedAt);
+}
+
 export function createAgentQueueDelivery(
   options: AgentDeliveryOptions,
 ): Omit<QueueDeliveryPort, "changed"> {
   const { agentManager, agentStorage, logger } = options;
   return {
     canStartWork: () => !agentManager.isRestartDraining(),
+    shouldDrop: (agentId, item) =>
+      isObsoleteGraphReminder(agentManager, agentStorage, agentId, item),
     async recoveryAgentIds() {
       const records = await agentStorage.list();
       return records
@@ -183,6 +203,10 @@ export function createAgentQueueDelivery(
         return null;
       }
       // A pause or edit during that check withdraws the admission: nothing reaches the provider.
+      if (!canStart()) return null;
+      if (await isObsoleteGraphReminder(agentManager, agentStorage, agentId, item)) {
+        return null;
+      }
       if (!canStart()) return null;
       return agentManager.startQueuedMessage(agentId, prompt, item, clientMessageId);
     },

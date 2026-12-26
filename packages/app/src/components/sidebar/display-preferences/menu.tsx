@@ -35,7 +35,6 @@ import {
 import { ThreadOrderToggle } from "../thread-order-toggle";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { useHosts } from "@/runtime/host-runtime";
-import { useProjectScreensShown } from "@/projects/project-screens";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useHasThreadSections } from "@/components/sidebar/thread-sections";
@@ -188,11 +187,9 @@ export function useSidebarDisplayPreferenceSection(): {
   // The headings of the two thread lists choose between them, so only a frame without them asks.
   const offersGrouping = !useHasThreadSections();
   const showHostFilter = hosts.length > 1;
-  // Where the folder sidebar is drawn and project screens are off, grouping reads "Folder" and
-  // the project filter is not offered, unless one is still set and needs a way to be cleared.
-  const projectScreens = useProjectScreensShown();
-  const foldersDrawn = useThreadFoldersSupported();
-  const folderWords = foldersDrawn && !projectScreens;
+  // Where the folder sidebar is drawn, grouping reads "Folder" and the project filter is not
+  // offered, unless one is still set and needs a way to be cleared.
+  const folderWords = useThreadFoldersSupported();
   const groupingLabels = folderWords ? FOLDER_GROUPING_LABELS : undefined;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
   const showProjectFilter =

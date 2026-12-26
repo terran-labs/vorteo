@@ -276,6 +276,7 @@ export const ru: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Чтобы выбрать профиль, подключитесь к этой среде снова",
     provider: {
       fallback: "Провайдер",
       select: "Выбрать провайдера агента",
@@ -1302,7 +1303,7 @@ export const ru: TranslationResources = {
       actions: {
         exitFocusMode: "Выйти из режима фокусировки",
         newTab: "Новая вкладка",
-        newAgent: "Новая беседа",
+        newAgent: "Новая беседа во вкладке",
         newTerminal: "Новый терминал",
         preparingTerminal: "Подготовка вкладки терминала",
         preparingTerminalTooltip: "Подготовка терминала...",
@@ -2587,6 +2588,7 @@ export const ru: TranslationResources = {
       initialPromptRequired: "Требуется начальный промпт",
       noProviders: "На выбранном хосте нет доступных провайдеров",
       modelDefaultsLoading: "Настройки модели по умолчанию всё ещё загружаются",
+      waitingForModels: "Сообщение будет отправлено, когда модели загрузятся.",
       noModelAvailable: "Для выбранного провайдера нет доступных моделей.",
       workspaceDirectoryNotFound: "Каталог рабочего пространства не найден",
       hostDisconnected: "Хост не подключён",

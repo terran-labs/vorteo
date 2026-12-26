@@ -303,6 +303,7 @@ export const ptBR: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Reconecte-se a este ambiente para selecionar um perfil",
     provider: {
       fallback: "Provedor",
       select: "Selecionar provedor do agente",
@@ -1304,7 +1305,7 @@ export const ptBR: TranslationResources = {
       actions: {
         exitFocusMode: "Sair do modo de foco",
         newTab: "Nova aba",
-        newAgent: "Nova conversa",
+        newAgent: "Nova conversa em uma aba",
         newTerminal: "Novo terminal",
         preparingTerminal: "Preparando aba de terminal",
         preparingTerminalTooltip: "Preparando terminal...",
@@ -2586,6 +2587,7 @@ export const ptBR: TranslationResources = {
       initialPromptRequired: "O prompt inicial é obrigatório",
       noProviders: "Nenhum provedor disponível no host selecionado",
       modelDefaultsLoading: "Os modelos padrão ainda estão carregando",
+      waitingForModels: "Sua mensagem será enviada quando os modelos terminarem de carregar.",
       noModelAvailable: "Nenhum modelo disponível para o provedor selecionado",
       workspaceDirectoryNotFound: "Diretório do workspace não encontrado",
       hostDisconnected: "Host não está conectado",

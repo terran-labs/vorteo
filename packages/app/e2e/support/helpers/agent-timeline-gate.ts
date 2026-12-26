@@ -203,10 +203,13 @@ export async function holdRewindCompletion(
   });
   let rewindSeen = false;
 
-  /** The thread's own state also says the rewind is over, so it waits with the reply. */
-  function reportsRewindOver(type: unknown, payload: Record<string, unknown> | null): boolean {
-    const agent = payload?.agent as { id?: unknown; rewind?: unknown } | undefined;
-    if (type !== "agent_update" || agent?.id !== agentId) return false;
+  /**
+   * The thread's own state also says the rewind is over, so it waits with the reply. Updates and
+   * the replies to the app's thread and timeline reads all carry that state.
+   */
+  function reportsRewindOver(payload: Record<string, unknown> | null): boolean {
+    const agent = payload?.agent as { id?: unknown; rewind?: unknown } | null | undefined;
+    if (agent?.id !== agentId) return false;
     if (agent.rewind) rewindSeen = true;
     return rewindSeen && !agent.rewind;
   }
@@ -215,7 +218,7 @@ export async function holdRewindCompletion(
     if (type === "agent.rewind.response" || type === "agent.timeline.replacement") {
       return payload?.agentId === agentId;
     }
-    return reportsRewindOver(type, payload);
+    return reportsRewindOver(payload);
   }
 
   function recordAcceptance(

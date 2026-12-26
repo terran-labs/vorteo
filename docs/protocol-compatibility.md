@@ -775,6 +775,19 @@ keeps using the single place, so nothing changes for either. Remove the gate and
 `folderPlaces` fallback after 2027-06-23, once the supported app and Host floors include the
 record.
 
+### Moving projects into folders
+
+`server_info.features.projectMigration` (`COMPAT(projectMigration)`, added 2026-12-24) advertises
+two requests, answered for the owner's app only and refused for anyone else:
+
+- `sidebar.state.back_up.request` copies the saved sidebar to `*.before-projects-<time>` and
+  returns the copy's file name.
+- `project.list_archived.request` returns the daemon's archived projects, which no other message
+  lists.
+
+The move itself is ordinary sidebar edits. An app connected to an older Host does not offer it.
+Remove the gate after 2027-06-24.
+
 ### The folder sidebar's tree
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
@@ -1255,11 +1268,11 @@ Optional fields arrive with it: `updating` on a usage window, `resetAppliedAt` o
 Added 2026-12-24. Every field is optional, older daemons omit it and older clients ignore it. Read each only when the Host advertises its feature; without the feature, absence means "unknown", not "no". Remove the gates after 2027-06-24.
 
 - `COMPAT(agentStopSeen)`, `features.agentStopSeen`: agent snapshots carry `stopSeenByParentAt` and `stopHandledByParentAt`, both ISO times about the thread's latest stop.
-  - `stopSeenByParentAt` is set when the Host's report of the stop (finished, errored, closed, canceled, not running, could not be reopened) was delivered into a turn of the thread named by `paseo.parent-agent-id`. A report that starts a turn counts once that turn has started. One that joins a running turn counts when the model takes it, if the starter's session can say so (`reportsSteerSettlement`, its `steer_settled` event with `started`; Claude can), and otherwise when the provider accepts it. It says the report was handed to a turn of the starter. It does not prove the starter acted on it.
+  - `stopSeenByParentAt` is set when the Host's report of the stop (finished, errored, closed, canceled, not running, could not be reopened) was delivered into a turn of the thread named by `paseo.parent-agent-id`. A report that starts a turn counts once that turn has started, and one saved in the starter's queue once a turn takes it from there. One that joins a running turn counts when the model takes it, if the starter's session can say so (`reportsSteerSettlement`, its `steer_settled` event with `started`; Claude can), and otherwise when the provider accepts it. It says the report was handed to a turn of the starter. It does not prove the starter acted on it.
   - `stopHandledByParentAt` is set when that starter next finishes a turn normally. A failed or canceled turn does not count. It says the starter got through a turn after being told. It does not prove the starter acted on the result. It is never sent without `stopSeenByParentAt`.
   - A turn of the starter that is canceled, or that was asked to stop and then ends as completed (Claude does this for a turn it opened itself), removes `stopSeenByParentAt` again while `stopHandledByParentAt` is not set, because the provider may have dropped the report unread. Nothing tells the starter again, so a report it had in fact read then stays unmarked.
   - Both are absent while the thread has a turn open. They are cleared when it opens one, when a turn of its fails to start, and when its conversation is rewound. A late report that describes a stop the thread has since left is not recorded. They stop being reported when the thread is detached or given another starter. The first time stands if the starter is told of the same stop again.
-  - Known gaps, where both stay absent: a starter that reads the result by polling instead of waiting for the report; a starter on another Host; a report the starter refused or never took (archived, held after import, paused at a usage limit); a permission request, which is not a stop; a report saved in the starter's queue because every account was at its limit, even after a turn takes it from there.
+  - Known gaps, where both stay absent: a starter that reads the result by polling instead of waiting for the report; a starter on another Host; a report the starter refused or never took (archived, held after import, paused at a usage limit); a permission request, which is not a stop; a report saved in the starter's queue because every account was at its limit, when it goes out only after a Host restart.
   - A report the model takes only after the turn it was sent into has ended belongs to the next turn. One it never takes is never marked: the session gave it back, a turn of the starter was canceled first, or the session closed. Nothing waits for it, so the subscription ends as before.
   - Known gap, where both can be set a turn early: a session that cannot say when the model takes a message, such as a durable session run by the session host, still counts a report as soon as it is accepted.
   - Known gap, where `stopSeenByParentAt` can outlive the report: a starter whose turn fails, that is closed mid-turn or that is lost with the Host keeps it, although its model may not have got through the report. Its next normal turn then sets `stopHandledByParentAt`.
@@ -1280,6 +1293,10 @@ A Host that advertises `agentQuestionReopen` reopens a question when its queued 
 ## Saved graphs
 
 `COMPAT(savedGraphs)`, added 2026-12-24: daemons advertise `features.savedGraphs` beside `features.graphRuns`, on the same setting. It is a capability of its own because a daemon may have the runs and not these. It gates `graph.list.request`, `graph.get.request`, `graph.check.request`, `graph.save.request`, `graph.get_statistics.request` and the `graph.changed` event, and the client refuses all of them before sending when it is absent. Graphs and drafts are plain JSON on the wire, so an app must read them with `graphSchema` and say so when it does not know the format. Codes, rules and ends are plain strings. Remove the compatibility note after 2027-06-24.
+
+## Practice mode
+
+`COMPAT(graphPractice)`, added 2026-12-25: daemons advertise `features.graphPractice` beside `features.savedGraphs`, on the same setting. It is a capability of its own because a daemon may have the graphs and no practice mode. It gates `graph.practice.get.request`, `graph.practice.set.request` and the `graph.practice.changed` event, and the client refuses all three before sending when it is absent. Only the owner's own app is told of the capability, answered or sent the event, as with runs. States, modes, results and paths are plain strings, and everything about a project but its id, repository and state is optional. A daemon refuses any mode but `practice` and `off`, so a mode added later cannot be turned on by mistake on an older daemon. `graph.practice.set.request` may carry `expected`, the graph and version the app showed as chosen or null for none, and is answered with the code `changed` and the present project when that is no longer so; without the field nothing is compared. No daemon was released with the capability and without this field, so it has no gate of its own. The event names the project and carries no report: an app asks again. Remove the compatibility note after 2027-06-25.
 
 ## Finished helpers
 

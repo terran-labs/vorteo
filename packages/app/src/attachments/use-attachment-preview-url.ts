@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  peekAttachmentPreviewUrl,
+  shareAttachmentPreviewUrl,
+} from "@/attachments/shared-preview-url";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { releaseAttachmentPreviewUrl, resolveAttachmentPreviewUrl } from "@/attachments/service";
 
 export function useAttachmentPreviewUrl(
   attachment: AttachmentMetadata | null | undefined,
 ): string | null {
-  const [url, setUrl] = useState<string | null>(null);
-  const activeAttachmentRef = useRef<AttachmentMetadata | null>(null);
+  const [url, setUrl] = useState(() => peekAttachmentPreviewUrl(attachment));
   const attachmentRef = useRef(attachment);
   attachmentRef.current = attachment;
 
@@ -16,46 +18,30 @@ export function useAttachmentPreviewUrl(
   const mimeType = attachment?.mimeType;
 
   useEffect(() => {
-    let disposed = false;
-    let currentUrl: string | null = null;
     const current = attachmentRef.current;
-
-    activeAttachmentRef.current = current ?? null;
     if (!current) {
       setUrl(null);
       return;
     }
 
+    let disposed = false;
+    const preview = shareAttachmentPreviewUrl(current);
     void (async () => {
       try {
-        const resolved = await resolveAttachmentPreviewUrl(current);
-        if (disposed) {
-          await releaseAttachmentPreviewUrl({ attachment: current, url: resolved });
-          return;
-        }
-        currentUrl = resolved;
-        setUrl(resolved);
+        const loaded = await preview.loaded;
+        if (!disposed) setUrl(loaded);
       } catch (error) {
         console.error("[attachments] Failed to resolve preview URL", {
           attachmentId: current.id,
           error,
         });
-        if (!disposed) {
-          setUrl(null);
-        }
+        if (!disposed) setUrl(null);
       }
     })();
 
     return () => {
       disposed = true;
-      const activeAttachment = activeAttachmentRef.current;
-      if (!currentUrl || !activeAttachment) {
-        return;
-      }
-      void releaseAttachmentPreviewUrl({
-        attachment: activeAttachment,
-        url: currentUrl,
-      });
+      preview.release();
     };
   }, [id, storageType, storageKey, mimeType]);
 

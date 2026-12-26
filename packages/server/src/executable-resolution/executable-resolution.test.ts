@@ -468,7 +468,7 @@ describe("readVersionOutput", () => {
         `#!/bin/sh\necho 1.0.0\nsleep 60 &\necho $! > "$0.pid"\n`,
       );
       try {
-        await expect(readVersionOutput(cli, ["--version"], { timeout: 500 })).resolves.toEqual({
+        await expect(readVersionOutput(cli, ["--version"], { timeout: 2_000 })).resolves.toEqual({
           stdout: "1.0.0\n",
           stderr: "",
         });

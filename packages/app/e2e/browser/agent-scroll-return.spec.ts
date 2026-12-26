@@ -17,6 +17,7 @@ import {
   expectTimelinePromptVisible,
   openAgentTimeline,
   seedLongMockAgentTimeline,
+  waitForTimelineGeometryToSettle,
 } from "../support/helpers/timeline-pagination";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 
@@ -69,16 +70,26 @@ test("pointer jitter cannot turn geometry changes into scroll intent", async ({ 
     await expectTimelinePromptVisible(page, longChat.newestPrompt);
     await expectChatAtBottom(page);
 
-    const scroll = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-    const bounds = await scroll.boundingBox();
-    expect(bounds, "Expected visible chat scroll bounds").not.toBeNull();
-    await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+    const message = page
+      .locator('[data-testid="agent-chat-scroll"]:visible')
+      .first()
+      .getByText(longChat.newestPrompt, { exact: true });
+    const bounds = await message.boundingBox();
+    expect(bounds, "Expected visible message bounds").not.toBeNull();
+    // Within the message's first line, so the jitter selects no text.
+    const pressX = bounds!.x + 40;
+    const pressY = bounds!.y + 12;
+    await page.mouse.move(pressX, pressY);
     await page.mouse.down();
-    await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2 - 3);
+    await page.mouse.move(pressX, pressY - 3);
     await page.setViewportSize({ width: 390, height: 1124 });
+    // The chat must draw the taller window, or a slow machine skips the change this test is about.
+    await waitForTimelineGeometryToSettle(page);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.mouse.move(410, bounds!.y + bounds!.height / 2 - 3);
+    await page.mouse.move(410, pressY - 3);
     await page.mouse.up();
+    // Leaving the chat can select text on the way, and a chat holds still while its text is selected.
+    await page.evaluate(() => getSelection()?.removeAllRanges());
 
     await longChat.client.sendAgentMessage(longChat.agentId, backgroundPrompt);
     await longChat.client.waitForFinish(longChat.agentId, 20_000);

@@ -5,6 +5,7 @@ import { PortalHost } from "@gorhom/portal";
 import { StreamColumns, useStreamColumns } from "./columns/layout";
 import { useStreamColumnWidthStyle } from "./columns/column-width";
 import {
+  useJoinsWorkspaceCards,
   useWorkspaceCardHost,
   useInlineCardsHost,
   WorkspaceCardsPortal,
@@ -244,6 +245,7 @@ function StreamJumpButton({
 interface WorkspaceStreamColumnsInput {
   agentId: string;
   showTaskCards?: boolean;
+  joinsWorkspaceCards?: boolean;
   trailingCards?: ReactNode;
   contentMaxWidth: number;
 }
@@ -261,15 +263,17 @@ function selectThreadCardsHost(
 function useWorkspaceStreamColumns({
   agentId,
   showTaskCards,
+  joinsWorkspaceCards,
   trailingCards,
   contentMaxWidth,
 }: WorkspaceStreamColumnsInput) {
   const workspaceCardHost = useWorkspaceCardHost(agentId);
+  const joinsCards = useJoinsWorkspaceCards(joinsWorkspaceCards);
   const columns = useStreamColumns(
     {
       showTaskCards: !workspaceCardHost && showTaskCards,
       trailingCards: workspaceCardHost ? null : trailingCards,
-      externalCards: !!workspaceCardHost,
+      externalCards: !!workspaceCardHost || joinsCards,
     },
     contentMaxWidth,
   );
@@ -485,6 +489,8 @@ export interface AgentStreamViewHandle {
 
 export interface AgentStreamViewProps {
   showTaskCards?: boolean;
+  /** The first message of a draft whose thread will take over the workspace's cards. */
+  joinsWorkspaceCards?: boolean;
   trailingCards?: ReactNode;
   composer?: ReactNode;
   agentId: string;
@@ -546,6 +552,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
   function AgentStreamView(
     {
       showTaskCards,
+      joinsWorkspaceCards,
       trailingCards,
       composer,
       agentId,
@@ -575,6 +582,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { workspaceCardHost, columns, splitColumns } = useWorkspaceStreamColumns({
       agentId,
       showTaskCards,
+      joinsWorkspaceCards,
       trailingCards,
       contentMaxWidth,
     });
@@ -2026,6 +2034,7 @@ function agentStreamViewPropsEqual(
   if (left.composer !== right.composer) reasons.push("composer");
   if (left.trailingCards !== right.trailingCards) reasons.push("trailingCards");
   if (left.showTaskCards !== right.showTaskCards) reasons.push("showTaskCards");
+  if (left.joinsWorkspaceCards !== right.joinsWorkspaceCards) reasons.push("joinsWorkspaceCards");
   if (left.serverId !== right.serverId) reasons.push("serverId");
   reasons.push(...collectAgentScreenAgentDiffs(left.context, right.context));
   if (left.streamItems !== right.streamItems) reasons.push("streamItems");
