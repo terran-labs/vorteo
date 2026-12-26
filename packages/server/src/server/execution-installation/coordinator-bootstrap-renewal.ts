@@ -50,6 +50,7 @@ import {
   BootstrapExecutorRecordSchema,
   ProcessObservationSchema,
 } from "./coordinator-bootstrap-process.js";
+import { hostWorkerArgumentDigests } from "./host-worker-command.js";
 import { InstallationConfigSchema, type InstallationConfig } from "./config.js";
 import { parseLifecycleJournal } from "./lifecycle-journal.js";
 import { EnrollmentNativeIdentitySchema } from "./maintenance/native-identity.js";
@@ -294,8 +295,9 @@ export function verifyRenewalHostProcess(input: {
     observed.uid !== input.uid ||
     observed.parentPid <= 1 ||
     observed.executable !== input.node ||
-    observed.argumentsSha256 !==
-      sha(JSON.stringify([input.node, path.join(input.root, workerRelative)]))
+    !hostWorkerArgumentDigests(input.node, path.join(input.root, workerRelative)).includes(
+      observed.argumentsSha256,
+    )
   )
     throw new BootstrapRequestConflict(
       "Running Host does not match the selected immutable renewal release",

@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { tmpdir } from "node:os";
+import { tmpdir, totalmem } from "node:os";
 import { fileURLToPath } from "node:url";
 import { hashSync } from "bcryptjs";
 import {
@@ -1790,7 +1790,18 @@ test("Host identity binds exact executable, argv, owner and process lifetime", (
     root: "/fixture/release",
   };
   expect(verifyRenewalHostProcess(input)).toEqual(observed);
+  // The supervisor starts its worker with the heap limit it computes for this computer.
+  const worker = path.join("/fixture/release", workerRelative);
+  const heapMb = Math.min(12288, Math.floor(totalmem() / 4 / 1024 / 1024));
+  const startedWith = (...options: string[]) => ({
+    argumentsSha256: sha(JSON.stringify(["/fixture/node", ...options, worker])),
+  });
+  const limited = { ...observed, ...startedWith(`--max-old-space-size=${heapMb}`) };
+  expect(verifyRenewalHostProcess({ ...input, observed: limited })).toEqual(limited);
   for (const change of [
+    startedWith(`--max-old-space-size=${heapMb + 1}`),
+    startedWith(`--max-old-space-size=${heapMb}`, "--inspect"),
+    startedWith("--require=/other/code.js"),
     { pid: 304 },
     { uid: observed.uid + 1 },
     { parentPid: 1 },
