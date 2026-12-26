@@ -28677,6 +28677,8 @@ const TURN_CALL_SITE_DECISIONS: Record<string, string> = {
     "checklist wake; a held thread is never eligible, and refused when held",
   "agent/questions/default-time.ts startQuestionDefaultNotice":
     "a question's default time passed; a held thread is never eligible, and refused when held",
+  "runs/daemon/borrowed-thread-host.ts steerOrReplaceActiveTurn":
+    "graph-run stop notice to a borrowed thread; a held thread is never eligible, and refused when held without queueing",
   "schedule/service.ts runAgent":
     "schedules and heartbeats; refused when held, except the owner's own run-once",
 };

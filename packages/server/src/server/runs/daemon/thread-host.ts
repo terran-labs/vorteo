@@ -69,6 +69,7 @@ function hasLabels(record: StoredAgentRecord, labels: Record<string, string>): b
 }
 
 function holdOf(config: ManagedAgent["config"] | StoredAgentRecord["config"]): string | null {
+  if (config?.importHold) return "import hold";
   if (config?.usageLimitHold && !config.usageLimitHold.releasedAt) return "usage limit";
   if (config?.quotaReserve?.state.kind === "stopped") return "stopped";
   return config?.quotaPausedAt ? "quota pause" : null;
