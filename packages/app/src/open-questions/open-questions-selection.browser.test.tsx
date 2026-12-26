@@ -456,7 +456,7 @@ describe("OpenQuestionsCard postponed deep links and answered option previews", 
     useConversationTargetStore.setState({ target: null, highlight: null });
   });
 
-  it("opens the modal for an all-postponed deep link and keeps it open after the highlight expires", () => {
+  it("keeps postponed deep links on the conversation without auto-opening the modal", () => {
     const postponed: AgentQuestion = {
       id: "q-postponed-deep",
       question: "Should we rename the beta channel?",
@@ -509,14 +509,24 @@ describe("OpenQuestionsCard postponed deep links and answered option previews", 
         );
       });
 
-      const headingBtn = container.querySelector('[data-testid="open-questions-postponed-open"]');
+      const headingBtn = container.querySelector<HTMLElement>(
+        '[data-testid="open-questions-postponed-open"]',
+      );
       expect(headingBtn?.textContent).toContain("Postponed (1)");
+      // The conversation target stays intact for scrolling, and the modal stays closed.
+      expect(useConversationTargetStore.getState().target?.id).toBe(postponed.id);
+      expect(container.querySelector('[data-testid="mock-expanded-questions-modal"]')).toBeNull();
+
+      // Opening Postponed (1) manually still opens the modal focused on that postponed question.
+      act(() => {
+        headingBtn?.click();
+      });
       const modal = container.querySelector('[data-testid="mock-expanded-questions-modal"]');
       expect(modal).not.toBeNull();
       expect(modal?.getAttribute("data-postponed-open")).toBe("true");
       expect(modal?.getAttribute("data-focused-key")).toBe(postponed.id);
 
-      // Highlight expiring after 30s must not close the modal or drop its focused key.
+      // Highlight expiring after 30s must not close the manually opened modal or drop its focus.
       act(() => {
         useConversationTargetStore.getState().clearHighlight(77);
       });
@@ -525,6 +535,41 @@ describe("OpenQuestionsCard postponed deep links and answered option previews", 
       expect(modalAfter?.getAttribute("data-focused-key")).toBe(postponed.id);
     } finally {
       act(() => root.unmount());
+    }
+
+    // Pressing the question's own inline row sets opensFullView and opens the modal directly.
+    const container2 = document.createElement("div");
+    document.body.appendChild(container2);
+    const root2 = createRoot(container2);
+    try {
+      act(() => {
+        root2.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestionsCard serverId="srv-1" agentId="agent-1" />
+          </QueryClientProvider>,
+        );
+      });
+      expect(container2.querySelector('[data-testid="mock-expanded-questions-modal"]')).toBeNull();
+      act(() => {
+        useConversationTargetStore.getState().set({
+          serverId: "srv-1",
+          agentId: "agent-1",
+          kind: "question",
+          id: postponed.id,
+          seq: 1,
+          epoch: "e1",
+          requestId: 78,
+          expiresAt: Date.now() + 20_000,
+          opensFullView: true,
+        });
+      });
+      const inlineModal = container2.querySelector('[data-testid="mock-expanded-questions-modal"]');
+      expect(inlineModal).not.toBeNull();
+      expect(inlineModal?.getAttribute("data-postponed-open")).toBe("true");
+      expect(inlineModal?.getAttribute("data-focused-key")).toBe(postponed.id);
+    } finally {
+      act(() => root2.unmount());
+      container2.remove();
     }
   });
 

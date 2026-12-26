@@ -337,9 +337,10 @@ function buildQuestionsHeadingAction(input: {
 }
 
 /**
- * Handles one-shot question deep links for a thread: expands the card for waiting/triage questions
- * and opens the full view for postponed ones, keyed by `requestId` so expiry, repeat clicks, and
- * later postpones never re-trigger or drop the opened modal.
+ * Handles one-shot question deep links for a thread: expands the card for waiting/triage questions,
+ * keyed by `requestId` so expiry and repeat clicks never re-trigger. Postponed questions stay on the
+ * conversation for Open links from outside the thread, and open the full view only when the caller
+ * explicitly requests it (such as pressing the question's own inline anchor row).
  */
 function useQuestionDeepLink({
   serverId,
@@ -357,7 +358,7 @@ function useQuestionDeepLink({
   allOpen: readonly AgentQuestion[];
   setExpanded: (update: SupportingCardUpdate) => void;
   onOpenPostponed: (questionId: string) => void;
-}): string | null {
+}): { focusedCardId: string | null; focusedModalKey: string | null } {
   const target = useConversationHighlight(serverId, agentId);
   const rawFocusedId = target?.kind === "question" ? target.id : null;
   const focusedIsCardOpen =
@@ -374,12 +375,15 @@ function useQuestionDeepLink({
     if (focusedIsCardOpen) {
       handledRequestIdRef.current = target.requestId;
       setExpanded(true);
-    } else if (focusedIsPostponed) {
+    } else if (focusedIsPostponed && target.opensFullView) {
       handledRequestIdRef.current = target.requestId;
       onOpenPostponed(target.id);
     }
   }, [focusedIsCardOpen, focusedIsPostponed, onOpenPostponed, setExpanded, target]);
-  return focusedIsCardOpen ? rawFocusedId : null;
+  return {
+    focusedCardId: focusedIsCardOpen ? rawFocusedId : null,
+    focusedModalKey: focusedIsCardOpen || focusedIsPostponed ? rawFocusedId : null,
+  };
 }
 
 function OpenQuestionsContent({
@@ -430,8 +434,9 @@ function OpenQuestionsContent({
     setModalFocusedKey(questionId);
     setModalOpen(true);
   }, []);
-  // "Open" in the global card lands here with its question expanded and highlighted (#660).
-  const focusedCardId = useQuestionDeepLink({
+  // "Open" in the global card lands here with waiting questions expanded and highlighted (#660),
+  // and keeps postponed deep links on the thread conversation unless the inline row opens the modal.
+  const { focusedCardId, focusedModalKey } = useQuestionDeepLink({
     serverId,
     agentId,
     open,
@@ -441,9 +446,9 @@ function OpenQuestionsContent({
     onOpenPostponed: openPostponedInModal,
   });
   const openModal = useCallback(() => {
-    setModalFocusedKey(focusedCardId);
+    setModalFocusedKey(focusedModalKey);
     setModalOpen(true);
-  }, [focusedCardId]);
+  }, [focusedModalKey]);
   const closeModal = useCallback(() => {
     if (modalFocusedKey) {
       useConversationTargetStore
