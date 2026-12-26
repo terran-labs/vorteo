@@ -1,3 +1,4 @@
+import type { RecoverableMergeGate } from "../merge-gate.js";
 import type { PullFacts, PullRef } from "../types.js";
 import { outOfDate, readIssueNow, whyNotNow, type AtCommit } from "./issue-now.js";
 import { failed, waiting, type ActionAnswer, type FactoryActionPorts } from "./ports.js";
@@ -8,22 +9,35 @@ import { failed, waiting, type ActionAnswer, type FactoryActionPorts } from "./p
  * says "merged" only for a merge the gate has confirmed.
  */
 
+/**
+ * Makes the change that is handed over, or throws when the step has stopped or run out of time.
+ * Once begun, a change is let through to its end, and whoever stops the step waits for it.
+ */
+export type HandOver = <T>(change: () => Promise<T>) => Promise<T>;
+
 interface MergeOf extends AtCommit {
-  /** Aborted once the step is to stop. A merge not yet handed to the gate is then not made. */
-  signal: AbortSignal;
+  handOver: HandOver;
 }
+
+type MergeResult = Awaited<ReturnType<RecoverableMergeGate["merge"]>>;
 
 /** GitHub is still at work on it: the checks run, or it has not said whether it can be merged. */
 function isUnfinished({ checks, mergeable }: PullFacts): boolean {
   return checks === "pending" || mergeable === null;
 }
 
-async function writeDown(
+/** One change: a merge the gate confirms and does not reach Factory's record would be half done. */
+async function writtenDown(
   ports: FactoryActionPorts,
   { issue, head }: AtCommit,
-  mergeSha: string,
-): Promise<ActionAnswer> {
-  await ports.recordMerge(issue, head, mergeSha);
+  merging: Promise<MergeResult>,
+): Promise<MergeResult> {
+  const result = await merging;
+  if ("mergeSha" in result) await ports.recordMerge(issue, head, result.mergeSha);
+  return result;
+}
+
+function merged(head: string, mergeSha: string): ActionAnswer {
   const summary = `${head} was merged as ${mergeSha}.`;
   return { kind: "done", outcome: "merged", summary, values: {}, commit: mergeSha };
 }
@@ -31,14 +45,16 @@ async function writeDown(
 /** GitHub has merged it, as when the daemon stopped before the merge was written down. */
 async function takeUpMerged(
   ports: FactoryActionPorts,
-  at: AtCommit,
-  merged: PullRef,
+  { handOver, ...at }: MergeOf,
+  pr: PullRef,
 ): Promise<ActionAnswer> {
-  if (merged.headSha !== at.head) {
-    return failed(`GitHub merged ${merged.headSha}. This step is about ${at.head}.`);
+  const { issue, head } = at;
+  if (pr.headSha !== head) {
+    return failed(`GitHub merged ${pr.headSha}. This step is about ${head}.`);
   }
-  const result = await ports.mergeGate.recoverMerged(at.issue, merged);
-  if ("mergeSha" in result) return writeDown(ports, at, result.mergeSha);
+  const { mergeGate } = ports;
+  const result = await handOver(() => writtenDown(ports, at, mergeGate.recoverMerged(issue, pr)));
+  if ("mergeSha" in result) return merged(head, result.mergeSha);
   return result.code ? failed(result.refused) : waiting(result.refused);
 }
 
@@ -60,23 +76,26 @@ async function afterRefusal(
 
 export async function mergeThroughGate(
   ports: FactoryActionPorts,
-  { signal, ...at }: MergeOf,
+  about: MergeOf,
 ): Promise<ActionAnswer> {
+  const { handOver, ...at } = about;
   const { issue, head } = at;
   const now = await readIssueNow(ports, issue);
   if (now.kind === "waiting") return now;
-  if (now.merged) return takeUpMerged(ports, at, now.merged.pr);
+  if (now.merged) return takeUpMerged(ports, about, now.merged.pr);
   const notNow = whyNotNow(ports, issue, now);
   if (notNow) return notNow;
 
-  const decision = await ports.mergeGate.evaluate(issue);
+  const { mergeGate } = ports;
+  const decision = await mergeGate.evaluate(issue);
   if (!decision.ready) return afterRefusal(ports, at, decision.waitingOn);
   const { pr, verdict, acceptance } = decision;
   if (pr.headSha !== head) {
     return afterRefusal(ports, at, `The merge gate approved ${pr.headSha} and not ${head}.`);
   }
-  if (signal.aborted) return waiting("The step was stopped before the merge.");
-  const result = await ports.mergeGate.merge(issue, pr, verdict, acceptance);
-  if ("mergeSha" in result) return writeDown(ports, at, result.mergeSha);
+  const result = await handOver(() =>
+    writtenDown(ports, at, mergeGate.merge(issue, pr, verdict, acceptance)),
+  );
+  if ("mergeSha" in result) return merged(head, result.mergeSha);
   return afterRefusal(ports, at, result.refused);
 }

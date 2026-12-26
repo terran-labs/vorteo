@@ -22,7 +22,8 @@ import {
   sensitiveFilesTouched,
 } from "./at-commit.js";
 import { clearToBuild } from "./clear-to-build.js";
-import { mergeThroughGate } from "./merge.js";
+import { CutOff } from "./cut-off.js";
+import { mergeThroughGate, type HandOver } from "./merge.js";
 import type { ActionAnswer, FactoryActionPorts } from "./ports.js";
 import { HEAD, liveIssue, MERGE, NEXT } from "./test-utils/live-issue.js";
 
@@ -95,6 +96,9 @@ const changes =
     );
     facts.pulls[0].changes = all;
   };
+
+/** The step lets every change be made. */
+const handOver: HandOver = (change) => change();
 
 /** A short word for an answer, so a table can be read. */
 function short(answer: ActionAnswer): string {
@@ -230,10 +234,7 @@ describe("the steps about one commit", () => {
     ["complete checks", checksComplete],
     ["sensitive files", sensitiveFilesTouched],
     ["existing tests", existingTestsChanged],
-    [
-      "merge",
-      (ports, about) => mergeThroughGate(ports, { ...about, signal: new AbortController().signal }),
-    ],
+    ["merge", (ports, about) => mergeThroughGate(ports, { ...about, handOver })],
   ];
   it.each(every)("says nothing about another commit: %s", async (_name, act) => {
     const { ports, world } = liveIssue(...built, builds(NEXT), checks("passing"));
@@ -268,9 +269,8 @@ describe("the steps about one commit", () => {
 });
 
 describe("merge", () => {
-  const { signal } = new AbortController();
   const ready = [plans("plan-1"), go, builds(HEAD), checks("passing")];
-  const merge = ({ ports }: Live) => mergeThroughGate(ports, { issue, head: HEAD, signal });
+  const merge = ({ ports }: Live) => mergeThroughGate(ports, { issue, head: HEAD, handOver });
 
   it("merges what the gate approves, once, and writes it down", async () => {
     const live = liveIssue(...ready);
@@ -401,8 +401,7 @@ describe("merge", () => {
     // The gate merged a commit that is not the one the step is about.
     const live = liveIssue(...ready);
     await merge(live);
-    const { signal: open } = new AbortController();
-    const about = { issue, head: NEXT, signal: open };
+    const about = { issue, head: NEXT, handOver };
     expect(short(await mergeThroughGate(live.ports, about))).toBe("failed");
     // The merge lane is elsewhere for the moment.
     live.world.epoch = null;
@@ -420,13 +419,17 @@ describe("merge", () => {
     expect(live.world.submitted).toEqual([HEAD]);
   });
 
-  it("is not made once the step is to stop", async () => {
+  it("is made, and taken up, only where the step hands it over", async () => {
     const live = liveIssue(...ready);
-    const stopping = new AbortController();
-    stopping.abort();
-    const about = { issue, head: HEAD, signal: stopping.signal };
-    expect(short(await mergeThroughGate(live.ports, about))).toBe("waiting");
+    const tooLate = () => Promise.reject(new CutOff("out of time"));
+    const about = { issue, head: HEAD, handOver: tooLate };
+    await expect(mergeThroughGate(live.ports, about)).rejects.toThrow(CutOff);
     expect(live.world.submitted).toEqual([]);
+    // GitHub has it. The gate completes such a merge, which is a change as well.
+    await merge(live);
+    live.world.recorded = [];
+    await expect(mergeThroughGate(live.ports, about)).rejects.toThrow(CutOff);
+    expect(live.world.recorded).toEqual([]);
   });
 });
 

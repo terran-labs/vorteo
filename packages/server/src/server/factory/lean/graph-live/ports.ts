@@ -9,6 +9,9 @@ import type { Installation } from "../types.js";
 /**
  * What Factory's graph actions ask of Factory. Each is something one of its passes already does
  * for an issue, so an action adds no rule of its own about when work may go on.
+ *
+ * A step does not wait for a question for ever. Those that go to GitHub get a signal that aborts
+ * once nobody waits for the answer any more, so the request can be ended too.
  */
 
 export type FactoryRecord = IssueLedger & IssueJudgmentLedger;
@@ -22,7 +25,7 @@ export interface FactoryActionPorts {
    * The issue on GitHub, read now and not from a copy. As in a pass, `checks` and `reviewEligible`
    * already say what Factory verified for the review of that commit.
    */
-  readFacts(issue: number): Promise<LeanGitHubFacts>;
+  readFacts(issue: number, signal?: AbortSignal): Promise<LeanGitHubFacts>;
   readRecord(): Promise<FactoryRecord>;
   /** From the project's Factory configuration on the default branch. Throws when it is unreadable. */
   readPolicy(): Promise<{ sensitivePaths: readonly string[]; recipeFiles: readonly string[] }>;
@@ -30,9 +33,13 @@ export interface FactoryActionPorts {
    * Every check of this commit, the owner's own commands among them. Null until all are verified.
    * It starts none of them. A command that failed is null too, as in a pass.
    */
-  completeChecks(issue: number, head: string): Promise<VerifiedHostedChecks | null>;
+  completeChecks(
+    issue: number,
+    head: string,
+    signal?: AbortSignal,
+  ): Promise<VerifiedHostedChecks | null>;
   /** Whether the shared heavy checks passed on this commit. True where the project has none. */
-  heavyChecksReady(issue: number, head: string): Promise<boolean>;
+  heavyChecksReady(issue: number, head: string, signal?: AbortSignal): Promise<boolean>;
   /** The gate that Factory's own passes merge through. */
   mergeGate: RecoverableMergeGate;
   /** Writes the merge into Factory's record. Safe to call again for the same merge. */

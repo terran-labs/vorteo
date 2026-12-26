@@ -18,6 +18,7 @@ import {
   SENSITIVE,
 } from "../practice/test-utils/made-up-issue.js";
 import { createFactoryActions, type FactoryActionsOptions } from "./doer.js";
+import type { FactoryActionPorts } from "./ports.js";
 import { HEAD, liveIssue, MERGE, NEXT } from "./test-utils/live-issue.js";
 
 const REPOSITORY = "owner/repo";
@@ -49,45 +50,92 @@ afterEach(async () => {
 });
 
 /** The engine writes every move to disk, which takes longer on a busy computer. */
-function soon(check: () => void): Promise<void> {
+function soon(check: () => void | Promise<void>): Promise<void> {
   return vi.waitFor(check, { timeout: 10_000, interval: 5 });
 }
 
-/** The doer with a clock of its own. A first look is made at once, and the others on request. */
+function gate() {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
+}
+
+/** Whatever needs no more than its turn has happened after this. */
+function drained(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+interface Timer {
+  dueAt: number;
+  work: () => void;
+}
+
+/** The doer with a clock of its own. A first look is made at once, and the rest as time passes. */
 function doerFor(
   live: ReturnType<typeof liveIssue>,
   options: Pick<FactoryActionsOptions, "report"> & Partial<FactoryActionsOptions>,
 ) {
-  const later: (() => void)[] = [];
-  const looks = { planned: 0 };
+  const timers = new Set<Timer>();
   const clock = { now: 0 };
   const problems: unknown[] = [];
+  let readsOpen = 0;
   const actions = createFactoryActions({
     ports: live.ports,
     repository: REPOSITORY,
-    store,
+    store: {
+      async read(runId) {
+        readsOpen += 1;
+        try {
+          return await store.read(runId);
+        } finally {
+          readsOpen -= 1;
+        }
+      },
+    },
     loadGraph: async () => ONE_ISSUE_GRAPH,
     limitEnd: async () => Infinity,
     now: () => clock.now,
     schedule(delayMs, work) {
-      looks.planned += 1;
-      let isOff = false;
-      const run = () => {
-        if (!isOff) work();
-      };
-      if (delayMs) later.push(run);
-      else queueMicrotask(run);
-      return () => (isOff = true);
+      const timer: Timer = { dueAt: clock.now + delayMs, work };
+      timers.add(timer);
+      if (!delayMs) queueMicrotask(() => timers.delete(timer) && work());
+      return () => timers.delete(timer);
     },
     onProblem: (_runId, error) => problems.push(error),
     ...options,
   });
-  /** Lets the time pass until the doer looks again. */
-  async function lookAgain() {
-    await soon(() => expect(later.length).toBeGreaterThan(0));
-    for (const look of later.splice(0)) look();
+
+  /** Until the doer has done all it can for now. */
+  async function quiet() {
+    await soon(async () => {
+      await drained();
+      expect(readsOpen).toBe(0);
+    });
   }
-  return { actions, clock, problems, looks, later, lookAgain };
+  function nextTimer(): Timer | undefined {
+    return [...timers].toSorted((one, other) => one.dueAt - other.dueAt)[0];
+  }
+  /** Time passes, and what falls due on the way happens in its order. */
+  async function pass(ms: number) {
+    const until = clock.now + ms;
+    await quiet();
+    for (let next = nextTimer(); next && next.dueAt <= until; next = nextTimer()) {
+      timers.delete(next);
+      clock.now = Math.max(clock.now, next.dueAt);
+      next.work();
+      await quiet();
+    }
+    clock.now = until;
+  }
+  /** Waits until the step waits, and lets the time pass until it is looked at again. */
+  async function lookAgain() {
+    await soon(async () => {
+      await quiet();
+      expect(timers.size).toBe(1);
+    });
+    await pass((nextTimer()?.dueAt ?? clock.now) - clock.now);
+  }
+  return { actions, clock, problems, timers, quiet, pass, lookAgain };
 }
 
 describe("a run of one issue", () => {
@@ -185,14 +233,13 @@ describe("a run of one issue", () => {
     const script = { Plan: [planned], Build: [builtAs(live, HEAD)] };
     const run = runOf(live, script, { limitEnd: async () => 90_000 });
     await run.driver.start(start);
-    for (const now of [89_999, 90_000]) {
-      await soon(() => expect(run.later).toHaveLength(1));
-      run.clock.now = now;
-      await run.lookAgain();
-    }
+    await run.lookAgain();
+    expect(run.ends).toEqual([]);
+    await run.lookAgain();
     await soon(() => expect(run.ends).toEqual(["asked: timed out"]));
     await run.driver.settled(RUN);
-    expect(run.later).toEqual([]);
+    expect(run.clock.now).toBe(90_000);
+    expect(run.timers.size).toBe(0);
   });
 });
 
@@ -214,30 +261,66 @@ describe("one step", () => {
     return { run: start, ticket: ticket(PLACES[name]), step, given };
   }
 
-  /** Tells what it finds to nobody but the test. `answers` are the run's first ones to a finish. */
-  function alone(live: ReturnType<typeof liveIssue>, answers: ("throws" | "refuses")[] = []) {
+  interface Alone extends Partial<FactoryActionsOptions> {
+    /** What happens to the first things it writes down. */
+    writes?: (() => Promise<void>)[];
+    /** The run has no such outcome. */
+    refuses?: boolean;
+  }
+
+  /** Tells what it finds to nobody but the test. */
+  function alone(
+    live: ReturnType<typeof liveIssue>,
+    { writes = [], refuses = false, ...options }: Alone = {},
+  ) {
     const said: string[] = [];
     const doer = doerFor(live, {
       report: {
         async finish(_runId, { ticket, outcome, result }) {
-          const answer = answers.shift();
-          if (answer === "throws") throw new Error("The disk is full.");
-          if (answer === "refuses") return { kind: "refused", reason: "It has no such outcome." };
+          await writes.shift()?.();
+          if (refuses) return { kind: "refused", reason: "It has no such outcome." };
           said.push(outcome);
           return { kind: "accepted", body: { move: "finished", ticket, outcome, result } };
         },
-        trouble: async (_runId, _ticket, outcome, summary) => {
+        async trouble(_runId, _ticket, outcome, summary) {
+          await writes.shift()?.();
           said.push(`${outcome}: ${summary}`);
         },
       },
+      ...options,
     });
     return { ...doer, said };
   }
 
-  function gate() {
-    let open = () => {};
-    const opened = new Promise<void>((resolve) => (open = resolve));
-    return { open, opened };
+  const fullDisk = () => Promise.reject(new Error("The disk is full."));
+  const never = () => new Promise<never>(() => {});
+  const HOUR = 60 * 60_000;
+
+  type Doer = ReturnType<typeof alone>["actions"];
+  type Halt = (actions: Doer, input: StepToStart) => Promise<void>;
+  const stop: Halt = (actions, input) => actions.stop({ ...input, link: null, why: "stop" });
+  const close: Halt = (actions) => actions.close();
+  const halts: [string, Halt][] = [
+    ["stop", stop],
+    ["shutdown", close],
+  ];
+
+  /** The gate's approval, or the merge itself, waits until the test lets it go on. */
+  function heldAt(name: "evaluate" | "submit", live: ReturnType<typeof liveIssue>) {
+    const [reached, held] = [gate(), gate()];
+    const { mergeGate } = live.ports;
+    const { submit } = live.gateDeps;
+    async function hold() {
+      reached.open();
+      await held.opened;
+    }
+    if (name === "submit") {
+      live.gateDeps.submit = (target) => hold().then(() => submit(target));
+    } else {
+      const evaluate = (number: number) => hold().then(() => mergeGate.evaluate(number));
+      live.ports.mergeGate = { ...mergeGate, evaluate };
+    }
+    return { reached: reached.opened, letGo: held.open };
   }
 
   it("merges once, however often it is begun and whatever could not be written down", async () => {
@@ -266,7 +349,10 @@ describe("one step", () => {
 
   it("tells the run again when that failed, and says so when the run refuses it", async () => {
     const live = liveIssue(...ready);
-    const { actions, lookAgain, said, problems } = alone(live, ["throws", "refuses"]);
+    const { actions, lookAgain, said, problems } = alone(live, {
+      writes: [fullDisk],
+      refuses: true,
+    });
     actions.start(await begun("Merge"));
     await soon(() => expect(problems).toHaveLength(1));
     expect(said).toEqual([]);
@@ -275,59 +361,368 @@ describe("one step", () => {
     expect(live.world.submitted).toEqual([HEAD]);
   });
 
-  it("makes no merge after a stop, and lets one that was handed over end", async () => {
+  it.each(halts)("begins no merge after a %s", async (_name, halt) => {
     const input = await begun("Merge");
-    const early = liveIssue(...ready);
-    const approval = gate();
-    const { mergeGate } = early.ports;
-    early.ports.mergeGate = {
-      ...mergeGate,
-      async evaluate(number) {
-        await approval.opened;
-        return mergeGate.evaluate(number);
-      },
-    };
-    const first = alone(early);
-    first.actions.start(input);
-    const stopped = first.actions.stop({ ...input, link: null, why: "stop" });
-    approval.open();
-    await stopped;
-    expect(early.world.submitted).toEqual([]);
-
-    const late = liveIssue(...ready);
-    const submission = gate();
-    const { submit } = late.gateDeps;
-    const reached = gate();
-    late.gateDeps.submit = async (target) => {
-      reached.open();
-      await submission.opened;
-      return submit(target);
-    };
-    const second = alone(late);
-    second.actions.start(input);
-    await reached.opened;
-    const closing = second.actions.close();
-    submission.open();
-    await closing;
-    expect(late.world.recorded).toEqual([`#${issue} ${HEAD} ${MERGE}`]);
-    second.actions.start(input);
-    expect([first.looks.planned, second.looks.planned]).toEqual([1, 1]);
-    expect(first.said.concat(second.said)).toEqual([]);
+    const live = liveIssue(...ready);
+    const approval = heldAt("evaluate", live);
+    const { actions, said, timers, pass } = alone(live);
+    actions.start(input);
+    await approval.reached;
+    await halt(actions, input);
+    approval.letGo();
+    await pass(HOUR);
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([]);
+    expect(timers.size).toBe(0);
   });
 
-  it("asks again for an hour before it gives up", async () => {
-    const live = liveIssue(...ready);
-    live.ports.readFacts = () => Promise.reject(new Error("GitHub is down."));
-    const { actions, clock, lookAgain, said, problems } = alone(live);
-    actions.start(await begun("Checks"));
-    await soon(() => expect(problems).toHaveLength(1));
-    clock.now = 60 * 60_000 - 1;
-    await lookAgain();
-    await soon(() => expect(problems).toHaveLength(2));
+  it.each(halts)("does not look again after a %s", async (_name, halt) => {
+    const input = await begun("Merge");
+    const live = liveIssue(...ready, checks("pending"));
+    const { actions, timers, quiet, pass } = alone(live);
+    actions.start(input);
+    await quiet();
+    expect(timers.size).toBe(1);
+    await halt(actions, input);
+    live.world.happens(checks("passing"));
+    await pass(HOUR);
+    expect(live.world.submitted).toEqual([]);
+  });
+
+  it.each(halts)("asks and merges nothing after a %s at any moment", async (_name, halt) => {
+    const input = await begun("Merge");
+    const record = await store.read(RUN);
+    let merges = 0;
+    for (let moment = 0; moment < 150; moment += 1) {
+      const live = liveIssue(...ready);
+      const { readFacts } = live.ports;
+      let asked = 0;
+      live.ports.readFacts = (number) => {
+        asked += 1;
+        return readFacts(number);
+      };
+      const { actions, quiet } = alone(live, { store: { read: async () => record } });
+      actions.start(input);
+      for (let turns = 0; turns < moment; turns += 1) await Promise.resolve();
+      await halt(actions, input);
+      const byThen = [asked, live.world.submitted.length, live.world.recorded.length];
+      await quiet();
+      expect([asked, live.world.submitted.length, live.world.recorded.length]).toEqual(byThen);
+      merges += live.world.submitted.length;
+    }
+    // The moments reach from before the first question to after the merge.
+    expect(merges).toBeGreaterThan(0);
+    expect(merges).toBeLessThan(150);
+  });
+
+  it.each(halts)("says nothing more after a %s when the run refuses it", async (_name, halt) => {
+    const input = await begun("Merge");
+    const writing = gate();
+    const { actions, said, quiet } = alone(liveIssue(...ready), {
+      writes: [() => writing.opened],
+      refuses: true,
+    });
+    actions.start(input);
+    await quiet();
+    await halt(actions, input);
+    writing.open();
+    await quiet();
     expect(said).toEqual([]);
-    clock.now += 1;
-    await lookAgain();
-    await soon(() => expect(said).toEqual([expect.stringMatching(/^failed: .*is down/u)]));
+  });
+
+  it("begins nothing after a shutdown", async () => {
+    const live = liveIssue(...ready);
+    const { actions, said, pass } = alone(live);
+    await actions.close();
+    actions.start(await begun("Merge"));
+    await pass(HOUR);
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("waits for a merge that is being made, however often it is to stop", async () => {
+    const input = await begun("Merge");
+    const live = liveIssue(...ready);
+    const merge = heldAt("submit", live);
+    const { actions, said, quiet } = alone(live);
+    actions.start(input);
+    await merge.reached;
+    // Another step does not wait for it.
+    await stop(actions, { ...input, ticket: { ...input.ticket, try: 2 } });
+    const halted: string[] = [];
+    async function noted(name: string, halt: Halt) {
+      await halt(actions, input);
+      halted.push(name);
+    }
+    const all = halts.concat(halts).map(([name, halt]) => noted(name, halt));
+    await quiet();
+    expect(halted).toEqual([]);
+    merge.letGo();
+    await Promise.all(all);
+    expect(live.world.recorded).toEqual([`#${issue} ${HEAD} ${MERGE}`]);
+    expect(said).toEqual([]);
+  });
+
+  it.each(halts)("stays out of time after a %s while that is written down", async (_name, halt) => {
+    const input = await begun("Merge");
+    const live = liveIssue(...ready, checks("pending"));
+    const writing = gate();
+    const { actions, said, problems, pass } = alone(live, {
+      limitEnd: async () => 60_000,
+      writes: [() => writing.opened.then(fullDisk)],
+    });
+    actions.start(input);
+    await pass(60_000);
+    await halt(actions, input);
+    writing.open();
+    live.world.happens(checks("passing"));
+    await pass(HOUR);
+    expect(problems).toHaveLength(1);
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("only says again that it ran out of time when that could not be written down", async () => {
+    const live = liveIssue(...ready, checks("pending"));
+    const limit = { end: 60_000 };
+    const { actions, said, pass } = alone(live, {
+      limitEnd: async () => limit.end,
+      writes: [fullDisk, fullDisk],
+    });
+    actions.start(await begun("Merge"));
+    await pass(60_000);
+    // As when the run is paused now.
+    limit.end = Infinity;
+    live.world.happens(checks("passing"));
+    await pass(HOUR);
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+  });
+
+  it.each(["Checks", "Merge"] as const)("is not done after its time: %s", async (name) => {
+    const live = liveIssue(...ready, checks("pending"));
+    const limitEnd = async () => 60_000;
+    const { actions, clock, said, pass, quiet } = alone(live, { limitEnd });
+    const input = await begun(name);
+    actions.start(input);
+    await quiet();
+    live.world.happens(checks("passing"));
+    const { readFacts } = live.ports;
+    let asked = 0;
+    live.ports.readFacts = (number) => {
+      asked += 1;
+      return readFacts(number);
+    };
+    clock.now = 61_000;
+    await pass(0);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+    // The daemon was off when the time ended.
+    const after = alone(live, { limitEnd });
+    after.clock.now = 61_000;
+    await after.actions.check({ ...input, link: { kind: "command" } });
+    await after.quiet();
+    expect(after.said).toEqual([expect.stringMatching(/^timed out: /u)]);
+    expect(asked).toBe(0);
+    expect(live.world.submitted).toEqual([]);
+  });
+
+  it("begins no merge when the gate's approval comes after the step's time", async () => {
+    const live = liveIssue(...ready);
+    const approval = heldAt("evaluate", live);
+    const limit = { end: Infinity };
+    const { actions, clock, said, quiet } = alone(live, { limitEnd: async () => limit.end });
+    clock.now = 55_000;
+    actions.start(await begun("Merge"));
+    await approval.reached;
+    // The run was paused when the look began, and is not any more.
+    limit.end = 60_000;
+    clock.now = 62_000;
+    approval.letGo();
+    await quiet();
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+  });
+
+  it("lets a merge that was begun in time end after it", async () => {
+    const live = liveIssue(...ready);
+    const merge = heldAt("submit", live);
+    const { actions, said, pass, quiet } = alone(live, { limitEnd: async () => 60_000 });
+    actions.start(await begun("Merge"));
+    await merge.reached;
+    await pass(2 * HOUR);
+    expect(said).toEqual([]);
+    merge.letGo();
+    await quiet();
+    expect(said).toEqual(["merged"]);
+  });
+
+  it("ends at the step's time while a question is open, which a pause moves on", async () => {
+    const live = liveIssue(...ready);
+    live.ports.readFacts = never;
+    let limitEnd = async () => 30_000;
+    const { actions, said, problems, pass } = alone(live, { limitEnd: () => limitEnd() });
+    actions.start(await begun("Merge"));
+    await pass(29_999);
+    limitEnd = async () => Infinity;
+    await pass(60_001);
+    expect(problems).toEqual([]);
+    limitEnd = fullDisk;
+    await pass(60_000);
+    expect(problems).toHaveLength(1);
+    limitEnd = async () => 230_000;
+    await pass(79_999);
+    expect(said).toEqual([]);
+    await pass(1);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+  });
+
+  it("ends at a time that is less than a minute away, while a question is open", async () => {
+    const live = liveIssue(...ready);
+    live.ports.readFacts = never;
+    const { actions, clock, said, pass } = alone(live, { limitEnd: async () => 30_000 });
+    actions.start(await begun("Merge"));
+    await pass(30_000);
+    expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+    expect(clock.now).toBe(30_000);
+  });
+
+  it("does not take a late answer about its time for the one of the next look", async () => {
+    const live = liveIssue(...ready, checks("pending"));
+    const { readFacts } = live.ports;
+    const [facts, limit] = [gate(), gate()];
+    const limits = [Promise.resolve(Infinity), limit.opened.then(() => 60_000)];
+    const { actions, said, pass, quiet } = alone(live, {
+      limitEnd: () => limits.shift() ?? Promise.resolve(Infinity),
+    });
+    live.ports.readFacts = (number) => facts.opened.then(() => readFacts(number));
+    actions.start(await begun("Merge"));
+    await pass(60_000);
+    facts.open();
+    await quiet();
+    live.ports.readFacts = never;
+    await pass(60_000);
+    limit.open();
+    await quiet();
+    expect(said).toEqual([]);
+  });
+
+  /** Each question a step may get no answer to. The test may still answer it later. */
+  const silences: [string, (live: ReturnType<typeof liveIssue>, late: Promise<void>) => Alone][] = [
+    [
+      "GitHub",
+      ({ ports }, late) => {
+        const { readFacts } = ports;
+        ports.readFacts = (number) => late.then(() => readFacts(number));
+        return {};
+      },
+    ],
+    [
+      "the merge gate",
+      ({ ports }, late) => {
+        const { mergeGate } = ports;
+        const evaluate = (number: number) => late.then(() => mergeGate.evaluate(number));
+        ports.mergeGate = { ...mergeGate, evaluate };
+        return {};
+      },
+    ],
+    ["the run's limit", (_live, late) => ({ limitEnd: () => late.then(() => Infinity) })],
+    [
+      "the run's limit, once that has passed",
+      ({ ports }, late) => {
+        const limits = [Promise.resolve(30_000)];
+        const readFacts = () => late.then(() => ports.readFacts(issue));
+        return {
+          ports: { ...ports, readFacts },
+          limitEnd: () => limits.shift() ?? late.then(() => Infinity),
+        };
+      },
+    ],
+    [
+      "the run's record",
+      (_live, late) => ({ store: { read: () => late.then(() => store.read(RUN)) } }),
+    ],
+    ["the graph", (_live, late) => ({ loadGraph: () => late.then(() => ONE_ISSUE_GRAPH) })],
+  ];
+
+  it.each(silences)("fails after an hour without an answer from %s", async (_name, silence) => {
+    const live = liveIssue(...ready);
+    const answer = gate();
+    const { actions, said, problems, timers, pass } = alone(live, silence(live, answer.opened));
+    actions.start(await begun("Merge"));
+    await pass(HOUR - 1);
+    expect(said).toEqual([]);
+    await pass(1);
+    expect(said).toEqual([expect.stringMatching(/^failed: .*no answer for an hour/u)]);
+    answer.open();
+    await pass(HOUR);
+    expect(live.world.submitted).toEqual([]);
+    expect(said).toHaveLength(1);
+    expect(problems).toEqual([]);
+    expect(timers.size).toBe(0);
+  });
+
+  it.each(halts)("does not hold up a %s with a question that is open", async (_name, halt) => {
+    const input = await begun("Merge");
+    for (const [, silence] of silences) {
+      const live = liveIssue(...ready);
+      const answer = gate();
+      const { actions, said, timers, quiet, pass } = alone(live, silence(live, answer.opened));
+      actions.start(input);
+      await quiet();
+      let isHalted = false;
+      void halt(actions, input).then(() => (isHalted = true));
+      await quiet();
+      expect(isHalted).toBe(true);
+      answer.open();
+      await pass(HOUR);
+      expect(live.world.submitted).toEqual([]);
+      expect(said).toEqual([]);
+      expect(timers.size).toBe(0);
+    }
+  });
+
+  it("tells GitHub's reader when its answer is not waited for any more", async () => {
+    const live = liveIssue(...ready);
+    const signals: (AbortSignal | undefined)[] = [];
+    live.ports.readFacts = (_number, signal) => {
+      signals.push(signal);
+      return never();
+    };
+    const { actions, quiet } = alone(live);
+    actions.start(await begun("Checks"));
+    await quiet();
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false]);
+    await actions.close();
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+  });
+
+  it.each<[string, (ports: FactoryActionPorts) => void]>([
+    ["GitHub", (ports) => (ports.readFacts = fullDisk)],
+    ["Factory's record", (ports) => (ports.recordMerge = fullDisk)],
+  ])("asks again for an hour before it gives up: %s", async (_name, breaks) => {
+    const live = liveIssue(...ready);
+    breaks(live.ports);
+    const { actions, said, problems, pass } = alone(live);
+    actions.start(await begun("Merge"));
+    await pass(HOUR - 1);
+    expect(problems).toHaveLength(60);
+    expect(said).toEqual([]);
+    await pass(1);
+    expect(said).toEqual([expect.stringMatching(/^failed: .*disk is full/u)]);
+  });
+
+  it("has a last try after the hour, and counts anew once there was an answer", async () => {
+    const live = liveIssue(...ready, checks("pending"));
+    const { readFacts } = live.ports;
+    const { actions, said, pass } = alone(live);
+    actions.start(await begun("Merge"));
+    live.ports.readFacts = fullDisk;
+    await pass(HOUR - 1);
+    live.ports.readFacts = readFacts;
+    await pass(60_000);
+    live.ports.readFacts = fullDisk;
+    await pass(HOUR);
+    expect(said).toEqual([]);
   });
 
   it("fails where the graph has no way on from a newer commit", async () => {

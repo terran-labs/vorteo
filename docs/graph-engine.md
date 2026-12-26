@@ -342,8 +342,10 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 
 - **No rule is written twice.** The rules that were private to Factory's runtime are now functions that both use (`plan-rules.ts`, `pull-checks.ts`), and the merge gate is passed in.
 - **Every step after Build is about one commit:** the one that last passed "Checks". The doer reads it from the run's record, where only the doer writes it, so nothing an agent says moves it. When the pull request stands at another commit, the step is "out of date".
-- **A step waits where Factory would wait:** while the issue is on hold or blocked, a check is at work, another issue builds the same files or GitHub's merge queue has it. It looks again every minute. After an hour without any answer from GitHub or Factory the step has failed.
-- **A merge the gate refuses is never "merged".** The step fails with the gate's own words, or waits while GitHub is not done. After a restart it asks the gate to confirm a merge that is already there and never makes it twice. Stop prevents a merge that was not yet handed to the gate, and lets one that was come to its end.
+- **A step waits where Factory would wait:** while the issue is on hold or blocked, a check is at work, another issue builds the same files or GitHub's merge queue has it. It looks again every minute. After an hour without any answer from GitHub or Factory the step has failed, also when a question was never answered at all.
+- **A step's time limit is checked before each look, during it, and once more right before a merge.** After that no merge is begun, even when the gate approves one just then. A pause moves the limit, so the run is asked for it each time. When the end of the time cannot be written down, only that is tried again.
+- **A merge the gate refuses is never "merged".** The step fails with the gate's own words, or waits while GitHub is not done. After a restart it asks the gate to confirm a merge that is already there and never makes it twice.
+- **Stop and shutdown give up every open question, and wait only for a merge.** Nothing is begun or reported after them, and an answer that comes late is dropped. A merge that was handed to the gate goes on to its end, also past the step's time limit, and every stop or shutdown waits for it.
 
 What the live path still needs:
 

@@ -14,6 +14,7 @@ import {
   sensitiveFilesTouched,
 } from "./at-commit.js";
 import { clearToBuild } from "./clear-to-build.js";
+import { askUntil, CutOff, type CutOffReason } from "./cut-off.js";
 import type { AtCommit } from "./issue-now.js";
 import { mergeThroughGate } from "./merge.js";
 import {
@@ -48,26 +49,46 @@ export interface FactoryActionsOptions {
 }
 
 export interface FactoryActions extends DoerPort {
-  /** Before a shutdown. Waits for a merge that is being made, and reports nothing more. */
+  /** Before a shutdown. Waits for every merge that is being made, and reports nothing more. */
   close(): Promise<void>;
 }
+
+/** What a step came to. Found once: when it could not be told to the run, only that is repeated. */
+type Found = Exclude<ActionAnswer, Waiting> | { kind: "timed out"; reason: string };
 
 interface Work {
   key: string;
   input: StepToStart;
   action: FactoryAction;
   issue: number;
-  stopping: AbortController;
+  /** Told to stop, by the run or by a shutdown. Nothing is begun, looked at or told after that. */
+  stopped: boolean;
+  /** Calls off the next look. */
   cancel: () => void;
-  looking: Promise<void>;
-  /** When Factory or GitHub first could not be asked, with no answer since. */
-  blindSince: number | null;
+  /** Ends the look that is under way, and what it asks. A merge that was begun goes on. */
+  cutOff: AbortController;
+  /** Calls off the watch over how long the answers take. */
+  unwatch: () => void;
+  /** As the run last said. It moves on while the run is paused. */
+  endsAt: number;
+  lookedAt: number;
+  /** Since when no look has had an answer. Null when the last one had. */
+  silentSince: number | null;
+  /** What the last look waited for. */
+  waitsFor: string;
+  found: Found | null;
+}
+
+/** A merge that was begun. Whoever stops the step waits for it, however often it is stopped. */
+interface UnderWay {
+  key: string;
+  settled: Promise<void>;
 }
 
 const LINK: StepLink = { kind: "command" };
 const LOOK_AGAIN_MS = 60_000;
 /** Getting no answer for this long is trouble, so You hear of it. */
-const LONGEST_BLIND_MS = 60 * 60_000;
+const LONGEST_SILENCE_MS = 60 * 60_000;
 const FULL_COMMIT = /^[0-9a-f]{40}$/u;
 
 function messageOf(error: unknown): string {
@@ -118,46 +139,163 @@ export function createFactoryActions({
   onProblem,
 }: FactoryActionsOptions): FactoryActions {
   const works = new Map<string, Work>();
+  const underWay = new Set<UnderWay>();
   let closed = false;
 
-  async function commitOf({ input: { run, given }, action }: Work): Promise<string | null> {
-    if (action === "factory-checks-before-review") return commitHandedOn(given);
-    const { moves } = await store.read(run.runId);
-    return commitUnderReview(await loadGraph(run.graph.id, run.graph.version), moves);
+  function giveUp(work: Work, why: CutOffReason): CutOff {
+    const reason = new CutOff(why);
+    work.cutOff.abort(reason);
+    return reason;
+  }
+
+  function silenceEnds({ silentSince }: Work): number {
+    return (silentSince ?? now()) + LONGEST_SILENCE_MS;
+  }
+
+  /** A look has a minute at least, so the one after an outage or a sleep can still be answered. */
+  function lookEnds(work: Work): number {
+    return Math.max(silenceEnds(work), work.lookedAt + LOOK_AGAIN_MS);
+  }
+
+  async function askLimit(work: Work): Promise<void> {
+    work.endsAt = await askUntil(work.cutOff.signal, () => limitEnd(work.input));
+  }
+
+  function requireTime(work: Work): void {
+    work.cutOff.signal.throwIfAborted();
+    if (now() >= work.endsAt) throw giveUp(work, "out of time");
+  }
+
+  /** Ends a look that gets no answer, at the step's limit or after an hour of silence. */
+  function watch(work: Work): void {
+    work.unwatch();
+    const nextAt = Math.min(work.endsAt, lookEnds(work), now() + LOOK_AGAIN_MS);
+    work.unwatch = schedule(Math.max(nextAt - now(), 0), () => {
+      if (now() >= lookEnds(work)) {
+        giveUp(work, "no answer");
+        return;
+      }
+      // Watched on meanwhile: the limit is a question like any other, and may get no answer.
+      work.endsAt = Infinity;
+      watch(work);
+      watchLimit(work).catch((error: unknown) => onProblem(work.input.run.runId, error));
+    });
+  }
+
+  async function watchLimit(work: Work): Promise<void> {
+    const { signal } = work.cutOff;
+    try {
+      await askLimit(work);
+      requireTime(work);
+      watch(work);
+    } catch (error) {
+      // The look itself says why it was ended.
+      if (!signal.aborted) throw error;
+    }
+  }
+
+  /** Factory's questions, each of them given up once the look is. What changes something is not. */
+  function questionsOf({ cutOff: { signal } }: Work): FactoryActionPorts {
+    const { mergeGate } = ports;
+    return {
+      here: ports.here,
+      now: () => ports.now(),
+      mayAct: () => askUntil(signal, () => ports.mayAct()),
+      readFacts: (issue) => askUntil(signal, () => ports.readFacts(issue, signal)),
+      readRecord: () => askUntil(signal, () => ports.readRecord()),
+      readPolicy: () => askUntil(signal, () => ports.readPolicy()),
+      completeChecks: (issue, head) =>
+        askUntil(signal, () => ports.completeChecks(issue, head, signal)),
+      heavyChecksReady: (issue, head) =>
+        askUntil(signal, () => ports.heavyChecksReady(issue, head, signal)),
+      mergeGate: {
+        evaluate: (issue) => askUntil(signal, () => mergeGate.evaluate(issue)),
+        merge: (...merge) => mergeGate.merge(...merge),
+        recoverMerged: (...merge) => mergeGate.recoverMerged(...merge),
+      },
+      recordMerge: (...merge) => ports.recordMerge(...merge),
+    };
+  }
+
+  async function handOver<T>(work: Work, change: () => Promise<T>): Promise<T> {
+    await askLimit(work);
+    // From here to the gate nothing waits, so neither a stop nor the limit can come between.
+    requireTime(work);
+    let settle = () => {};
+    const settled = new Promise<void>((resolve) => (settle = resolve));
+    const merge: UnderWay = { key: work.key, settled };
+    underWay.add(merge);
+    try {
+      return await change();
+    } finally {
+      underWay.delete(merge);
+      settle();
+    }
+  }
+
+  async function commitOf(work: Work): Promise<string | null> {
+    const { run, given } = work.input;
+    if (work.action === "factory-checks-before-review") return commitHandedOn(given);
+    const { signal } = work.cutOff;
+    const { moves } = await askUntil(signal, () => store.read(run.runId));
+    const { id, version } = run.graph;
+    return commitUnderReview(await askUntil(signal, () => loadGraph(id, version)), moves);
   }
 
   async function ask(work: Work): Promise<ActionAnswer> {
-    const { action, issue, input, stopping } = work;
+    const { action, issue, input } = work;
+    const questions = questionsOf(work);
     if (action === "factory-clear-to-build") {
-      return clearToBuild(ports, { issue, handedOn: filesHandedOn(input.given) });
+      return clearToBuild(questions, { issue, handedOn: filesHandedOn(input.given) });
     }
     const head = await commitOf(work);
     if (!head) return failed("No earlier step says which commit this step is about.");
     const at: AtCommit = { issue, head };
     switch (action) {
       case "factory-checks-before-review":
-        return checksBeforeReview(ports, at);
+        return checksBeforeReview(questions, at);
       case "factory-checks-complete":
-        return checksComplete(ports, at);
+        return checksComplete(questions, at);
       case "factory-sensitive-files":
-        return sensitiveFilesTouched(ports, at);
+        return sensitiveFilesTouched(questions, at);
       case "factory-existing-tests":
-        return existingTestsChanged(ports, at);
+        return existingTestsChanged(questions, at);
       case "merge":
-        return mergeThroughGate(ports, { ...at, signal: stopping.signal });
+        return mergeThroughGate(questions, {
+          ...at,
+          handOver: (change) => handOver(work, change),
+        });
     }
   }
 
-  async function answerNow(work: Work): Promise<ActionAnswer> {
+  function withoutAnswer(work: Work, error: unknown): Waiting | Found {
+    if (!(error instanceof CutOff)) {
+      onProblem(work.input.run.runId, error);
+      const reason = `Factory or GitHub could not be asked: ${messageOf(error)}`;
+      return now() < silenceEnds(work) ? waiting(reason) : failed(reason);
+    }
+    if (error.why === "out of time") return { kind: "timed out", reason: work.waitsFor };
+    return failed(`Factory or GitHub gave no answer for an hour. ${work.waitsFor}`);
+  }
+
+  async function lookOnce(work: Work): Promise<Waiting | Found> {
+    work.cutOff = new AbortController();
+    work.lookedAt = now();
+    work.silentSince ??= work.lookedAt;
+    watch(work);
     try {
+      await askLimit(work);
+      requireTime(work);
+      watch(work);
       const answer = await ask(work);
-      work.blindSince = null;
+      work.silentSince = null;
       return answer;
     } catch (error) {
-      onProblem(work.input.run.runId, error);
-      work.blindSince ??= now();
-      const reason = `Factory or GitHub could not be asked: ${messageOf(error)}`;
-      return now() - work.blindSince < LONGEST_BLIND_MS ? waiting(reason) : failed(reason);
+      return withoutAnswer(work, error);
+    } finally {
+      work.unwatch();
+      // An answer that is still to come, as about the limit, is not for the next look.
+      work.cutOff.abort();
     }
   }
 
@@ -167,65 +305,65 @@ export function createFactoryActions({
   }
 
   async function finish(
-    { run, ticket }: StepToStart,
+    work: Work,
     outcome: string,
-    result: Omit<StepResult, "attachments">,
+    { summary, values, commit }: Omit<StepResult, "attachments">,
   ): Promise<void> {
-    const { summary, values, commit } = result;
-    const verdict = await report.finish(run.runId, {
-      ticket,
-      outcome,
-      result: { summary, values, commit, attachments: [] },
-    });
-    if (verdict.kind === "refused") {
+    const { run, ticket } = work.input;
+    const result = { summary, values, commit, attachments: [] };
+    const verdict = await report.finish(run.runId, { ticket, outcome, result });
+    if (verdict.kind === "refused" && !work.stopped) {
       await report.trouble(run.runId, ticket, "failed", verdict.reason);
     }
   }
 
-  async function say(input: StepToStart, answer: Exclude<ActionAnswer, Waiting>): Promise<void> {
-    const { run, ticket, step } = input;
-    if (answer.kind === "done") return finish(input, answer.outcome, answer);
-    if (answer.kind === "failed") {
-      return report.trouble(run.runId, ticket, "failed", answer.reason);
+  async function tell(work: Work, found: Found): Promise<void> {
+    const { run, ticket, step } = work.input;
+    if (found.kind === "done") return finish(work, found.outcome, found);
+    if (found.kind === "failed" || found.kind === "timed out") {
+      return report.trouble(run.runId, ticket, found.kind, found.reason);
     }
-    const { kind, summary } = answer;
+    const { kind, summary } = found;
     // A step without this outcome is in trouble then. What it would say of the newer commit is no
     // answer about its own.
     if (!step.outcomes.includes(kind)) return report.trouble(run.runId, ticket, "failed", summary);
-    return finish(input, kind, { summary, values: {}, commit: null });
+    return finish(work, kind, { summary, values: {}, commit: null });
   }
 
   async function look(work: Work): Promise<void> {
-    const { input, stopping } = work;
-    const answer = await answerNow(work);
-    if (stopping.signal.aborted) return;
-    if (answer.kind !== "waiting") {
-      await say(input, answer);
-      release(work);
-      return;
+    if (!work.found) {
+      const answer = await lookOnce(work);
+      if (work.stopped) return;
+      if (answer.kind === "waiting") {
+        work.waitsFor = answer.reason;
+        lookIn(work, Math.min(LOOK_AGAIN_MS, work.endsAt - now()));
+        return;
+      }
+      work.found = answer;
     }
-    const endsAt = await limitEnd(input);
-    if (stopping.signal.aborted) return;
-    if (now() < endsAt) {
-      lookIn(work, Math.min(LOOK_AGAIN_MS, endsAt - now()));
-      return;
-    }
-    // Let go of first: the run stops a step that ran out of time, and that waits for this look.
+    // Still among the works while it is told, so that a stop finds it.
+    await tell(work, work.found);
     release(work);
-    await report.trouble(input.run.runId, input.ticket, "timed out", answer.reason);
   }
 
   function lookIn(work: Work, delayMs: number): void {
-    work.cancel = schedule(delayMs, () => {
-      work.looking = look(work).catch((error: unknown) => {
+    work.cancel = schedule(Math.max(delayMs, 0), () => {
+      look(work).catch((error: unknown) => {
         // The answer could not be written down, so the step is still open.
         onProblem(work.input.run.runId, error);
-        const other = works.get(work.key);
-        if (work.stopping.signal.aborted || (other && other !== work)) return;
-        works.set(work.key, work);
-        lookIn(work, LOOK_AGAIN_MS);
+        if (!work.stopped) lookIn(work, LOOK_AGAIN_MS);
       });
     });
+  }
+
+  /**
+   * Does not wait for the look. The run stops a step from within the note that it ran out of time,
+   * so a stop that waited for that look would never end.
+   */
+  function halt(work: Work): void {
+    work.stopped = true;
+    giveUp(work, "stopped");
+    release(work);
   }
 
   function start(input: StepToStart): StepLink {
@@ -246,22 +384,20 @@ export function createFactoryActions({
       input,
       action,
       issue: workItem.number,
-      stopping: new AbortController(),
+      stopped: false,
       cancel: () => {},
-      looking: Promise.resolve(),
-      blindSince: null,
+      cutOff: new AbortController(),
+      unwatch: () => {},
+      endsAt: Infinity,
+      lookedAt: now(),
+      silentSince: null,
+      waitsFor: "Its first look had no answer yet.",
+      found: null,
     };
     works.set(key, work);
     // The first look is not waited for: a finish waits until this start is written down.
     lookIn(work, 0);
     return LINK;
-  }
-
-  /** A merge handed to the gate is let through to its end, and Factory writes it down. */
-  async function end(work: Work): Promise<void> {
-    work.stopping.abort();
-    release(work);
-    await work.looking;
   }
 
   return {
@@ -270,12 +406,16 @@ export function createFactoryActions({
       start(input);
     },
     async stop({ run, ticket }) {
-      const work = works.get(stepKey(run.runId, ticket));
-      if (work) await end(work);
+      const key = stepKey(run.runId, ticket);
+      const work = works.get(key);
+      if (work) halt(work);
+      const merges = [...underWay].filter((merge) => merge.key === key);
+      await Promise.all(merges.map(({ settled }) => settled));
     },
     async close() {
       closed = true;
-      await Promise.all([...works.values()].map(end));
+      for (const work of works.values()) halt(work);
+      await Promise.all([...underWay].map(({ settled }) => settled));
     },
   };
 }
