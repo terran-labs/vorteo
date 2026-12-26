@@ -65,7 +65,7 @@ it("excludes a Space represented by a present owner on another daemon", () => {
 
 it("excludes a Space without a resolvable Project", () => {
   const daemons = [daemon(host, [space("orphan", { projectId: "absent" })])];
-  expect(setupInputForDaemon({ serverId: host, daemons })).toEqual({ projects: [], spaces: [] });
+  expect(setupInputForDaemon({ serverId: host, daemons })).toMatchObject({ spaces: [] });
 });
 
 it("projects an ordinary Space with the sidebar's Project key", () => {
@@ -102,4 +102,35 @@ it("keeps the daemon eligible for setup while a registered owner is offline", ()
       daemons: [daemon(host, [mirror]), daemon("host-b", [])],
     }),
   ).toMatchObject({ spaces: [{ id: "mirror" }] });
+});
+
+it("keeps a Project that has no Space, as the sidebar before folders listed it", () => {
+  const empty: ProjectDescriptor = {
+    ...project,
+    projectId: "empty",
+    projectKey: "birch",
+    projectDisplayName: "Birch",
+    projectRootPath: "/birch",
+  };
+  // An empty Vorteo System project has no sidebar row, so it gets no folder either.
+  const system = { ...empty, projectId: "system", projectKey: `system:${host}` };
+  const projects = [system, empty, project];
+  const daemons = [{ serverId: host, projects, workspaces: [space("Kitchen")] }];
+  const input = setupInputForDaemon({ serverId: host, daemons })!;
+  expect(input.projects.map(({ key, directory }) => [key, directory])).toEqual([
+    ["redwood", "/redwood"],
+    ["birch", "/birch"],
+  ]);
+});
+
+it("leaves a Project that is empty here to the daemon that has Spaces in it", () => {
+  const daemons = [daemon(host, []), daemon("host-b", [space("Kitchen")])];
+  expect(setupInputForDaemon({ serverId: host, daemons })!.projects).toEqual([]);
+  expect(setupInputForDaemon({ serverId: "host-b", daemons })!.projects).toHaveLength(1);
+});
+
+it("keeps a Project whose only Space was moved into another Project", () => {
+  const moved = space("Kitchen", { projectMembership: { key: "apple", name: "Apple" } });
+  const { projects } = setupInputForDaemon({ serverId: host, daemons: [daemon(host, [moved])] })!;
+  expect(projects.map(({ name }) => name).sort()).toEqual(["Apple", "Redwood Homes"]);
 });
