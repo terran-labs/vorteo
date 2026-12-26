@@ -12,20 +12,33 @@ import path from "node:path";
 
 // A test daemon looks for provider programs on PATH and in the home folder, and uses whatever login
 // it finds there. On a developer's computer those are the owner's own accounts, so local browser runs
-// get an empty home folder and a PATH without the programs, like GitHub's runners.
+// get an empty home folder and a PATH without the programs, like GitHub's runners. The daemon also
+// looks in a few fixed places, such as the ChatGPT app and /opt/homebrew/bin; a program found there
+// starts signed out.
 const PROVIDER_PROGRAMS = new Set(["agy", "claude", "codex"]);
 // Logins that travel in the environment, and folders that point back into the real home.
 const LOGIN_VARIABLE_PREFIXES = [
   "ANTHROPIC_",
+  "AWS_",
   "CLAUDE_",
   "CODEX_",
   "GEMINI_",
   "GOOGLE_",
+  "KIMI_",
   "OPENAI_",
   "XDG_",
 ];
+// Every other service names its key alike (GITHUB_TOKEN, ZAI_API_KEY, PI_CONFIG_DIR).
+const LOGIN_VARIABLE_SUFFIX = /_(API_KEY|CONFIG_DIR|SECRET|TOKEN)$/;
 /** Set once a run is isolated, so its workers keep the runner's folder instead of nesting one. */
 const ISOLATED_HOME = "E2E_ISOLATED_HOME";
+
+function isLoginVariable(key: string): boolean {
+  return (
+    LOGIN_VARIABLE_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+    LOGIN_VARIABLE_SUFFIX.test(key)
+  );
+}
 
 function browsersPath(env: NodeJS.ProcessEnv, home: string): string {
   if (process.platform === "darwin") return path.join(home, "Library/Caches/ms-playwright");
@@ -69,7 +82,7 @@ export function isolateProviders(env: NodeJS.ProcessEnv = process.env): string |
   if (gitConfig) env.GIT_CONFIG_GLOBAL ??= gitConfig;
 
   for (const key of Object.keys(env)) {
-    if (LOGIN_VARIABLE_PREFIXES.some((prefix) => key.startsWith(prefix))) delete env[key];
+    if (isLoginVariable(key)) delete env[key];
   }
   const home = path.join(root, "home");
   mkdirSync(home);
@@ -83,6 +96,17 @@ export function isolateProviders(env: NodeJS.ProcessEnv = process.env): string |
     .join(path.delimiter);
   env[ISOLATED_HOME] = home;
   return root;
+}
+
+/** Adds the settings of a local environment file, without the logins an isolated run must not have. */
+export function addEnvironmentFile(
+  values: Record<string, string>,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  for (const [key, value] of Object.entries(values)) {
+    if (env[ISOLATED_HOME] && isLoginVariable(key)) continue;
+    env[key] ??= value;
+  }
 }
 
 /** Isolates this Playwright run and removes its folder when the runner exits. */

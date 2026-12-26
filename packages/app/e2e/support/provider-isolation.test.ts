@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isolateProviders } from "./provider-isolation";
+import { addEnvironmentFile, isolateProviders } from "./provider-isolation";
 
 const folders: string[] = [];
 afterEach(() => {
@@ -30,6 +30,8 @@ function ownersComputer(): { home: string; env: NodeJS.ProcessEnv } {
       CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "fixture",
       ANTHROPIC_API_KEY: "fixture",
       OPENAI_API_KEY: "fixture",
+      GITHUB_TOKEN: "fixture",
+      ZAI_API_KEY: "fixture",
       XDG_DATA_HOME: path.join(home, ".local/share"),
     },
   };
@@ -59,6 +61,11 @@ describe.skipIf(process.platform === "win32")("isolateProviders", () => {
     expect(env.XDG_DATA_HOME).toBeUndefined();
     expect(env.PLAYWRIGHT_BROWSERS_PATH).toContain(home);
     expect(env.GIT_CONFIG_GLOBAL).toBe(path.join(home, ".gitconfig"));
+
+    // The environment file is read after the cleaning and must not bring a login back.
+    addEnvironmentFile({ OPENAI_API_KEY: "fixture", E2E_SETTING: "kept" }, env);
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.E2E_SETTING).toBe("kept");
 
     // A worker inherits the runner's environment and must keep the same home.
     const inherited = { ...env };

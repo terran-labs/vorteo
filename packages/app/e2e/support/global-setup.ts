@@ -4,9 +4,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./helpers/spawn-node";
 import { loadDaemonClientConstructor, loadProtocolSchemas } from "./helpers/daemon-client-loader";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import net from "node:net";
 import dotenv from "dotenv";
+import { addEnvironmentFile } from "./provider-isolation";
 
 export interface WaitForServerOptions {
   host?: string;
@@ -155,7 +157,7 @@ function startMetro(port: number, buffer: ReturnType<typeof createLineBuffer>): 
 
 async function loadHarnessEnvironment(repoRoot: string): Promise<void> {
   const envTestPath = path.join(repoRoot, ".env.test");
-  if (existsSync(envTestPath)) dotenv.config({ path: envTestPath });
+  if (existsSync(envTestPath)) addEnvironmentFile(dotenv.parse(await readFile(envTestPath)));
 }
 
 /**

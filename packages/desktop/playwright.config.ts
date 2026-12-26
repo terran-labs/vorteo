@@ -1,4 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
+import { stripHostEnvironment } from "../app/e2e/support/host-environment";
+import { isolateProvidersForRun } from "../app/e2e/support/provider-isolation";
+
+stripHostEnvironment();
+isolateProvidersForRun();
 
 const baseURL =
   process.env.E2E_BASE_URL ?? `http://localhost:${process.env.E2E_METRO_PORT ?? "8081"}`;
