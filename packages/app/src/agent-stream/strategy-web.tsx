@@ -817,8 +817,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   const hasUpwardInput = useStableEvent(() => {
     const mouseGesture = mouseScrollGestureRef.current;
+    // Browsers scroll near the viewport's edges while a drag selects text. A press that has
+    // selected nothing scrolls nothing, so a resize under it is not the reader's.
+    const isSelectingText =
+      selectionRef.current?.dragging === true && document.getSelection()?.isCollapsed === false;
     return (
-      selectionRef.current?.dragging === true ||
+      isSelectingText ||
       mouseGesture?.kind === "scrollbar" ||
       (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
       window.performance.now() < upwardInputEvidenceUntilRef.current
