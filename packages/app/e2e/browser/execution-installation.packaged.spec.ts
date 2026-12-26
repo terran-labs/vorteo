@@ -2732,7 +2732,7 @@ test("shared plugins preserve source review on failure and project one catalog t
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
   await unlock.close();
-  // The form hides while settings are locked, then returns with its draft.
+  // The draft is still there after unlocking.
   await expect(page.getByTestId("shared-plugin-source")).toHaveValue(source);
   await page.getByTestId("shared-plugin-save").click();
   await expect(page.getByTestId("shared-plugin-form")).not.toBeVisible();
@@ -3314,7 +3314,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
   await unlock.close();
-  // The form hides while settings are locked, then returns with its reviewed draft.
+  // The reviewed draft is still there after unlocking.
   await expect(page.getByRole("textbox", { name: "Commit SHA", exact: true })).toHaveValue(
     source.revision,
   );
