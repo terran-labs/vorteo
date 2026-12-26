@@ -342,9 +342,9 @@ export function installationAccountBindingsComplete(
       definition.providerType === "codex" ||
       definition.providerType === "claude";
     if (!account || Object.hasOwn(definition.bindings, serverId)) return true;
-    // New accounts are set up on the Host alone, and the app offers no way to add one to a
-    // legacy container, so an account never set up there is not missing. One that was set up
-    // there still has to be prepared before the container counts as synchronized.
+    // New accounts start on the Host alone, so an account never bound to a legacy container is
+    // not missing there. A sign-in through the installation binds it to every environment, and a
+    // bound account still has to be prepared before the container counts as synchronized.
     return environmentKind === "container";
   });
 }

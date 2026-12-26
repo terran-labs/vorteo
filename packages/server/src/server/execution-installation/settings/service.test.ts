@@ -64,8 +64,9 @@ test("an account on the Host alone never leaves a legacy container unfinished or
   // An account set up in both still has to be ready in both.
   container.rejectAccountSetupFor = [both.id];
   const restored = new InstallationSettingsService(journal, [host, container]);
+  expect((await restored.reconcile()).sources.container).toMatchObject(settled);
   await restored.update({
-    expectedRevision: added.revision,
+    expectedRevision: restored.snapshot().revision,
     settings: { providerDefinitions: [hostOnly, both] },
   });
   const waiting = await restored.reconcile();
