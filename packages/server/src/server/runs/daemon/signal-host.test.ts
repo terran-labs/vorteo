@@ -130,3 +130,21 @@ it("uses an explicit signal commit SHA and refuses invalid commit or repository 
   const badRepo = await host.look(merged, { repository: "../other", commit: null });
   expect(badRepo.kind).toBe("failed");
 });
+
+it("refuses conflicting explicit signal commit and recorded commit without calling GitHub", async () => {
+  const seenRoutes: string[] = [];
+  const host = createSignalHost({
+    github: {
+      async rest(_method, route) {
+        seenRoutes.push(route);
+        return { status: 200, body: { workflow_runs: [] } };
+      },
+    },
+  });
+  const conflict = await host.look(
+    { kind: "workflow-run", workflow: "ci.yml", commit: "a".repeat(40) },
+    { repository: "redwood/homes", commit: "b".repeat(40) },
+  );
+  expect(conflict.kind).toBe("failed");
+  expect(seenRoutes).toEqual([]);
+});

@@ -74,7 +74,7 @@ import { createHostWorkClaims, type GuardLeanTurnOnResult } from "./locks/host-c
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
-import type { WorkItem } from "./locks/work-item.js";
+import { workItemKey, type WorkItem } from "./locks/work-item.js";
 import { countRuns } from "./view/graph-statistics.js";
 import {
   damagedRun,
@@ -429,7 +429,10 @@ async function resolveServiceDirectory(
   if (!path.isAbsolute(directory)) {
     return { ok: false, reason: "The directory must be a full path." };
   }
-  if (allowedRootDirectory) {
+  if (allowedRootDirectory !== undefined) {
+    if (!path.isAbsolute(allowedRootDirectory)) {
+      return { ok: false, reason: "The allowed root directory must be a full path." };
+    }
     const resolved = await pathInside(directory, allowedRootDirectory);
     if (resolved === null) {
       return { ok: false, reason: "A run must work inside its allowed root directory." };
@@ -450,7 +453,11 @@ async function resolveServiceDirectory(
 async function pathInside(directory: string, parent: string): Promise<string | null> {
   try {
     const [inner, outer] = await Promise.all([realpath(directory), realpath(parent)]);
-    return inner === outer || inner.startsWith(outer + path.sep) ? inner : null;
+    const relative = path.relative(outer, inner);
+    return relative === "" ||
+      (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+      ? inner
+      : null;
   } catch {
     // A directory that does not exist, or cannot be read, is inside nothing.
     return null;
@@ -497,7 +504,7 @@ export function createRunService(options: RunServiceOptions): RunService {
    */
   const holding = new Set<string>();
   /** Start calls under way for a run that takes a lock, so the same call made twice is one. */
-  const startingRuns = new Map<string, Promise<StartRunVerdict>>();
+  const startingRuns = new Map<string, Promise<void>>();
   const listeners = new Set<(runId: string) => void>();
   const changed = (runId: string): void => {
     for (const listener of listeners) listener(runId);
@@ -886,26 +893,20 @@ export function createRunService(options: RunServiceOptions): RunService {
     else await runs.loseClaim(runId);
   }
 
-  /** The same start call made twice at once is one start, so only one of them takes the lock. */
-  function startHolding(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
-    const { runId } = claim;
-    const pending = startingRuns.get(runId);
-    if (pending) {
-      return pending.then((verdict) =>
-        verdict.kind === "started" ? { kind: "already", runId } : verdict,
-      );
+  async function startUnclaimed(start: RunStart): Promise<StartRunVerdict> {
+    if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+    try {
+      await runs.start(start);
+    } catch (error) {
+      if (error instanceof RunAlreadyExistsError) return { kind: "already", runId: start.runId };
+      throw error;
     }
-    const work = takeAndStart(start, claim);
-    startingRuns.set(runId, work);
-    const clear = (): void => {
-      if (startingRuns.get(runId) === work) startingRuns.delete(runId);
-    };
-    void work.then(clear, clear);
-    return work;
+    return { kind: "started", runId: start.runId, graphVersion: start.graph.version };
   }
 
   async function takeAndStart(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
     const { runId } = claim;
+    if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
     // Before the lock is asked for: a repeated call must not take a lock for a run that ended.
     if (await runExists(runId)) return { kind: "already", runId };
     const refusal = await takeClaim(claim, start.expectedFiles ?? []);
@@ -913,9 +914,9 @@ export function createRunService(options: RunServiceOptions): RunService {
     try {
       await runs.start(start);
     } catch (error) {
-      // A run that is at work under this id holds this same claim, so it keeps it. In every
-      // other case the claim taken here has no run, and is given back.
-      const live = error instanceof RunAlreadyExistsError && (await isAtWork(runId));
+      // Only keep the claim if the existing live run actually owns this exact work item.
+      const live =
+        error instanceof RunAlreadyExistsError && (await isLiveWithClaim(runId, claim.item));
       if (!live) {
         holding.delete(runId);
         await locks.release(claim).catch((problem: unknown) => {
@@ -973,10 +974,11 @@ export function createRunService(options: RunServiceOptions): RunService {
     return openToShow(start);
   }
 
-  /** Whether the run can be read and has not ended. */
-  async function isAtWork(runId: string): Promise<boolean> {
+  /** Whether the run can be read, has not ended, and owns this exact work item. */
+  async function isLiveWithClaim(runId: string, item: WorkItem): Promise<boolean> {
     try {
       const { start, moves } = await records.read(runId);
+      if (!start.workItem || workItemKey(start.workItem) !== workItemKey(item)) return false;
       return decide(await graphs.load(start.graph.id, start.graph.version), moves).ended === null;
     } catch {
       return false;
@@ -1000,15 +1002,23 @@ export function createRunService(options: RunServiceOptions): RunService {
     return record ? null : "This run no longer exists.";
   }
 
-  async function launchRun(start: RunStart): Promise<StartRunVerdict> {
-    if (start.workItem) return startHolding(start, { runId: start.runId, item: start.workItem });
-    try {
-      await runs.start(start);
-    } catch (error) {
-      if (error instanceof RunAlreadyExistsError) return { kind: "already", runId: start.runId };
-      throw error;
-    }
-    return { kind: "started", runId: start.runId, graphVersion: start.graph.version };
+  /** Every start for the same run id runs one at a time, whether or not it names a work item. */
+  function launchRun(start: RunStart): Promise<StartRunVerdict> {
+    const { runId } = start;
+    const previous = startingRuns.get(runId) ?? Promise.resolve();
+    const work = previous.then(() =>
+      start.workItem ? takeAndStart(start, { runId, item: start.workItem }) : startUnclaimed(start),
+    );
+    const tail = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    startingRuns.set(runId, tail);
+    void tail.then(() => {
+      if (startingRuns.get(runId) === tail) startingRuns.delete(runId);
+      return undefined;
+    });
+    return work;
   }
 
   return {

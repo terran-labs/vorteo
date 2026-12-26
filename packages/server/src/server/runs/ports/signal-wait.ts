@@ -7,6 +7,7 @@ import { writeJsonFileAtomic } from "../../atomic-file.js";
 import { stepKey } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
 import {
+  readLegacyFixedSignal,
   readSignal,
   resolveSignal,
   type GitHubSignal,
@@ -106,10 +107,28 @@ function commandOf({ step }: StepToStart): WaitCommand {
   return doer.command;
 }
 
+class InvalidWaitTargetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidWaitTargetError";
+  }
+}
+
 function resolveOrThrow(command: WaitCommand, input: StepToStart): ResolvedWaitSignal {
   const outcome = resolveSignal(command, input.given.values);
-  if (!outcome.ok) throw new Error(outcome.reason);
+  if (!outcome.ok) throw new InvalidWaitTargetError(outcome.reason);
   return outcome.resolved;
+}
+
+function assertConsistentCommit(signal: WaitSignal, persistedCommit: string | null): void {
+  if (signal.kind !== "workflow-run" && signal.kind !== "named-checks") return;
+  const explicit = signal.commit ?? null;
+  if (!explicit) return;
+  if (!persistedCommit || explicit.toLowerCase() !== persistedCommit.toLowerCase()) {
+    throw new InvalidWaitTargetError(
+      `Saved wait target pins commit ${explicit}, which conflicts with recorded commit ${persistedCommit ?? "none"}.`,
+    );
+  }
 }
 
 /** Null for a signal that is not a time. */
@@ -189,13 +208,20 @@ export function createSignalWaits({
       if (existing.target !== undefined) {
         const persisted = readSignal({ ...command, target: existing.target });
         if (!persisted) {
-          throw new Error(
+          throw new InvalidWaitTargetError(
             `Saved wait target "${existing.target}" is not something this step can wait for.`,
           );
         }
+        assertConsistentCommit(persisted, existing.commit);
         return { beginning: existing, signal: persisted };
       }
-      return { beginning: existing, signal: resolveOrThrow(command, wait.input).signal };
+      const legacy = readLegacyFixedSignal(command);
+      if (!legacy) {
+        throw new InvalidWaitTargetError(
+          `Saved wait target "${command.target}" is not something this step can wait for.`,
+        );
+      }
+      return { beginning: existing, signal: legacy };
     }
     const resolved = resolveOrThrow(command, wait.input);
     const since = new Date(now()).toISOString();
@@ -304,7 +330,12 @@ export function createSignalWaits({
   return {
     start,
     async check(input) {
-      await start(input);
+      try {
+        await start(input);
+      } catch (error) {
+        if (!(error instanceof InvalidWaitTargetError)) throw error;
+        await report.trouble(input.run.runId, input.ticket, "failed", error.message);
+      }
     },
     async stop({ run, ticket }) {
       const wait = waits.get(stepKey(run.runId, ticket));

@@ -166,6 +166,11 @@ export function createSignalHost({
         return failed(`"${repository}" is not a valid GitHub repository.`);
       }
       if (signal.kind === "pull-request") return lookAtPullRequest(signal, repository);
+      if (signal.commit && commit && signal.commit.toLowerCase() !== commit.toLowerCase()) {
+        return failed(
+          `Wait target pins commit ${signal.commit}, which conflicts with commit ${commit}.`,
+        );
+      }
       const targetCommit = commit ?? signal.commit ?? null;
       if (!targetCommit) return failed("The run's directory stands at no commit.");
       if (!isValidCommitSha(targetCommit)) {

@@ -70,6 +70,8 @@ function holdKeyOf(item: WorkItem, generation: string): string {
 export function createHostWorkClaims(options: HostWorkClaimsOptions): HostWorkClaims {
   const cached = new Map<string, WorkClaims>();
   const held = new Map<string, HeldEntry>();
+  /** Unresolved remote takes/renewals, immune to TTL expiry until they settle. */
+  const inFlight = new Map<symbol, WorkItem>();
   let turn: Promise<void> = Promise.resolve();
 
   function inGuardTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -88,9 +90,21 @@ export function createHostWorkClaims(options: HostWorkClaimsOptions): HostWorkCl
     }
   }
 
+  async function checkIssueAllowed(item: WorkItem): Promise<string | null> {
+    if (item.kind !== "issue") return null;
+    let leanOn: boolean;
+    try {
+      leanOn = await options.isLeanOn(item.repository);
+    } catch (error) {
+      return `Could not verify whether Lean Factory is on for ${item.repository}: ${messageOf(error)}`;
+    }
+    return whyRunMayNotClaim(item, leanOn);
+  }
+
   async function allHeldItems(): Promise<WorkItem[]> {
     pruneExpired();
     const byKey = new Map<string, WorkItem>();
+    for (const item of inFlight.values()) byKey.set(workItemKey(item), item);
     for (const entry of held.values()) byKey.set(workItemKey(entry.item), entry.item);
     if (options.recordedIssueItems) {
       for (const item of await options.recordedIssueItems()) {
@@ -104,64 +118,101 @@ export function createHostWorkClaims(options: HostWorkClaimsOptions): HostWorkCl
     return {
       async take(item: WorkItem, generation: string): Promise<TakeVerdict> {
         const key = holdKeyOf(item, generation);
+        const token = Symbol("take");
         const refusal = await inGuardTurn(async () => {
-          if (item.kind === "issue") {
-            let leanOn: boolean;
-            try {
-              leanOn = await options.isLeanOn(item.repository);
-            } catch (error) {
-              return `Could not verify whether Lean Factory is on for ${item.repository}: ${messageOf(error)}`;
-            }
-            const whyNot = whyRunMayNotClaim(item, leanOn);
-            if (whyNot) return whyNot;
-          }
-          // Marked before contacting the remote so a concurrent Lean turn-on sees it at once.
-          held.set(key, { item, generation, expiresAtMs: options.now().getTime() + CLAIM_TTL_MS });
+          const whyNot = await checkIssueAllowed(item);
+          if (whyNot !== null) return whyNot;
+          // Tracked independently of TTL expiry until base.take settles.
+          inFlight.set(token, item);
           return null;
         });
         if (refusal !== null) return { kind: "refused", reason: refusal };
 
-        // Ambiguous throws leave the provisional hold in place until it expires or is released.
-        const verdict = await base.take(item, generation);
-        await inGuardTurn(async () => {
-          if (verdict.kind === "taken") {
-            held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
-          } else {
+        let verdict: TakeVerdict;
+        try {
+          verdict = await base.take(item, generation);
+        } catch (error) {
+          // Ambiguous throw: remote write may have landed, so keep a TTL-bounded hold until release or expiry.
+          await inGuardTurn(async () => {
+            inFlight.delete(token);
+            held.set(key, {
+              item,
+              generation,
+              expiresAtMs: options.now().getTime() + CLAIM_TTL_MS,
+            });
+          });
+          throw error;
+        }
+
+        const lateRefusal = await inGuardTurn(async () => {
+          if (verdict.kind !== "taken") {
+            inFlight.delete(token);
             held.delete(key);
+            return null;
           }
+          const whyNot = await checkIssueAllowed(item);
+          held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
+          inFlight.delete(token);
+          return whyNot;
         });
+        if (lateRefusal !== null) {
+          await base.release(item, generation).then(
+            () =>
+              inGuardTurn(async () => {
+                held.delete(key);
+              }),
+            () => undefined,
+          );
+          return { kind: "refused", reason: lateRefusal };
+        }
         return verdict;
       },
 
       async renew(item: WorkItem, generation: string): Promise<HoldVerdict> {
         const key = holdKeyOf(item, generation);
+        const token = Symbol("renew");
         const disallowed = await inGuardTurn(async () => {
           if (item.kind === "issue") {
             const leanOn = await options.isLeanOn(item.repository);
             if (whyRunMayNotClaim(item, leanOn) !== null) return true;
           }
-          const existing = held.get(key);
-          held.set(key, {
-            item,
-            generation,
-            expiresAtMs: Math.max(
-              existing?.expiresAtMs ?? 0,
-              options.now().getTime() + CLAIM_TTL_MS,
-            ),
-          });
+          inFlight.set(token, item);
           return false;
         });
         if (disallowed) return { kind: "lost" };
 
-        const verdict = await base.renew(item, generation);
-        await inGuardTurn(async () => {
-          if (verdict.kind === "held") {
-            held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
-          } else {
+        let verdict: HoldVerdict;
+        try {
+          verdict = await base.renew(item, generation);
+        } catch (error) {
+          await inGuardTurn(async () => {
+            inFlight.delete(token);
+            const existing = held.get(key);
+            held.set(key, {
+              item,
+              generation,
+              expiresAtMs: Math.max(
+                existing?.expiresAtMs ?? 0,
+                options.now().getTime() + CLAIM_TTL_MS,
+              ),
+            });
+          });
+          throw error;
+        }
+
+        const lostToLean = await inGuardTurn(async () => {
+          if (verdict.kind !== "held") {
+            inFlight.delete(token);
             held.delete(key);
+            return false;
           }
+          held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
+          inFlight.delete(token);
+          if (item.kind !== "issue") return false;
+          const leanOn = await options.isLeanOn(item.repository);
+          return whyRunMayNotClaim(item, leanOn) !== null;
         });
-        return verdict;
+        return lostToLean ? { kind: "lost" } : verdict;
       },
 
       async check(item: WorkItem, generation: string): Promise<HoldVerdict> {

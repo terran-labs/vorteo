@@ -808,6 +808,55 @@ it("serializes Host claims with Lean Factory mutual exclusion and caches one sto
   expect((await issueClaims!.take(issue, "gen-3")).kind).toBe("refused");
 });
 
+it("keeps in-flight issue takes blocking Lean past CLAIM_TTL_MS and releases if Lean became active", async () => {
+  const issue = { kind: "issue", repository, number: 11 } as const;
+  let nowMs = Date.parse("2026-01-02T03:00:00.000Z");
+  let leanOn = false;
+  const takeStarted = Promise.withResolvers<void>();
+  const finishTake = Promise.withResolvers<void>();
+  const released: string[] = [];
+
+  const hostClaims = createHostWorkClaims({
+    isLeanOn: () => leanOn,
+    now: () => new Date(nowMs),
+    claimsFor: () => ({
+      async take() {
+        takeStarted.resolve();
+        await finishTake.promise;
+        return { kind: "taken", expiresAtMs: nowMs + CLAIM_TTL_MS, continueFrom: null };
+      },
+      renew: async () => ({ kind: "held", expiresAtMs: nowMs + CLAIM_TTL_MS }),
+      check: async () => ({ kind: "held", expiresAtMs: nowMs + CLAIM_TTL_MS }),
+      push: async () => "pushed",
+      async release(item, generation) {
+        released.push(
+          `${item.repository}#${item.kind === "issue" ? item.number : item.name}:${generation}`,
+        );
+      },
+    }),
+  });
+
+  const issueClaims = hostClaims.claimsFor(issue)!;
+  const taking = issueClaims.take(issue, "gen-slow");
+  await takeStarted.promise;
+
+  // Even past CLAIM_TTL_MS while base.take() is still pending, Lean must still be refused.
+  nowMs += CLAIM_TTL_MS + MINUTE;
+  let turnedOn = false;
+  const refusedPastTtl = await hostClaims.guardLeanTurnOn("Owner/Repo", async () => {
+    turnedOn = true;
+  });
+  expect(refusedPastTtl.kind).toBe("refused");
+  expect(turnedOn).toBe(false);
+
+  // If Lean somehow became active before base.take() resolved, the late claim is released and refused.
+  leanOn = true;
+  finishTake.resolve();
+  expect((await taking).kind).toBe("refused");
+  expect(released).toEqual(["owner/repo#11:gen-slow"]);
+  expect(await hostClaims.heldWorkItems()).toEqual([]);
+});
+
 // The proof that a push cannot outlive its claim has to come from Git itself. The hook is a shell
 // script, so this does not run on Windows.
 it.skipIf(process.platform === "win32")(

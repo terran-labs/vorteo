@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -346,3 +346,95 @@ it.each<{
     expect(daemon.looks).toEqual([]);
   },
 );
+
+it("rejects commit-selector injection in workflow-run values and conflicting commit selectors on recovery", async () => {
+  const shaA = "a".repeat(40);
+  const shaB = "b".repeat(40);
+
+  // Part A: {workflow} cannot inject "@<sha>" at runtime.
+  const injected = boot();
+  await expect(
+    injected.waits.start(
+      waitFor("workflow-run", "{workflow}", null, { workflow: `ci.yml@${shaA}` }),
+    ),
+  ).rejects.toThrow(/commit selector|@/i);
+  expect(injected.daemon.timers).toEqual([]);
+  expect(injected.daemon.looks).toEqual([]);
+
+  // Part B: Recovery fails cleanly if wait.json target pins a different commit than wait.json commit.
+  const store = createRunRecordStore({ home, now: () => new Date(clock) });
+  const conflictTicket = { ...ticket, attempt: 2 };
+  const dir = store.stepDirectory("run-1", conflictTicket);
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "wait.json"),
+    JSON.stringify({
+      since: new Date(clock).toISOString(),
+      repository: "owner/at-first",
+      commit: shaB,
+      target: `ci.yml@${shaA}`,
+    }),
+  );
+
+  const recovered = boot();
+  await recovered.waits.check({
+    ...waitFor("workflow-run", "ci.yml@{head_sha}", null, { head_sha: shaA }),
+    ticket: conflictTicket,
+    link: { kind: "command" },
+  });
+  expect(recovered.daemon.reports).toEqual(["failed"]);
+  expect(recovered.daemon.timers).toEqual([]);
+  expect(recovered.daemon.looks).toEqual([]);
+});
+
+it("recovers older fixed-text named-checks wait records without placeholder substitution or selector stripping", async () => {
+  const recordedCommit = "a".repeat(40);
+  const literalShaLine = `@${"b".repeat(40)}`;
+  const store = createRunRecordStore({ home, now: () => new Date(clock) });
+
+  const braceTicket = { ...ticket, attempt: 1 };
+  await mkdir(store.stepDirectory("run-1", braceTicket), { recursive: true });
+  await writeFile(
+    join(store.stepDirectory("run-1", braceTicket), "wait.json"),
+    JSON.stringify({
+      since: new Date(clock).toISOString(),
+      repository: "owner/at-first",
+      commit: recordedCommit,
+    }),
+  );
+
+  const selectorTicket = { ...ticket, attempt: 2 };
+  await mkdir(store.stepDirectory("run-1", selectorTicket), { recursive: true });
+  await writeFile(
+    join(store.stepDirectory("run-1", selectorTicket), "wait.json"),
+    JSON.stringify({
+      since: new Date(clock).toISOString(),
+      repository: "owner/at-first",
+      commit: recordedCommit,
+    }),
+  );
+
+  const first = boot();
+  await first.waits.check({
+    ...waitFor("named-checks", "test {linux}", null, {}),
+    ticket: braceTicket,
+    link: { kind: "command" },
+  });
+  await first.nextLook();
+  expect(first.daemon.signals).toEqual([
+    { kind: "named-checks", names: ["test {linux}"], commit: null },
+  ]);
+  expect(first.daemon.looks).toEqual([{ repository: "owner/at-first", commit: recordedCommit }]);
+
+  const second = boot();
+  await second.waits.check({
+    ...waitFor("named-checks", `test\n${literalShaLine}`, null, {}),
+    ticket: selectorTicket,
+    link: { kind: "command" },
+  });
+  await second.nextLook();
+  expect(second.daemon.signals).toEqual([
+    { kind: "named-checks", names: ["test", literalShaLine], commit: null },
+  ]);
+  expect(second.daemon.looks).toEqual([{ repository: "owner/at-first", commit: recordedCommit }]);
+});

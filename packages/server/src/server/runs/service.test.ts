@@ -929,3 +929,85 @@ it("starts service-owned threadless runs with explicit authority and strict cont
   expect((await daemon.service.summarizeRun(startedRun.runId))?.stoppedBy).toBe("service");
   await daemon.service.close();
 });
+
+it("serializes concurrent claimed and unclaimed starts with the same runKey so no claim is stranded", async () => {
+  const { claims: baseClaims, state } = sharedClaims();
+  const takeStarted = Promise.withResolvers<void>();
+  const finishTake = Promise.withResolvers<void>();
+  const claims: WorkClaims = {
+    ...baseClaims,
+    async take(item, generation) {
+      takeStarted.resolve();
+      await finishTake.promise;
+      return baseClaims.take(item, generation);
+    },
+  };
+  const issue: WorkItem = { kind: "issue", repository: "owner/repository", number: 42 };
+  const daemon = boot(claims, () => false);
+  await daemon.service.saveGraph(DRAFT);
+
+  const claimedStart = daemon.service.startRun({
+    ...START,
+    runKey: "same-key-race",
+    workItem: issue,
+  });
+  await takeStarted.promise;
+  const unclaimedStart = daemon.service.startRun({
+    ...START,
+    runKey: "same-key-race",
+  });
+  // Give an unserialized unclaimed start time to write run.json before take() resolves.
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  finishTake.resolve();
+
+  const [firstVerdict, secondVerdict] = await Promise.all([claimedStart, unclaimedStart]);
+  expect([firstVerdict.kind, secondVerdict.kind].toSorted()).toEqual(["already", "started"]);
+  const runId = firstVerdict.kind === "refused" ? "" : firstVerdict.runId;
+  expect(runId).toBeTruthy();
+
+  expect(await daemon.service.stopRun(runId, { kind: "owner" })).toEqual({ kind: "stopping" });
+  await expect.poll(async () => (await daemon.service.summarizeRun(runId))?.state).toBe("ended");
+  await expect.poll(() => state.held.size).toBe(0);
+
+  const leanVerdict = await daemon.service.guardLeanTurnOn("owner/repository", async () => "on");
+  expect(leanVerdict).toEqual({ kind: "allowed", value: "on" });
+  await daemon.service.close();
+});
+
+it("refuses empty allowedRootDirectory and permits valid descendants under root '/'", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const workDir = path.join(home, "work-root-check");
+  await mkdir(workDir, { recursive: true });
+
+  const emptyRoot = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Empty root check",
+    runKey: "empty-root",
+    directory: workDir,
+    allowedRootDirectory: "",
+    runsCommandsFreely: true,
+  });
+  expect(emptyRoot.kind).toBe("refused");
+
+  const slashRoot = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Slash root check",
+    runKey: "slash-root",
+    directory: workDir,
+    allowedRootDirectory: "/",
+    runsCommandsFreely: true,
+  });
+  expect(slashRoot.kind).toBe("started");
+  if (slashRoot.kind === "started") {
+    await daemon.service.stopRun(slashRoot.runId, { kind: "owner" });
+    await expect
+      .poll(async () => (await daemon.service.summarizeRun(slashRoot.runId))?.state)
+      .toBe("ended");
+  }
+  await daemon.service.close();
+});

@@ -155,6 +155,30 @@ export function readSignal({ signal, target }: WaitCommand): WaitSignal | null {
   }
 }
 
+/**
+ * Legacy fixed-text parser for recovering older `wait.json` files written before dynamic targets
+ * and commit selectors existed: preserves literal `{...}` text and `@<sha>` lines in
+ * `named-checks` without placeholder substitution or commit-selector stripping.
+ */
+export function readLegacyFixedSignal({ signal, target }: WaitCommand): WaitSignal | null {
+  const text = target.trim();
+  if (signal === "named-checks") {
+    const names = [
+      ...new Set(
+        text
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+      ),
+    ];
+    return names.length ? { kind: "named-checks", names, commit: null } : null;
+  }
+  if (signal === "workflow-run") {
+    return WORKFLOW_FILE.test(text) ? { kind: "workflow-run", workflow: text, commit: null } : null;
+  }
+  return readSignal({ kind: "wait", signal, target });
+}
+
 function extractPlaceholders(
   target: string,
 ): { ok: true; references: string[] } | { ok: false; references: string[]; reason: string } {
@@ -332,6 +356,29 @@ function substituteText(
   return failure ? { ok: false, reason: failure } : { ok: true, text: replaced };
 }
 
+function resolveWorkflowTarget(
+  target: string,
+  values: NamedValues,
+): { ok: true; text: string } | { ok: false; reason: string } {
+  const parts = target.trim().split("@");
+  if (parts.length > 2) {
+    return { ok: false, reason: `"${target}" is not something this step can wait for.` };
+  }
+  const [workflowPart, commitPart] = parts;
+  const expandedWorkflow = substituteText(workflowPart ?? "", values, false);
+  if (!expandedWorkflow.ok) return expandedWorkflow;
+  if (expandedWorkflow.text.includes("@")) {
+    return {
+      ok: false,
+      reason: `Workflow name in "${target}" cannot contain a commit selector ("@").`,
+    };
+  }
+  if (commitPart === undefined) return { ok: true, text: expandedWorkflow.text };
+  const expandedCommit = substituteText(commitPart, values, false);
+  if (!expandedCommit.ok) return expandedCommit;
+  return { ok: true, text: `${expandedWorkflow.text}@${expandedCommit.text.trim()}` };
+}
+
 function resolveNamedChecksTarget(
   target: string,
   values: NamedValues,
@@ -386,10 +433,14 @@ export function resolveSignal(command: WaitCommand, values: NamedValues): Resolv
     };
   }
 
-  const expanded =
-    command.signal === "named-checks"
-      ? resolveNamedChecksTarget(command.target, values)
-      : substituteText(command.target.trim(), values, false);
+  let expanded: { ok: true; text: string } | { ok: false; reason: string };
+  if (command.signal === "named-checks") {
+    expanded = resolveNamedChecksTarget(command.target, values);
+  } else if (command.signal === "workflow-run") {
+    expanded = resolveWorkflowTarget(command.target, values);
+  } else {
+    expanded = substituteText(command.target.trim(), values, false);
+  }
   if (!expanded.ok) return expanded;
 
   const target = expanded.text.trim();
