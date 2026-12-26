@@ -1,3 +1,4 @@
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { isProviderSelectable, isProviderDetecting } from "../provider-availability";
 import { queryClient } from "@/data/query-client";
 import {
@@ -50,9 +51,11 @@ import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import {
+  defaultProfileAccount,
   materializeAgentProfile,
   profileCanRun,
   profilePickerAccounts,
+  readyAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
   type MaterializedAgentProfile,
@@ -82,6 +85,8 @@ export interface AgentProfilePickerRow {
   /** Empty when the profile names no model. */
   modelId: string;
   unavailable?: boolean;
+  /** On a draft, the accounts the profile can start on now; empty while none is ready. */
+  readyAccounts?: readonly string[];
   /** Icon registry key and identity colour; either may be empty for the default glyph. */
   icon: string;
   color: string;
@@ -148,6 +153,7 @@ function pickerProfileChoice(
   config: ReturnType<typeof useDaemonConfig>["config"],
   choices?: ProfileApplyChoices,
   useAccountOrder?: boolean,
+  draftEntries?: readonly ProviderSnapshotEntry[],
 ) {
   const compatibleAccounts = profilePickerAccounts({
     profile: saved,
@@ -155,9 +161,11 @@ function pickerProfileChoice(
     providers: config?.providers ?? {},
     useAccountOrder,
   });
-  const preferred = config?.sharedProviderPreferences?.defaultProvider;
-  const defaultAccount =
-    compatibleAccounts.find((candidate) => candidate === preferred) ?? compatibleAccounts[0];
+  const defaultAccount = defaultProfileAccount({
+    accounts: compatibleAccounts,
+    preferred: config?.sharedProviderPreferences?.defaultProvider,
+    draftEntries,
+  });
   const { chosenByOwner, recreate, overrides } = splitApplyChoices(choices);
   const provider = overrides.provider ?? defaultAccount;
   if (!provider || !compatibleAccounts.includes(provider)) return null;
@@ -535,6 +543,18 @@ export function useAgentProfilePicker(
           entries: folderEntries,
           useAccountOrder: canRouteExistingProfile,
         }),
+        ...(target.kind === "draft"
+          ? {
+              readyAccounts: readyAccounts(
+                profilePickerAccounts({
+                  profile,
+                  available: availableProviders,
+                  providers: daemonConfig?.providers ?? {},
+                }),
+                folderEntries,
+              ),
+            }
+          : {}),
         provider: profile.provider,
         modelId: profile.model?.trim() ?? "",
         icon: profile.icon ?? "",
@@ -557,6 +577,7 @@ export function useAgentProfilePicker(
       formatFeatureCount,
       daemonConfig,
       canRouteExistingProfile,
+      target.kind,
     ],
   );
 
@@ -642,6 +663,7 @@ export function useAgentProfilePicker(
         daemonConfig,
         choices,
         routeProfile,
+        target.kind === "draft" ? folderEntries : undefined,
       );
       if (!selected) {
         toast.error("The selected account is unavailable. Choose another account.");
@@ -705,6 +727,7 @@ export function useAgentProfilePicker(
     },
     [
       findProfile,
+      folderEntries,
       alreadyRuns,
       applyCurrentModel,
       daemonConfig,

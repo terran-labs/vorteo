@@ -14,6 +14,7 @@ const picker = vi.hoisted(() => ({
   setProfile: (_id: string) => {},
   lastUsedProfile: undefined as string | undefined,
   libraryLoading: false,
+  readyAccounts: undefined as readonly string[] | undefined,
   library: undefined as
     | {
         defaultProfileId: string;
@@ -39,6 +40,7 @@ vi.mock("@/agent-profiles", async (importOriginal) => {
         id: profile.id,
         name: profile.name,
         provider: profile.provider,
+        readyAccounts: picker.readyAccounts,
         modelId: "fable-5.2",
         icon: "",
         color: "",
@@ -185,6 +187,7 @@ beforeEach(() => {
   picker.lastUsedProfile = undefined;
   picker.library = undefined;
   picker.libraryLoading = false;
+  picker.readyAccounts = undefined;
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -225,4 +228,16 @@ it("starts on a remembered profile whose earlier ID is only in the shared librar
 
   expect(picker.applyProfile).toHaveBeenCalledWith(plannerId, {});
   expect(picker.applyAccountDefaults).not.toHaveBeenCalled();
+});
+
+it("starts on the remembered profile once its account is ready", async () => {
+  picker.lastUsedProfile = "shared-profile/claude/planner";
+  picker.readyAccounts = [];
+  await act(async () => root.render(<Draft />));
+  expect(picker.applyProfile).not.toHaveBeenCalled();
+
+  picker.readyAccounts = ["claude-home"];
+  await act(async () => root.render(<Draft />));
+
+  expect(picker.applyProfile).toHaveBeenCalledWith("shared-profile/claude/planner", {});
 });

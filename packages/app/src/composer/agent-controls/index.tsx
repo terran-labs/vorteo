@@ -118,6 +118,7 @@ import {
   type AgentProfileApplyTarget,
   type AgentProfileEditorControls,
   type AgentProfilePicker,
+  type AgentProfilePickerRow,
   type AgentProfileSeed,
   type DraftAgentProfileControls,
 } from "@/agent-profiles";
@@ -2199,6 +2200,14 @@ export function DraftAgentControls({
       ),
     [presetPicker, profileConfig],
   );
+  /** The remembered pay-per-use account, when this profile can run there. */
+  const pinnedAccountFor = useCallback(
+    (profileId: string) => {
+      const choice = currentStanding();
+      return choice?.pinned && fitsAccount(profileId, choice.provider) ? choice : undefined;
+    },
+    [currentStanding, fitsAccount],
+  );
   const noteStanding = useCallback(
     (choice: StandingAccount) =>
       setStanding({
@@ -2256,22 +2265,22 @@ export function DraftAgentControls({
     if (start.kind !== "profile" && start.kind !== "first-account") return;
     const key = `${modelSelectorServerId}:${start.kind}:${start.kind === "profile" ? start.profileId : start.provider}`;
     if (appliedDefaultRef.current === key) return;
-    appliedDefaultRef.current = key;
-    showDraftFallback();
-    if (start.kind === "profile") {
-      // The remembered pay-per-use account, when the remembered profile can run there.
-      const choice = currentStanding();
-      const pin =
-        choice?.pinned && fitsAccount(start.profileId, choice.provider) ? choice : undefined;
-      presetPicker.applyProfile(
-        start.profileId,
-        pin ? { provider: pin.provider, chosenByOwner: true } : {},
-      );
-      if (pin) noteStanding(pin);
-    } else {
+    if (start.kind === "first-account") {
+      appliedDefaultRef.current = key;
+      showDraftFallback();
       firstAccountStartRef.current = `${modelSelectorServerId}:${start.provider}`;
       presetPicker.applyAccountDefaults(start.provider);
+      return;
     }
+    const pin = pinnedAccountFor(start.profileId);
+    showDraftFallback();
+    if (!profileCanStart(presetPicker.rows, start.profileId, pin?.provider)) return;
+    appliedDefaultRef.current = key;
+    presetPicker.applyProfile(
+      start.profileId,
+      pin ? { provider: pin.provider, chosenByOwner: true } : {},
+    );
+    if (pin) noteStanding(pin);
   }, [
     accountOrder,
     isModelLoading,
@@ -2287,8 +2296,7 @@ export function DraftAgentControls({
     selectedProvider,
     settings,
     settingsLoading,
-    currentStanding,
-    fitsAccount,
+    pinnedAccountFor,
     noteStanding,
     rememberedStart,
     keepManualSetting,
@@ -2330,8 +2338,9 @@ export function DraftAgentControls({
     if (!start) return;
     const key = `${modelSelectorServerId}:${start.target.id}`;
     if (appliedDefaultRef.current === key) return;
-    appliedDefaultRef.current = key;
     showDraftFallback();
+    if (!profileCanStart(presetPicker.rows, start.target.id, start.target.provider)) return;
+    appliedDefaultRef.current = key;
     presetPicker.applyProfile(start.target.id, {
       provider: start.target.provider,
       ...(start.pin ? { chosenByOwner: true } : {}),
@@ -2671,6 +2680,20 @@ function draftStartProfile(input: {
   const id =
     rememberedId ?? (canonicalId && availableIds.includes(canonicalId) ? canonicalId : undefined);
   return { id, availableIds, fallbackId: !id && !input.libraryLoading ? profileId : undefined };
+}
+
+/**
+ * Whether the draft would keep this profile now. The start effects wait until it would, so a
+ * profile whose account is still connecting is applied when the account is ready.
+ */
+function profileCanStart(
+  rows: readonly Pick<AgentProfilePickerRow, "id" | "readyAccounts">[],
+  profileId: string,
+  account: string | undefined,
+): boolean {
+  const ready = rows.find((row) => row.id === profileId)?.readyAccounts;
+  if (!ready) return true;
+  return account ? ready.includes(account) : ready.length > 0;
 }
 
 function rememberedProfileId(

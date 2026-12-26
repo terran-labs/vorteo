@@ -7,15 +7,14 @@ import { gotoWorkspace } from "../support/helpers/launcher";
 import { openGlobalNewWorkspaceComposer } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-import { expectRememberedProfile } from "../support/helpers/model-memory";
-import { chooseProfile } from "../support/helpers/model-profile";
+import { expectRememberedProfile, startWithLastUsedProfile } from "../support/helpers/model-memory";
 
 const PROVIDER = "remembered-model-recovery";
 const MODEL = "remembered-model";
 const LABEL = "Remembered model";
 // The composer's model picker went with the Paseo mode in 471d7f22a; New workspace now remembers
-// the chosen profile, which pins the model.
-const PROFILE = { provider: "claude", account: PROVIDER, profileId: "agent_profile_recovery" };
+// the profile the last thread launched on, which pins the model.
+const PROFILE = { provider: "claude", profileId: "agent_profile_recovery" };
 
 async function setProviderAvailability(client: DaemonClient, cwd: string, available: boolean) {
   await client.patchDaemonConfig({
@@ -56,11 +55,7 @@ test("restores the remembered profile when a provider recovers after New workspa
   );
   const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "model-recovery" });
   try {
-    await gotoWorkspace(page, workspace.workspaceId);
-    await waitForSidebarHydration(page);
-    await openGlobalNewWorkspaceComposer(page);
-    await chooseProfile(page, PROFILE);
-
+    await startWithLastUsedProfile(page, PROFILE);
     await gotoWorkspace(page, workspace.workspaceId);
     await waitForSidebarHydration(page);
     await setProviderAvailability(client, workspace.repoPath, false);
