@@ -2763,7 +2763,9 @@ test("shared plugins preserve source review on failure and project one catalog t
       await client.close();
     }
   }
-  // The plugin's provider joined the shared settings on its own, after this page last read them.
+  // The plugin's provider joined the shared settings on its own, after this page last read them. For
+  // up to a minute the app refuses the first click on this switch because of that; the reload steps
+  // around it until the app reads the settings again by itself.
   await page.reload();
   await page
     .getByTestId("shared-plugins-list")
@@ -3075,7 +3077,12 @@ test("personal skill catalog reaches both real environments without exposing pac
           "host-personal",
         ]);
         expect(JSON.stringify(snapshot)).not.toContain("fixture-content:");
-        expect(JSON.stringify(snapshot)).not.toContain(root);
+        // An earlier case may have left its plugin, whose own source is an address under that folder.
+        const { plugins, ...settings } = snapshot.settings;
+        const others = plugins?.filter((plugin) => plugin.id !== "shared-browser");
+        expect(
+          JSON.stringify({ ...snapshot, settings: { ...settings, plugins: others } }),
+        ).not.toContain(root);
         return Object.values(snapshot.sources).every(
           (source) => source.pendingRevision === null && source.error === null,
         );
@@ -5200,6 +5207,13 @@ test("a new thread starts in a directory the Host lists, and in one it does not 
         await browse.click({ timeout: 2000 });
         await expect(page.getByTestId("project-directory-browser")).toBeVisible({ timeout: 2000 });
       }).toPass({ timeout: 30_000 });
+      await page.getByTestId("project-directory-host-path").fill("/missing-task-directory");
+      await page.getByTestId("project-directory-open-path").click();
+      await expect(page.getByTestId("project-directory-error")).toBeVisible();
+      await page.getByRole("button", { name: "Shared folders", exact: true }).click();
+      await page.getByTestId("project-directory-root-home").click();
+      await page.getByTestId("project-directory-child-shared-creation").click();
+      await expect(page.getByTestId("project-directory-error")).toHaveCount(0);
       await page.getByTestId("project-directory-host-path").fill(unlisted);
       await page.getByTestId("project-directory-open-path").click();
       await page.getByTestId("project-directory-select").click();
