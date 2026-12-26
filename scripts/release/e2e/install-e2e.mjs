@@ -2,7 +2,7 @@
 // End-to-end install checks for the release workflow. Each command runs on a
 // throwaway CI runner against a real installation made by install.sh.
 //
-//   install <full|host-only|wrap>   run install.sh as `curl | bash` would, record new services
+//   install <host-only|wrap>        run install.sh as `curl | bash` would, record new services
 //   install-release <tag> <scenario>
 //                                   install a published release with its own install.sh asset
 //   upgrade                         rerun this checkout's install.sh --yes over that installation
@@ -53,7 +53,7 @@ export const CONTRACT = {
   passwordFile: path.join(os.homedir(), "vorteo", "host", "owner-password"),
   vorteoCommand: path.join(os.homedir(), ".local", "bin", "vorteo"),
   projectsFolder: path.join(os.homedir(), "dev"),
-  // The tagged installers default to Dev and support explicit opt-in. Exercise their original calls.
+  // The tagged installers up to 26.12.1301 default to Dev. Exercise their original calls.
   installArgs: {
     full: ["--yes", "--remote=local"],
     "host-only": ["--yes", "--no-dev-container", "--remote=local"],
@@ -152,10 +152,10 @@ export function publishedInstallArgs(scenario) {
 }
 
 export function currentInstallArgs(scenario) {
-  // Leave wrap implicit so the installer must discover the legacy deployment.
-  return scenario === "full"
-    ? ["--yes", "--dev-container=yes", "--remote=local"]
-    : publishedInstallArgs(scenario);
+  if (scenario === "full") fail("New installations have no Dev; upgrade or wrap one that does.");
+  // Say nothing about Dev: a new installation must leave it out on its own, and a wrap must
+  // discover the legacy deployment.
+  return ["--yes", "--remote=local"];
 }
 
 function install(scenario) {

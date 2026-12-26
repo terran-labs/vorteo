@@ -9,13 +9,13 @@ import { currentInstallArgs, readiness } from "./install-e2e.mjs";
 const implicit = ["--yes", "--remote=local"];
 const hostOnly = ["--yes", "--no-dev-container", "--remote=local"];
 
-test("only a fresh full install explicitly opts into Dev", () => {
-  assert.deepEqual(currentInstallArgs("full"), ["--yes", "--dev-container=yes", "--remote=local"]);
+test("this release's installer is never told whether to add Dev", () => {
   assert.deepEqual(currentInstallArgs("wrap"), implicit);
-  assert.deepEqual(currentInstallArgs("host-only"), hostOnly);
+  assert.deepEqual(currentInstallArgs("host-only"), implicit);
+  assert.throws(() => currentInstallArgs("full"), /New installations have no Dev/);
 });
 
-for (const tag of ["release-26.11.103", "release-26.11.206"]) {
+for (const tag of ["release-26.11.103", "release-26.11.206", "release-26.12.1301"]) {
   for (const [scenario, expected] of [
     ["full", implicit],
     ["host-only", hostOnly],
