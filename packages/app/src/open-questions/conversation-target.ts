@@ -17,12 +17,14 @@ export interface ConversationTarget {
   requestId: number;
   /** When the thread must stop trying and say it could not find the place (ms since epoch). */
   expiresAt: number;
+  /** Opens the full Questions view when targeting a postponed question (e.g. inline chat anchor). */
+  opensFullView?: boolean;
 }
 
 /** The question or approval to highlight, which outlives the one-shot jump. */
 export type ConversationHighlight = Pick<
   ConversationTarget,
-  "serverId" | "agentId" | "kind" | "id"
+  "serverId" | "agentId" | "kind" | "id" | "opensFullView"
 >;
 
 interface ConversationTargetState {
@@ -53,6 +55,7 @@ export const useConversationTargetStore = create<ConversationTargetState>((set) 
         agentId: target.agentId,
         kind: target.kind,
         id: target.id,
+        opensFullView: target.opensFullView,
         requestId: target.requestId,
       },
     }),

@@ -13,6 +13,16 @@ async function closeMenuSheet(page: Page): Promise<void> {
   await expect(backdrop).not.toBeVisible({ timeout: 10_000 });
 }
 
+/** Taps beside the open menu's own box, whose size follows the platform's fonts. */
+async function tapOutsideMenu(page: Page): Promise<void> {
+  const box = await page.locator('[data-menu-surface="true"]').boundingBox();
+  const viewport = page.viewportSize();
+  if (!box || !viewport) throw new Error("The menu has no bounds");
+  const below = box.y + box.height;
+  const y = viewport.height - below > box.y ? (below + viewport.height) / 2 : box.y / 2;
+  await page.touchscreen.tap(viewport.width / 2, y);
+}
+
 test("touch workspace rows have no kebab and the title menu contains workspace actions", async ({
   page,
 }, testInfo) => {
@@ -30,7 +40,7 @@ test("touch workspace rows have no kebab and the title menu contains workspace a
       await expect(page.getByRole("menuitem", { name })).toBeVisible();
     }
     // The main menu opens beside its button instead of in a sheet, so a tap outside closes it.
-    await page.touchscreen.tap(380, 300);
+    await tapOutsideMenu(page);
     await expect(page.getByRole("menuitem")).toHaveCount(0);
 
     await page

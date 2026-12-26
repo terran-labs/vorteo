@@ -138,7 +138,17 @@ vi.mock("expo-router", () => {
 
 import { DraftAgentControls } from "./index";
 
-function Draft({ settingsChanged = false }: { settingsChanged?: boolean }) {
+function Draft({
+  settingsChanged = false,
+  accounts = ["claude-home"],
+  readyProviders,
+  loadingProviders,
+}: {
+  settingsChanged?: boolean;
+  accounts?: string[];
+  readyProviders?: string[];
+  loadingProviders?: string[];
+}) {
   const [provider, setProvider] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | undefined>();
   picker.setProvider = setProvider;
@@ -146,6 +156,8 @@ function Draft({ settingsChanged = false }: { settingsChanged?: boolean }) {
   const props = {
     selectedProfileId: profileId,
     settingsChanged,
+    readyProviders,
+    loadingProviders,
     providerDefinitions: [],
     selectedProvider: provider,
     modeOptions: [],
@@ -155,7 +167,7 @@ function Draft({ settingsChanged = false }: { settingsChanged?: boolean }) {
     selectedModel: "",
     onSelectModel: () => {},
     isModelLoading: false,
-    modelSelectorProviders: [{ id: "claude-home", label: "Home" }],
+    modelSelectorProviders: accounts.map((id) => ({ id, label: id })),
     isAllModelsLoading: false,
     onSelectProviderAndModel: () => {},
     thinkingOptions: [],
@@ -254,5 +266,41 @@ it("keeps settings changed elsewhere while the remembered profile waited", async
   picker.readyAccounts = ["claude-home"];
   await act(async () => root.render(<Draft settingsChanged />));
 
+  expect(picker.applyProfile).not.toHaveBeenCalled();
+});
+
+it("starts the first thread on the first account that is ready", async () => {
+  const accounts = ["muse", "claude-home", "codex"];
+  // The first account failed its check, and the next one is still being checked.
+  await act(async () =>
+    root.render(
+      <Draft accounts={accounts} readyProviders={["codex"]} loadingProviders={["claude-home"]} />,
+    ),
+  );
+  expect(picker.applyAccountDefaults).not.toHaveBeenCalled();
+
+  await act(async () =>
+    root.render(
+      <Draft accounts={accounts} readyProviders={["claude-home", "codex"]} loadingProviders={[]} />,
+    ),
+  );
+  expect(picker.applyAccountDefaults.mock.calls).toEqual([["claude-home", undefined]]);
+});
+
+it("keeps a model chosen elsewhere while the first account was still being checked", async () => {
+  const accounts = ["codex", "claude-home"];
+  const draft = (settingsChanged: boolean) => (
+    <Draft
+      accounts={accounts}
+      readyProviders={["claude-home"]}
+      loadingProviders={["codex"]}
+      settingsChanged={settingsChanged}
+    />
+  );
+  await act(async () => root.render(draft(false)));
+  await act(async () => {
+    picker.setProvider("claude-home");
+    root.render(draft(true));
+  });
   expect(picker.applyProfile).not.toHaveBeenCalled();
 });

@@ -110,6 +110,10 @@ test.describe("Cross-provider model search", () => {
         await openScheduleModelPicker(page, workspace.projectKey);
       });
 
+      // The picker takes its resting height once every provider is listed.
+      await expect(page.getByTestId(`model-provider-${LARGE_CATALOG.id}`)).toBeVisible({
+        timeout: 30_000,
+      });
       const restingHeight = await readModelPickerHeight(page);
       const restingWidth = await readModelPickerWidth(page);
 

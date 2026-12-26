@@ -128,6 +128,7 @@ export function reportCollapsedGridCard(
 export interface GlobalCardStateSummary {
   state: StatusBadgeVariant | null;
   label: string;
+  count?: number;
 }
 
 type GlobalCardStatesMap = Partial<Record<GlobalCardKind, GlobalCardStateSummary>>;
@@ -138,6 +139,32 @@ export const useGlobalCardStates = create<{ states: GlobalCardStatesMap }>(() =>
 }));
 
 const globalCardStateReports = new Map<GlobalCardKind, Map<string, GlobalCardStateSummary>>();
+const globalCardModalOpeners = new Map<GlobalCardKind, Map<string, () => void>>();
+
+function reportGlobalCardModalOpener(
+  kind: GlobalCardKind,
+  reporter: string,
+  opener: (() => void) | undefined,
+): void {
+  let byReporter = globalCardModalOpeners.get(kind);
+  if (!byReporter) {
+    byReporter = new Map();
+    globalCardModalOpeners.set(kind, byReporter);
+  }
+  if (opener === undefined) byReporter.delete(reporter);
+  else byReporter.set(reporter, opener);
+}
+
+/**
+ * Opens the modal owned by a mounted global section (such as All open questions) without
+ * scrolling the sidebar. Returns false when the section has no modal action.
+ */
+export function openGlobalCardModal(kind: GlobalCardKind): boolean {
+  const opener = [...(globalCardModalOpeners.get(kind)?.values() ?? [])].at(-1);
+  if (!opener) return false;
+  opener();
+  return true;
+}
 
 function reportGlobalCardState(
   kind: GlobalCardKind,
@@ -650,9 +677,13 @@ export function GlobalCard({
   const docked = useIsDockedChrome();
   const stateReporter = useId();
   useLayoutEffect(() => {
-    reportGlobalCardState(kind, stateReporter, { state: gridState, label: countLabel });
+    reportGlobalCardState(kind, stateReporter, { state: gridState, label: countLabel, count });
     return () => reportGlobalCardState(kind, stateReporter, undefined);
-  }, [countLabel, gridState, kind, stateReporter]);
+  }, [count, countLabel, gridState, kind, stateReporter]);
+  useLayoutEffect(() => {
+    reportGlobalCardModalOpener(kind, stateReporter, onRowPress);
+    return () => reportGlobalCardModalOpener(kind, stateReporter, undefined);
+  }, [kind, onRowPress, stateReporter]);
   const badge = useMemo(
     () => (hideCount ? null : buildSectionBadge({ count, countLabel, countTone, testID })),
     [count, countLabel, countTone, hideCount, testID],

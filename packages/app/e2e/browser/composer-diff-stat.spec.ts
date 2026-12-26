@@ -9,6 +9,7 @@ import {
   expectComposerDraft,
   attachFileFromMenu,
 } from "../support/helpers/composer";
+import { expectAgentTabActive } from "../support/helpers/launcher";
 import {
   compactChanges,
   ensureExplorerSidebar,
@@ -515,6 +516,8 @@ test.describe("send review feedback", () => {
         await openReviewDiff(page, workspace);
         await closeAgentTab(page, historical.id);
         await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: second.id });
+        // The linked thread comes to the front once it has loaded, over a tab chosen before then.
+        await expectAgentTabActive(page, second.id);
         await selectDiffTab(page);
         await addSavedReview(page, "Review for second agent");
       });

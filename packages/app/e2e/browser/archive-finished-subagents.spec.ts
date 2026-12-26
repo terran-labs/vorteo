@@ -23,11 +23,13 @@ import {
 test.describe("Archive finished subagents", () => {
   let workspace: SeededWorkspace;
 
-  test.beforeAll(async () => {
+  // Each test has its own workspace: an empty workspace opens its most recently active thread, which
+  // must not be one left by an earlier test.
+  test.beforeEach(async () => {
     workspace = await seedWorkspace({ repoPrefix: "archive-finished-subagents-" });
   });
 
-  test.afterAll(async () => {
+  test.afterEach(async () => {
     await workspace?.cleanup();
   });
 

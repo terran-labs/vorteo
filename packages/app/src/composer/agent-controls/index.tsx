@@ -183,6 +183,7 @@ export interface DraftAgentControlsProps {
   accountChosenByOwner?: boolean;
   settingsChanged?: boolean;
   readyProviders?: readonly string[];
+  loadingProviders?: readonly string[];
   providerDefinitions: AgentProviderDefinition[];
   selectedProvider: AgentProvider | null;
   modeOptions: AgentMode[];
@@ -2065,6 +2066,7 @@ export function DraftAgentControls({
   accountChosenByOwner,
   settingsChanged = false,
   readyProviders,
+  loadingProviders,
   providerDefinitions,
   selectedProvider,
   modeOptions,
@@ -2259,7 +2261,7 @@ export function DraftAgentControls({
       );
     }
   }, [modelSelectorServerId, rememberedStart.fallbackId]);
-  // The server where a start profile is waiting for its account to be ready.
+  // The server where a start is waiting for its account to be ready.
   const waitingStartRef = useRef<string | null>(null);
   /**
    * Whether to apply the start profile now. It waits while no account can take it, and gives way
@@ -2278,6 +2280,21 @@ export function DraftAgentControls({
     },
     [presetPicker, modelSelectorServerId, settingsChanged],
   );
+  // The first account in the owner's order keeps its place while it is still being checked.
+  const claimFirstAccount = useCallback(
+    (key: string, provider: string) => {
+      if (loadingProviders?.includes(provider)) {
+        waitingStartRef.current = modelSelectorServerId;
+        return false;
+      }
+      waitingStartRef.current = null;
+      appliedDefaultRef.current = key;
+      showDraftFallback();
+      firstAccountStartRef.current = `${modelSelectorServerId}:${provider}`;
+      return true;
+    },
+    [loadingProviders, modelSelectorServerId, showDraftFallback],
+  );
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
     if (keepManualSetting()) return;
@@ -2286,15 +2303,13 @@ export function DraftAgentControls({
     const start = newThreadStartFor(accountOrder, {
       lastUsedProfileId: rememberedStart.id,
       availableProfileIds: rememberedStart.availableIds,
-      availableProviders: profileProviders,
+      availableProviders: startableAccounts({ profileProviders, readyProviders, loadingProviders }),
     });
     if (start.kind !== "profile" && start.kind !== "first-account") return;
     const key = `${modelSelectorServerId}:${start.kind}:${start.kind === "profile" ? start.profileId : start.provider}`;
     if (appliedDefaultRef.current === key) return;
     if (start.kind === "first-account") {
-      appliedDefaultRef.current = key;
-      showDraftFallback();
-      firstAccountStartRef.current = `${modelSelectorServerId}:${start.provider}`;
+      if (!claimFirstAccount(key, start.provider)) return;
       presetPicker.applyAccountDefaults(start.provider);
       return;
     }
@@ -2317,11 +2332,14 @@ export function DraftAgentControls({
     presetPicker,
     profileConfig,
     profileProviders,
+    readyProviders,
+    loadingProviders,
     selectedProfileId,
     selectedProvider,
     settings,
     settingsLoading,
     pinnedAccountFor,
+    claimFirstAccount,
     claimStart,
     noteStanding,
     rememberedStart,
@@ -2706,6 +2724,22 @@ function draftStartProfile(input: {
   const id =
     rememberedId ?? (canonicalId && availableIds.includes(canonicalId) ? canonicalId : undefined);
   return { id, availableIds, fallbackId: !id && !input.libraryLoading ? profileId : undefined };
+}
+
+/**
+ * The accounts a first thread may start on. The draft ignores an account that is not ready, so
+ * one that failed its check is passed over. One still being checked stays, to keep the order.
+ */
+function startableAccounts(input: {
+  profileProviders: readonly string[];
+  readyProviders: readonly string[] | undefined;
+  loadingProviders: readonly string[] | undefined;
+}): readonly string[] {
+  const { readyProviders, loadingProviders = [] } = input;
+  if (!readyProviders) return input.profileProviders;
+  return input.profileProviders.filter(
+    (provider) => readyProviders.includes(provider) || loadingProviders.includes(provider),
+  );
 }
 
 /**

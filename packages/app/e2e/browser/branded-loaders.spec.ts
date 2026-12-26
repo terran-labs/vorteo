@@ -31,6 +31,9 @@ async function expectLoopShading(mark: Locator): Promise<void> {
   }).toPass({ timeout: 10_000 });
 }
 
+// Exported builds load _expo/static/js/web/*.js; the Metro dev server loads *.bundle.
+const APP_SCRIPTS = /\/_expo\/static\/js\/web\/[^/]+\.js(\?|$)|\.bundle(\?|$)/;
+
 // One theme per cached boot-brand mode: rainbow, white and gradient. An opening thread shows its
 // own skeleton (10ce3b884), so the embedded logo is read from a settings page waiting for its host.
 for (const theme of ["starship-light", "starship-dark", "ember"]) {
@@ -59,11 +62,8 @@ for (const theme of ["starship-light", "starship-dark", "ember"]) {
     if (theme === "starship-light") expectedMode = "rainbow";
     if (theme === "starship-dark") expectedMode = "white";
     expect(brand.mode).toBe(expectedMode);
-    // Exported builds load _expo/static/js/web/*.js; the Metro dev server loads *.bundle. Block
-    // both so the app cannot boot and replace the startup logo before the checks below run.
-    await page.route(/\/_expo\/static\/js\/web\/[^/]+\.js(\?|$)|\.bundle(\?|$)/, (route) =>
-      route.abort(),
-    );
+    // The app must not boot and replace the startup logo before the checks below run.
+    await page.route(APP_SCRIPTS, (route) => route.abort());
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.locator("#boot-status")).toBeVisible();
     await expect(page.locator("#boot-tinted-mark")).toBeVisible();
@@ -111,7 +111,7 @@ for (const [theme, background, foreground, label = theme] of [
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route("**/_expo/static/js/web/*.js", async (route) => {
+    await page.route(APP_SCRIPTS, async (route) => {
       await gate;
       await route.continue();
     });
@@ -159,7 +159,7 @@ bootTest(
         },
       });
     });
-    await page.route("**/_expo/static/js/web/*.js", (route) => route.abort());
+    await page.route(APP_SCRIPTS, (route) => route.abort());
     await page.goto("/", { waitUntil: "domcontentloaded" });
     const overlay = page.locator("#boot-overlay");
     await expect(overlay).toHaveCSS("background-color", "rgb(34, 34, 34)");

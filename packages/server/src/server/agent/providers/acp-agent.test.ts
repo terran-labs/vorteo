@@ -1851,6 +1851,22 @@ describe("ACPAgentSession Zed parity", () => {
     ]);
   });
 
+  test("starts on the default when a configured custom agent is not offered here", async () => {
+    const setSessionConfigOption = vi.fn();
+    const session = createCopilotSessionWithConfig(null, { agent: "Another project's agent" });
+    const { internals } = prepareConfiguredOverrideSession(session, {
+      configOptions: [copilotAgentConfigOption("")],
+      connection: { setSessionConfigOption },
+    });
+
+    await expect(internals.applyConfiguredOverrides()).resolves.toBeUndefined();
+
+    expect(setSessionConfigOption).not.toHaveBeenCalled();
+    await expect(session.setFeature("agent", "Another project's agent")).rejects.toThrow(
+      "does not include option",
+    );
+  });
+
   test("sets Copilot custom agent through ACP config options", async () => {
     const setSessionConfigOption = vi.fn(async () => ({
       configOptions: [copilotAgentConfigOption("Probe Agent")],

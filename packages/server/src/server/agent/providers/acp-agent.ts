@@ -1718,6 +1718,9 @@ export class ACPAgentClient implements AgentClient {
   }
 }
 
+/** The session has the feature, but not the requested choice. */
+class ACPFeatureOptionError extends Error {}
+
 export class ACPAgentSession implements AgentSession, ACPClient {
   readonly provider: string;
   readonly capabilities: AgentCapabilityFlags;
@@ -2492,7 +2495,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const requestedValue = normalizeConfigFeatureValue(value);
     const choice = findSelectConfigChoice({ option, value: requestedValue });
     if (!choice) {
-      throw new Error(
+      throw new ACPFeatureOptionError(
         `${this.provider} feature '${featureId}' does not include option '${requestedValue}'`,
       );
     }
@@ -3130,8 +3133,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   /**
    * A stored feature value is a preference carried over from whichever model the user
-   * last configured, so the session it lands on may have no such option. Paseo's own
-   * guard says so when the session's options are accurate. A model switch answers with
+   * last configured, so the session it lands on may have no such option, or the option
+   * without that choice (a custom agent of another project). Paseo's own guards say so
+   * when the session's options are accurate. A model switch answers with
    * an empty response, leaving Paseo holding the previous model's options, and then the
    * provider is the one that rejects the write as invalid params. Outside those two
    * cases the write failed for a reason the user needs to see.
@@ -3141,7 +3145,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     featureId: string,
     switchedModel: boolean,
   ): boolean {
-    if (this.isFeatureUnavailableError(error, featureId)) {
+    if (
+      error instanceof ACPFeatureOptionError ||
+      this.isFeatureUnavailableError(error, featureId)
+    ) {
       return true;
     }
     return switchedModel && isACPInvalidParams(error);
