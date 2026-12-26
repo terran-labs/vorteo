@@ -74,6 +74,8 @@ it("begins to look on while Factory is at work, and stops, without a new start",
   }
   expect(await control.show(graphId)).toEqual([{ ...project, state: "off" }]);
   work(claimed(), LIFE);
+  // Taken in while it is off. What still waits when it is turned on counts as seen from then on.
+  await practice.report(project);
 
   const none = { matchedInARow: 0, matchesNeeded: 20, issues: [] };
   expect(await control.set(ON)).toMatchObject({
