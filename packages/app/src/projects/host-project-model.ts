@@ -278,57 +278,6 @@ export function resolveHostProjectCandidate(input: {
   return resolveExactHostProjectCandidate(input) ?? resolveEquivalentHostProjectCandidate(input);
 }
 
-/**
- * The project New workspace starts with: the routed project, then the one the owner came from,
- * then their last manual choice, then the only project when there is just one. Otherwise it
- * returns null so the picker asks, rather than choosing whichever project happens to sort first.
- */
-export function resolveInitialWorkspaceProject(input: {
-  routeProject: HostProjectListItem | null;
-  lastActiveProject: HostProjectListItem | null;
-  lastManualProjectViewKey?: string | null;
-  projects: readonly HostProjectListItem[];
-  serverId: string;
-  allowAllProjects: boolean;
-}): HostProjectListItem | null {
-  const lastManual = input.lastManualProjectViewKey
-    ? (input.projects.find((project) => project.viewKey === input.lastManualProjectViewKey) ?? null)
-    : null;
-  const candidates = [input.routeProject, input.lastActiveProject, lastManual];
-  for (const candidate of candidates) {
-    if (!candidate) {
-      continue;
-    }
-    const hydratedProject =
-      resolveHostProjectCandidate({
-        candidate,
-        projects: input.projects,
-        serverId: input.serverId,
-      }) ?? candidate;
-    if (
-      canCreateWorkspaceForHostProject({
-        project: hydratedProject,
-        serverId: input.serverId,
-        allowAllProjects: input.allowAllProjects,
-      })
-    ) {
-      return hydratedProject;
-    }
-  }
-
-  // With a single usable project there is nothing to ask.
-  const [only, ...others] = input.projects;
-  return only &&
-    others.length === 0 &&
-    canCreateWorkspaceForHostProject({
-      project: only,
-      serverId: input.serverId,
-      allowAllProjects: input.allowAllProjects,
-    })
-    ? only
-    : null;
-}
-
 export function resolveInitialWorktreeProject(input: {
   routeProject: HostProjectListItem | null;
   lastActiveProject: HostProjectListItem | null;

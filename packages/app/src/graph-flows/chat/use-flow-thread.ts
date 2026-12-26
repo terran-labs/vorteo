@@ -12,7 +12,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { NO_PROJECT_DIRECTORY } from "@/screens/new-workspace/project-picker";
+import { NO_PROJECT_DIRECTORY } from "@/screens/new-workspace/folder-choice";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { normalizeWorkspaceDescriptor, useSessionStore } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";

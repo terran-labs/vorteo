@@ -775,6 +775,19 @@ keeps using the single place, so nothing changes for either. Remove the gate and
 `folderPlaces` fallback after 2027-06-23, once the supported app and Host floors include the
 record.
 
+### Moving projects into folders
+
+`server_info.features.projectMigration` (`COMPAT(projectMigration)`, added 2026-12-24) advertises
+two requests, answered for the owner's app only and refused for anyone else:
+
+- `sidebar.state.back_up.request` copies the saved sidebar to `*.before-projects-<time>` and
+  returns the copy's file name.
+- `project.list_archived.request` returns the daemon's archived projects, which no other message
+  lists.
+
+The move itself is ordinary sidebar edits. An app connected to an older Host does not offer it.
+Remove the gate after 2027-06-24.
+
 ### The folder sidebar's tree
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders

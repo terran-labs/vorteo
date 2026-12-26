@@ -19,6 +19,11 @@ import { isSameDirectory } from "@/folders-view/settings/folder-directory";
 
 /** The directory row that follows the folder's place or the daemon's starting place. */
 export const DEFAULT_DIRECTORY_OPTION_ID = "default";
+/**
+ * Where a thread with no directory starts: the home folder of the node it runs on, which the node
+ * resolves.
+ */
+export const NO_PROJECT_DIRECTORY = "~";
 const DIRECTORY_OPTION_PREFIX = "directory:";
 
 interface DirectorySource {
@@ -157,25 +162,21 @@ export interface SheetPlaceChoice {
 }
 
 /**
- * Where the sheet's thread is filed and starts. With the project screens shown this is folder mode
- * over the project picker, as before, and `place` is null. Without them the folder and directory
- * are chosen here: the thread starts where the folder says, and its project is whichever is rooted
- * in that directory, never one the owner chose.
+ * Where the sheet's thread is filed and starts. The folder and directory are chosen here: the
+ * thread starts where the folder says, and its project is whichever is rooted in that directory,
+ * never one the owner chose.
  */
 export function useSheetStart<P extends DirectorySource & { viewKey: string }>(input: {
-  projectScreensShown: boolean;
   routeFolderId: string | undefined;
   /** The daemon, project and directory the route names, for the sheet's first directory pick. */
   routeServerId: string;
   routeProject: P | null;
   routeDirectory: string | undefined;
   serverId: string;
-  pickedProject: P | null;
-  pickedSourceDirectory: string | null;
   projects: readonly P[];
   defaultTitle: string;
 }) {
-  const { projectScreensShown, serverId, pickedProject, pickedSourceDirectory, projects } = input;
+  const { serverId, projects } = input;
   const { routeFolderId, routeServerId, routeProject, routeDirectory } = input;
   const routePick = useMemo(
     () =>
@@ -183,26 +184,16 @@ export function useSheetStart<P extends DirectorySource & { viewKey: string }>(i
     [routeDirectory, routeFolderId, routeProject, routeServerId, serverId],
   );
   const choice = useSheetFolderChoice({ routeFolderId, serverId, routePick });
-  const sheetFolderId = projectScreensShown ? input.routeFolderId : choice.folderId;
   const mode = useStartSheetFolderMode({
-    folderId: sheetFolderId,
+    folderId: choice.folderId,
     serverId,
-    selectedProject: pickedProject,
-    selectedSourceDirectory: pickedSourceDirectory,
-    pickedDirectory: projectScreensShown ? undefined : choice.pickedDirectory,
+    pickedDirectory: choice.pickedDirectory,
     defaultTitle: input.defaultTitle,
   });
   const startDirectory = mode.placeStart?.start.place.place?.path ?? null;
   const target = useMemo(
-    () =>
-      sheetStartTarget({
-        projectScreensShown,
-        picker: { project: pickedProject, sourceDirectory: pickedSourceDirectory },
-        startDirectory,
-        projects,
-        serverId,
-      }),
-    [pickedProject, pickedSourceDirectory, projectScreensShown, projects, serverId, startDirectory],
+    () => sheetStartTarget({ startDirectory, projects, serverId }),
+    [projects, serverId, startDirectory],
   );
 
   const [folderOpen, setFolderOpen] = useState(false);
@@ -210,8 +201,7 @@ export function useSheetStart<P extends DirectorySource & { viewKey: string }>(i
   const filedFolderId = mode.folderStart?.folderId ?? null;
   const { pickedDirectory, selectFolder, selectDirectory, pickDirectory } = choice;
   const { tree, foldersOffered } = mode;
-  const place = useMemo<SheetPlaceChoice | null>(() => {
-    if (projectScreensShown) return null;
+  const place = useMemo<SheetPlaceChoice>(() => {
     const view = sheetChoiceView({
       filedFolderId,
       startDirectory,
@@ -259,7 +249,6 @@ export function useSheetStart<P extends DirectorySource & { viewKey: string }>(i
     foldersOffered,
     pickDirectory,
     pickedDirectory,
-    projectScreensShown,
     projects,
     selectDirectory,
     selectFolder,
@@ -270,7 +259,7 @@ export function useSheetStart<P extends DirectorySource & { viewKey: string }>(i
 
   return {
     ...mode,
-    sheetFolderId,
+    sheetFolderId: choice.folderId,
     selectedProject: target.project,
     selectedSourceDirectory: target.sourceDirectory,
     place,

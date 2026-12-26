@@ -3652,9 +3652,45 @@ export class Session {
             refuse,
           );
       }
+      case "sidebar.state.back_up.request":
+      case "project.list_archived.request":
+        return this.handleProjectMigrationRequest(msg);
       default:
         return undefined;
     }
+  }
+
+  /** What moving projects into folders needs of a Host. Both are the owner's app's alone. */
+  private async handleProjectMigrationRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "sidebar.state.back_up.request" | "project.list_archived.request" }
+    >,
+  ): Promise<void> {
+    if (!this.isOwnerAppAsOwner())
+      throw new Error("Only the owner's app can move projects into folders");
+    const { requestId } = msg;
+    if (msg.type === "sidebar.state.back_up.request") {
+      if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
+      const fileName = await this.sidebarState.backUpBeforeProjects();
+      this.emit({ type: "sidebar.state.back_up.response", payload: { requestId, fileName } });
+      return;
+    }
+    const projects = (await this.projectRegistry.list()).flatMap((project) =>
+      project.archivedAt === null
+        ? []
+        : [
+            {
+              projectId: project.projectId,
+              projectKey: project.projectKey,
+              name: project.customName ?? project.displayName,
+              rootPath: project.rootPath,
+              archivedAt: project.archivedAt,
+              internal: Boolean(project.systemProject || project.factoryInstallation),
+            },
+          ],
+    );
+    this.emit({ type: "project.list_archived.response", payload: { requestId, projects } });
   }
 
   private dispatchSystemProjectMessage(msg: SessionInboundMessage): Promise<void> | undefined {

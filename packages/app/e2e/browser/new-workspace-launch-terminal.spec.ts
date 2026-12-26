@@ -191,7 +191,8 @@ async function expectNewWorkspaceFullscreen(page: Page, submitLabel: string): Pr
   ).toHaveCount(2);
   await expect(frame.getByRole("button", { name: submitLabel })).toBeVisible();
   await expectNewWorkspaceHeaderHidden(page);
-  const picker = (await newWorkspaceStartPicker(page).boundingBox())!;
+  // On a phone the directory sits in the dropped header; the launch control stays in the form.
+  const covered = (await launchTrigger(page).boundingBox())!;
   await expect
     .poll(() =>
       frame.evaluate(
@@ -209,7 +210,7 @@ async function expectNewWorkspaceFullscreen(page: Page, submitLabel: string): Pr
             coversForm: element.contains(covering),
           };
         },
-        { x: picker.x + picker.width / 2, y: picker.y + picker.height / 2 },
+        { x: covered.x + covered.width / 2, y: covered.y + covered.height / 2 },
       ),
     )
     .toEqual({ fillsHeight: true, reachesRightEdge: true, coversForm: true });

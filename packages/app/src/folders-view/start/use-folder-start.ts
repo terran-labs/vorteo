@@ -11,7 +11,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { folderCreations } from "../state/create-before-file";
 import { useSidebarStructure } from "../state/use-sidebar-structure";
 import { hasOwnerDirectory } from "./owner-directories";
-import { folderStartFolder, sheetPickedPlace, type SheetPick } from "./folder-start";
+import { folderStartFolder } from "./folder-start";
 
 export interface FolderStart {
   /** The tree folder the thread is filed in, after any forward; null files it at the top level. */
@@ -106,27 +106,25 @@ function useStartPlaces(input: {
 
 /**
  * The start sheet's folder mode, with what the sheet shows for it: the place starts as the
- * folder's unless the owner picks a project here, and the title reads "New thread". Once the sheet
+ * folder's unless the owner picks a directory here, and the title reads "New thread". Once the sheet
  * opened in folder mode it stays a thread sheet: if folder mode goes (the sidebar's Host stops
  * filing threads, or its state is reloading), `folderModeLost` holds the send instead of making an
  * unfiled Space. Choosing no folder in the sheet is not a loss: that thread is meant for the top.
  *
- * With `pickedDirectory` given (null for no pick) the sheet has no project picker: the pick is a
- * directory, and `placeStart` says where the thread starts whether or not a folder is chosen.
+ * `placeStart` says where the thread starts whether or not a folder is chosen.
  */
 export function useStartSheetFolderMode(input: {
   folderId: string | undefined;
   serverId: string;
-  selectedProject: { viewKey: string } | null;
-  selectedSourceDirectory: string | null;
-  pickedDirectory?: SidebarFolderPlace | null;
+  /** The directory picked in the sheet, or null for no pick. */
+  pickedDirectory: SidebarFolderPlace | null;
   defaultTitle: string;
 }): {
   folderStart: FolderStart | null;
   folderModeLost: boolean;
   /** The resolved folder place, or null outside folder mode or when none resolves. */
   folderPlace: string | null;
-  /** What the "Starts in" lines read: folder mode's start, else the top level's without a picker. */
+  /** What the "Starts in" lines read: folder mode's start, else the top level's. */
   placeStart: FolderStart | null;
   tree: TreeState;
   /** The folder sidebar is drawn and its Host files threads, so the sheet can offer a folder. */
@@ -134,27 +132,12 @@ export function useStartSheetFolderMode(input: {
   /** The folder the thread goes into was made on this device and has not reached the Host yet. */
   sidebarSaving: boolean;
   title: string;
-  notePickedProject: (viewKey: string) => void;
 } {
-  const { serverId, selectedSourceDirectory } = input;
-  const selectedViewKey = input.selectedProject?.viewKey ?? null;
-  const [pick, setPick] = useState<SheetPick | null>(null);
-  // A pick belongs to its daemon; switching the sheet to another daemon drops it.
-  useEffect(() => {
-    setPick((current) => (current === null || current.serverId === serverId ? current : null));
-  }, [serverId]);
-  const { pickedDirectory } = input;
-  const picked = useMemo(
-    () =>
-      pickedDirectory === undefined
-        ? sheetPickedPlace({ pick, serverId, selectedViewKey, selectedSourceDirectory })
-        : pickedDirectory,
-    [pick, pickedDirectory, selectedSourceDirectory, selectedViewKey, serverId],
-  );
+  const { serverId } = input;
   const { folderStart, topLevelStart, tree, foldersOffered } = useStartPlaces({
     folderId: input.folderId,
     serverId,
-    picked,
+    picked: input.pickedDirectory,
   });
   const [openedInFolderMode, setOpenedInFolderMode] = useState(false);
   const inFolderMode = folderStart !== null;
@@ -169,19 +152,14 @@ export function useStartSheetFolderMode(input: {
     (state) =>
       state.status !== "synced" && heldFolderId !== null && folderCreations.holds(heldFolderId),
   );
-  const notePickedProject = useCallback(
-    (viewKey: string) => setPick({ serverId, viewKey }),
-    [serverId],
-  );
   return {
     folderStart,
     folderModeLost,
     folderPlace: folderStart?.start.place.place?.path ?? null,
-    placeStart: folderStart ?? (pickedDirectory === undefined ? null : topLevelStart),
+    placeStart: folderStart ?? topLevelStart,
     tree,
     foldersOffered,
     sidebarSaving,
     title: folderStart || folderModeLost ? NEW_THREAD_TITLE : input.defaultTitle,
-    notePickedProject,
   };
 }

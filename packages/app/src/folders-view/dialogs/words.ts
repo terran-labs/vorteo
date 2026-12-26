@@ -51,7 +51,6 @@ export const START_FROM_PICKED = "Starts in {path}, as you chose.";
 export const START_FROM_FOLDER = "Starts in {path}, this folder's preferred place.";
 export const START_FROM_FOLDER_ABOVE = "Starts in {path}, the preferred place of {folder}.";
 export const START_FROM_STARTING_PLACE = "Starts in {path}, this daemon's starting place.";
-export const START_FROM_NONE = "No preferred place is set, so it starts in the chosen project.";
 export const START_FROM_HOME = "No place is set, so it starts in your home directory.";
 export const START_UNAVAILABLE = "{path} is not available, so it was passed over.";
 export const START_SKIPPED = "{folder} has its place on another daemon, so it was passed over.";
@@ -59,7 +58,6 @@ export const STARTING_PLACE_TITLE = "Starting place";
 export const STARTING_PLACE_HINT =
   "Where a new thread on this daemon starts when no folder names a place.";
 export const STARTING_PLACE_NONE = "None";
-export const START_WORKTREE = "A new worktree is made from the project chosen above.";
 export const START_WORKTREE_FROM = "A new worktree is made from the repository in {path}.";
 export const START_FOLDER_TITLE = "Folder";
 export const START_FOLDER_NONE = "No folder";
