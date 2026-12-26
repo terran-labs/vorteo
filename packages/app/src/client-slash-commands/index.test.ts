@@ -121,6 +121,22 @@ describe("buildDraftAgentSetup", () => {
     });
   });
 
+  it("leaves Computer Use behind, which is turned on for one thread at a time", () => {
+    const { features } = createAgent();
+    const computerUse = {
+      type: "toggle" as const,
+      id: "computer_use",
+      label: "Computer Use",
+      value: true,
+    };
+    expect(
+      buildDraftAgentSetup(createAgent({ features: [...(features ?? []), computerUse] })),
+    ).toMatchObject({ featureValues: { "web-search": true, effort: "high" } });
+    expect(buildDraftAgentSetup(createAgent({ features: [computerUse] })).featureValues).toEqual(
+      {},
+    );
+  });
+
   it("falls back to runtime model setup when top-level fields are absent", () => {
     expect(
       buildDraftAgentSetup(

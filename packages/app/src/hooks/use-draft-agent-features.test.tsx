@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { useEffect, useState, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 
 const host = vi.hoisted(() => ({
@@ -59,4 +59,36 @@ it("keeps a profile's settings through a provider change and until the Host list
 
   act(() => draft.rerender("claude"));
   expect(draft.result.current.featureValues).toBeUndefined();
+});
+
+it("keeps a profile's settings applied by a child while the draft takes its first account", () => {
+  let latest: ReturnType<typeof useDraftAgentFeatures>["featureValues"];
+  function Controls({ apply }: { apply: (() => void) | null }) {
+    useEffect(() => apply?.(), [apply]);
+    return null;
+  }
+  function Draft({ provider, start }: { provider: string | null; start: boolean }) {
+    const draft = useDraftAgentFeatures({
+      serverId: "host",
+      provider,
+      cwd: "/repo",
+      modeId: "default",
+      modelId: "model",
+      thinkingOptionId: null,
+    });
+    latest = draft.featureValues;
+    const { applyProfileFeatureValues } = draft;
+    const [apply] = useState(() => () => applyProfileFeatureValues({ fast_mode: true }, "codex"));
+    return <Controls apply={start ? apply : null} />;
+  }
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const at = (provider: string | null, start: boolean) => (
+    <QueryClientProvider client={query}>
+      <Draft provider={provider} start={start} />
+    </QueryClientProvider>
+  );
+  const view = render(at(null, false));
+  view.rerender(at("claude", true));
+  view.rerender(at("codex", true));
+  expect(latest).toEqual({ fast_mode: true });
 });

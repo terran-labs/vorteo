@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { AgentProvider, AgentSessionConfig } from "@getpaseo/protocol/agent-types";
@@ -106,13 +106,19 @@ export function useDraftAgentFeatures(input: {
     return applyFeatureValues(availableFeatures, featureValues);
   }, [availableFeatures, featureValues]);
 
-  // A profile sets its provider and its values together, so only values of another provider go.
+  // Leaving a provider drops the values set for it. A profile can set the next provider's values
+  // just before the draft moves there, so values of any other provider stay.
+  const previousProviderRef = useRef<AgentProvider | null>(null);
   useEffect(() => {
     if (!normalizedProvider) return;
+    const previousProvider = previousProviderRef.current;
+    previousProviderRef.current = normalizedProvider;
     setLocal((current) => {
-      if (current.provider === normalizedProvider) return current;
-      const values = current.provider === null ? current.values : NO_FEATURE_VALUES;
-      return { provider: normalizedProvider, values };
+      if (current.provider === null) return { ...current, provider: normalizedProvider };
+      if (current.provider === normalizedProvider || current.provider !== previousProvider) {
+        return current;
+      }
+      return { provider: normalizedProvider, values: NO_FEATURE_VALUES };
     });
   }, [normalizedProvider]);
 
@@ -120,10 +126,14 @@ export function useDraftAgentFeatures(input: {
     if (availableFeaturesRaw === undefined) {
       return;
     }
-    const next = pruneFeatureValues(localFeatureValues, availableFeatures);
-    if (next !== localFeatureValues) {
-      setLocal({ provider: normalizedProvider, values: next });
-    }
+    if (pruneFeatureValues(localFeatureValues, availableFeatures) === localFeatureValues) return;
+    setLocal((current) => {
+      if (current.provider !== null && current.provider !== normalizedProvider) return current;
+      return {
+        provider: normalizedProvider,
+        values: pruneFeatureValues(current.values, availableFeatures),
+      };
+    });
   }, [availableFeatures, availableFeaturesRaw, localFeatureValues, normalizedProvider]);
 
   const effectiveFeatureValues = Object.keys(featureValues).length > 0 ? featureValues : undefined;
