@@ -41,6 +41,7 @@ import {
   type Locator,
   type Page,
   type Request,
+  type Route,
   type TestInfo,
 } from "@playwright/test";
 import {
@@ -208,6 +209,51 @@ function systemQuestion(page: Page, name: string) {
     .getByTestId("global-system-row-decision")
     .filter({ hasText: name })
     .filter({ visible: true });
+}
+
+/**
+ * Ends owner access just as the page sends its next save, so the server refuses that save. The page
+ * also checks its access every few seconds and hides its controls once it has gone. Those reads
+ * wait until `steps` are done, so that the refused save is what tells the page.
+ */
+async function withAccessEndingOnSave(page: Page, steps: () => Promise<void>) {
+  let finish = () => {};
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let holding = true;
+  let saves = 0;
+  const pattern = "**/api/installation/**";
+  const handle = async (route: Route) => {
+    const sent = route.request();
+    if (sent.method() === "PATCH" && sent.url() === `${origin}/api/installation/owner/settings`) {
+      saves += 1;
+      const lock = await page.request.post(`${origin}/api/installation/owner/lock`, {
+        headers: { Origin: origin },
+      });
+      expect(lock.ok()).toBe(true);
+    } else if (holding) {
+      await finished;
+    }
+    await route.continue();
+  };
+  const handled: Promise<void>[] = [];
+  const intercept = (route: Route) => {
+    const done = handle(route);
+    handled.push(done);
+    return done;
+  };
+  await page.route(pattern, intercept);
+  try {
+    await steps();
+    expect(saves).toBe(1);
+  } finally {
+    holding = false;
+    finish();
+    // Playwright continues any read still held here itself, and then refuses ours.
+    await Promise.all(handled);
+    await page.unroute(pattern, intercept);
+  }
 }
 
 /** Settings reach each daemon in the background; the installation says when both have them. */
@@ -2590,19 +2636,14 @@ test("shared metadata save failure stays visible and retry updates both environm
       await client.close();
     }
   }
-  // While a change is still on its way the page rereads settings every few seconds, and would notice
-  // the lock below before the press that has to be refused.
-  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/metadata`);
   await expect(page.getByRole("radio", { name: "Manual", exact: true })).toBeChecked();
-  const lock = await page.request.post(`${origin}/api/installation/owner/lock`, {
-    headers: { Origin: origin },
+  await withAccessEndingOnSave(page, async () => {
+    await page.getByRole("radio", { name: "Automatic", exact: true }).click();
+    await expect(page.getByTestId("app-toast")).toBeVisible();
+    await expect(page.getByTestId("app-toast")).toContainText("Unlock Installation controls");
+    await expect(page.getByRole("radio", { name: "Manual", exact: true })).toBeChecked();
   });
-  expect(lock.ok()).toBe(true);
-  await page.getByRole("radio", { name: "Automatic", exact: true }).click();
-  await expect(page.getByTestId("app-toast")).toBeVisible();
-  await expect(page.getByTestId("app-toast")).toContainText("Unlock Installation controls");
-  await expect(page.getByRole("radio", { name: "Manual", exact: true })).toBeChecked();
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
@@ -2669,24 +2710,21 @@ test("shared plugins preserve source review on failure and project one catalog t
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/plugins`);
   await expect(page.getByTestId("shared-plugins-page")).toBeVisible();
   await page.getByTestId("shared-plugin-add").click();
   await page.getByTestId("shared-plugin-source").fill(source);
   await page.getByTestId("shared-plugin-prepare").click();
   await expect(page.getByTestId("shared-plugin-save")).toBeEnabled();
-  const lock = await page.request.post(`${origin}/api/installation/owner/lock`, {
-    headers: { Origin: origin },
+  await withAccessEndingOnSave(page, async () => {
+    await page.getByTestId("shared-plugin-save").click();
+    await expect(
+      page
+        .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
+        .last(),
+    ).toBeVisible();
+    await expect(page.getByTestId("shared-plugin-source")).toHaveValue(source);
   });
-  expect(lock.ok()).toBe(true);
-  await page.getByTestId("shared-plugin-save").click();
-  await expect(
-    page
-      .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
-      .last(),
-  ).toBeVisible();
-  await expect(page.getByTestId("shared-plugin-source")).toHaveValue(source);
   const unlock = await context.newPage();
   await unlock.goto(`${origin}/settings/general`);
   await openOwnerUnlock(unlock);
@@ -2694,6 +2732,8 @@ test("shared plugins preserve source review on failure and project one catalog t
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
   await unlock.close();
+  // The form hides while settings are locked, then returns with its draft.
+  await expect(page.getByTestId("shared-plugin-source")).toHaveValue(source);
   await page.getByTestId("shared-plugin-save").click();
   await expect(page.getByTestId("shared-plugin-form")).not.toBeVisible();
   const card = page.getByTestId("shared-plugin-shared-browser");
@@ -2794,19 +2834,7 @@ test("shared plugins preserve source review on failure and project one catalog t
   }
   await card.getByRole("switch").click();
   await expect(card.getByRole("switch")).toBeChecked();
-  await expect
-    .poll(async () => {
-      const response = await page.request.post(`${origin}/api/installation/owner/settings/read`, {
-        headers: { Origin: origin },
-        data: {},
-      });
-      const snapshot = await response.json();
-      return Object.values(snapshot.sources);
-    })
-    .toEqual([
-      expect.objectContaining({ pendingRevision: null, error: null }),
-      expect.objectContaining({ pendingRevision: null, error: null }),
-    ]);
+  await expectSettingsDelivered(page);
   await page.screenshot({ path: info.outputPath("shared-plugins.png"), fullPage: true });
   await page.goto(`${origin}/settings/environments`);
   const host = daemons[1]!;
@@ -3153,22 +3181,19 @@ test("personal skill exclusions retain files and recover from expired owner acce
   const dev = config.public.environments.find((environment) => environment.kind === "container");
   const host = config.public.environments.find((environment) => environment.kind === "host");
   if (!skill || !dev || !host) throw new Error("Missing shared skill fixture");
-  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/environments`);
   const available = (await openSettingsEnvironmentExceptions(page, host.serverId)).getByTestId(
     `resource-availability-${host.serverId}-skillIdentities-${skill.identity}`,
   );
   await expect(available).toBeChecked();
-  const locked = await page.request.post(`${origin}/api/installation/owner/lock`, {
-    headers: { Origin: origin },
+  await withAccessEndingOnSave(page, async () => {
+    await available.click();
+    await expect(
+      page
+        .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
+        .last(),
+    ).toBeVisible();
   });
-  expect(locked.ok()).toBe(true);
-  await available.click();
-  await expect(
-    page
-      .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
-      .last(),
-  ).toBeVisible();
   const unlock = await context.newPage();
   await unlock.goto(`${origin}/settings/general`);
   await openOwnerUnlock(unlock);
@@ -3258,7 +3283,6 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  await expectSettingsDelivered(page);
   await page.goto(`${origin}/settings/skills`);
   await expect(page.getByTestId("shared-skill-host-personal")).toBeVisible();
   await expect(page.getByTestId("shared-skill-container-personal")).toBeVisible();
@@ -3275,16 +3299,14 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
     .click();
   await expect(page.getByText("After: 14 bytes, executable", { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("shared-skill-review.png"), fullPage: true });
-  const locked = await page.request.post(`${origin}/api/installation/owner/lock`, {
-    headers: { Origin: origin },
+  await withAccessEndingOnSave(page, async () => {
+    await page.getByTestId("shared-skill-save").click();
+    await expect(
+      page
+        .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
+        .last(),
+    ).toBeVisible();
   });
-  expect(locked.ok()).toBe(true);
-  await page.getByTestId("shared-skill-save").click();
-  await expect(
-    page
-      .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
-      .last(),
-  ).toBeVisible();
   const unlock = await context.newPage();
   await unlock.goto(`${origin}/settings/general`);
   await openOwnerUnlock(unlock);
@@ -5120,8 +5142,11 @@ for (const target of ["host", "container-daemon"]) {
     await expect(page.getByTestId(`restart-force-${id}`)).toHaveCount(0);
     page.once("dialog", (dialog) => dialog.accept());
     await card.getByRole("button", { name: "Install update and restart", exact: true }).click();
+    // The short notice may be gone on a slow computer. The window keeps the reason, announced.
     await expect(
-      page.getByRole("alert").filter({ hasText: "Restart request is missing or changed" }).first(),
+      restartSheet(page)
+        .locator('[aria-live="polite"]')
+        .filter({ hasText: "Restart request is missing or changed" }),
     ).toBeVisible();
     expect(decisions).toEqual([{ revision, decision: "approve", updateSha256: update.sha256 }]);
     await card.screenshot({ path: info.outputPath("source-batch-review.png") });

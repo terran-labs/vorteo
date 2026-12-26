@@ -1,7 +1,8 @@
 ### Maintenance
 
-- Four installation tests wait until shared settings have reached every environment before they lock settings, so a slow computer no longer makes them fail.
+- Four installation tests end owner access at the moment a save is sent, so a slow computer no longer makes them fail.
+- The update review test checks the message that stays in the Restart Host window, not the short notice.
 
 ## Maintenance review
 
-Tests only; no check changed. While a settings change is still being delivered, the app rereads settings every five seconds and shows its locked form before the test can press the control it expects to be refused. The app is right to do so and is unchanged. README overview and onboarding are unchanged.
+Tests only. The app checks every few seconds whether settings are still unlocked and hides its controls once they are not. A test that locked settings first could therefore lose the control it was about to press, or the message it was about to read. The page's background reads now wait until the refused save has been checked. The real server still refuses each save. The plugin test also shows that its draft survives the lock. The same test now allows its last settings delivery a minute, like its other two. The update review test looked for a notice that leaves after about three seconds. It now requires the lasting message in the window, in a region screen readers announce. The app is unchanged. README overview and onboarding are unchanged.
