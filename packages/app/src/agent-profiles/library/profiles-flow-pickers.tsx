@@ -251,7 +251,9 @@ export function ModelTask({
           <View>
             {results.map((model) => {
               const added = models.some(
-                (row) => row.provider === provider && row.model === model.id,
+                (row) =>
+                  row.provider === provider &&
+                  findCatalogModel(catalog, row.model)?.id === model.id,
               );
               return (
                 <PickRow

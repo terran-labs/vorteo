@@ -17,7 +17,6 @@ import {
   readPrivateBootstrapConfiguration,
 } from "./coordinator-bootstrap-host.js";
 import { createNativeBootstrapServiceReader } from "./coordinator-bootstrap-service.js";
-import { totalmem } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import {
   assertBootstrapPathsProtected,
@@ -53,6 +52,7 @@ import { createReleaseUpgradeRuntime } from "./release-upgrade-runtime.js";
 import { createAgentActions } from "./agent-actions.js";
 import { createQueuedAgentActions, type QueuedAgentActions } from "./queued-agent-actions.js";
 import { installationChangeDefinitions } from "./queued-agent-action-definitions.js";
+import { hostWorkerArgumentDigests } from "./host-worker-command.js";
 import { installationHealth, originCertificate } from "./origin-reachability.js";
 import { COORDINATOR_SETTINGS, createCoordinatorSettings } from "./coordinator-settings.js";
 import {
@@ -611,17 +611,8 @@ export async function observeHostWorker(input: {
   const status = await input.status();
   const worker = await input.inspect(status.pid);
   const entry = path.join(input.release, "packages/server/dist/server/server/daemon-worker.js");
-  // The production supervisor may size the worker heap at one quarter of
-  // available memory, capped at 12 GiB. Both commands name the exact entry.
-  const memory = Math.min(totalmem(), process.constrainedMemory?.() || Infinity);
-  const heapMb = Math.min(12288, Math.floor(memory / (4 * 1024 * 1024)));
-  const commands = [
-    [status.nodePath, entry],
-    [status.nodePath, `--max-old-space-size=${heapMb}`, entry],
-  ];
-  const matchingArguments = commands.some(
-    (args) =>
-      createHash("sha256").update(JSON.stringify(args)).digest("hex") === worker.argumentsSha256,
+  const matchingArguments = hostWorkerArgumentDigests(status.nodePath, entry).includes(
+    worker.argumentsSha256,
   );
   const marker = path.join(
     input.release,

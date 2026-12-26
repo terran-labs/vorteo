@@ -133,10 +133,26 @@ export function AgentSkillsSection({ serverId }: { serverId: string }) {
     [docsIcon, handleOpenDocs, t],
   );
 
+  // Second child of both the locked and the unlocked section, so an open picker keeps its
+  // unsaved choices when owner access expires and shows the refused save itself.
+  const picker = skills.status ? (
+    <SkillSelectionSheet
+      visible={isChoosing}
+      available={skills.status.available}
+      selection={skills.status.selection}
+      isSaving={skills.isWorking}
+      onSave={skills.saveSelection}
+      onClose={handleClose}
+    />
+  ) : null;
+
   // Locked shared settings show the same locked card as the other owner settings, not an error.
   if (skills.locked)
     return (
-      <OwnerSettingsGate title={t("settings.host.skills.sectionTitle")}>{null}</OwnerSettingsGate>
+      <>
+        <OwnerSettingsGate title={t("settings.host.skills.sectionTitle")}>{null}</OwnerSettingsGate>
+        {picker}
+      </>
     );
 
   if (!skills.connected || !skills.supported) {
@@ -156,55 +172,48 @@ export function AgentSkillsSection({ serverId }: { serverId: string }) {
   }
 
   return (
-    <SettingsSection
-      title={t("settings.host.skills.sectionTitle")}
-      trailing={trailing}
-      status={skills.problem ?? (skills.error ? toErrorMessage(skills.error) : null)}
-    >
-      <View style={settingsStyles.card} testID="host-agent-skills-card">
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <View style={styles.rowTitleRow}>
-              <ThemedBlocks size={ICON_SIZE.md} uniProps={foregroundMapping} />
-              <Text style={settingsStyles.rowTitle}>{t("settings.host.skills.title")}</Text>
+    <>
+      <SettingsSection
+        title={t("settings.host.skills.sectionTitle")}
+        trailing={trailing}
+        status={skills.problem ?? (skills.error ? toErrorMessage(skills.error) : null)}
+      >
+        <View style={settingsStyles.card} testID="host-agent-skills-card">
+          <View style={settingsStyles.row}>
+            <View style={settingsStyles.rowContent}>
+              <View style={styles.rowTitleRow}>
+                <ThemedBlocks size={ICON_SIZE.md} uniProps={foregroundMapping} />
+                <Text style={settingsStyles.rowTitle}>{t("settings.host.skills.title")}</Text>
+              </View>
+              <Text style={settingsStyles.rowHint}>
+                {state === "drift"
+                  ? t("settings.host.skills.updateAvailable")
+                  : t("settings.host.skills.description")}
+              </Text>
             </View>
-            <Text style={settingsStyles.rowHint}>
-              {state === "drift"
-                ? t("settings.host.skills.updateAvailable")
-                : t("settings.host.skills.description")}
-            </Text>
-          </View>
-          <View style={styles.actionsRow}>
-            <Button
-              variant="ghost"
-              leftIcon={chooseIcon}
-              onPress={handleOpen}
-              disabled={skills.status === null || skills.isWorking}
-              accessibilityLabel={t("settings.host.skills.choose")}
-            />
-            {hasSelected ? (
-              <SkillsActions
-                state={state}
-                isWorking={skills.isWorking}
-                onInstall={skills.reconcile}
-                onReconcile={handleReconcile}
-                onUninstall={handleUninstall}
+            <View style={styles.actionsRow}>
+              <Button
+                variant="ghost"
+                leftIcon={chooseIcon}
+                onPress={handleOpen}
+                disabled={skills.status === null || skills.isWorking}
+                accessibilityLabel={t("settings.host.skills.choose")}
               />
-            ) : null}
+              {hasSelected ? (
+                <SkillsActions
+                  state={state}
+                  isWorking={skills.isWorking}
+                  onInstall={skills.reconcile}
+                  onReconcile={handleReconcile}
+                  onUninstall={handleUninstall}
+                />
+              ) : null}
+            </View>
           </View>
         </View>
-      </View>
-      {skills.status ? (
-        <SkillSelectionSheet
-          visible={isChoosing}
-          available={skills.status.available}
-          selection={skills.status.selection}
-          isSaving={skills.isWorking}
-          onSave={skills.saveSelection}
-          onClose={handleClose}
-        />
-      ) : null}
-    </SettingsSection>
+      </SettingsSection>
+      {picker}
+    </>
   );
 }
 

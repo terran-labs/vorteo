@@ -50,6 +50,7 @@ import {
   BootstrapExecutorRecordSchema,
   ProcessObservationSchema,
 } from "./coordinator-bootstrap-process.js";
+import { hostWorkerArgumentDigests, isRecordedHostWorkerDigest } from "./host-worker-command.js";
 import { InstallationConfigSchema, type InstallationConfig } from "./config.js";
 import { parseLifecycleJournal } from "./lifecycle-journal.js";
 import { EnrollmentNativeIdentitySchema } from "./maintenance/native-identity.js";
@@ -287,15 +288,20 @@ export function verifyRenewalHostProcess(input: {
   node: string;
   root: string;
   uid: number;
+  /** The observation comes from a finished renewal's record, not from the Host running now. */
+  historical?: boolean;
 }) {
   const observed = ProcessObservationSchema.parse(input.observed);
+  const worker = path.join(input.root, workerRelative);
+  const startedAsWorker = input.historical
+    ? isRecordedHostWorkerDigest(observed.argumentsSha256, input.node, worker)
+    : hostWorkerArgumentDigests(input.node, worker).includes(observed.argumentsSha256);
   if (
     observed.pid !== input.pid ||
     observed.uid !== input.uid ||
     observed.parentPid <= 1 ||
     observed.executable !== input.node ||
-    observed.argumentsSha256 !==
-      sha(JSON.stringify([input.node, path.join(input.root, workerRelative)]))
+    !startedAsWorker
   )
     throw new BootstrapRequestConflict(
       "Running Host does not match the selected immutable renewal release",
@@ -1310,7 +1316,7 @@ async function verifyRenewalEvidence(input: {
     roots,
   );
   const terminal = await verifyRetainedRecoveryHistory(history, renewal, admission, roots, request);
-  await verifyRetainedAuthority(setup, terminal.release, roots);
+  await verifyRetainedAuthority(setup, terminal.release, roots, historical);
 }
 
 /** Historical provenance ends at its pinned authority, never at a newer claim.
@@ -1335,6 +1341,7 @@ async function verifyRetainedAuthority(
   setup: RunnerSetup,
   release: Release,
   roots: readonly string[],
+  historical: boolean,
 ) {
   const renewal = setup.renewal!;
   const uid = process.getuid!();
@@ -1359,6 +1366,7 @@ async function verifyRetainedAuthority(
     node: setup.node.path,
     root: setup.runtimeDirectory,
     uid,
+    historical,
   });
 }
 

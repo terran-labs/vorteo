@@ -33,7 +33,13 @@ export async function openFileTab(page: Page, filePath: string): Promise<void> {
   const panel = page.getByTestId("command-center-panel");
   await expect(panel).toBeVisible({ timeout: 30_000 });
   await panel.getByTestId("command-center-input").fill(filePath);
-  await panel.getByTestId(`command-center-file-row-${filePath}`).click({ timeout: 30_000 });
+  // The unfiltered list can already show the file lower down. Its row jumps to the top once the
+  // search applies, so a click before then can land where the row no longer is.
+  const row = panel.getByTestId(/^command-center-file-row-/).first();
+  await expect(row).toHaveAttribute("data-testid", `command-center-file-row-${filePath}`, {
+    timeout: 30_000,
+  });
+  await row.click();
   await expect(panel).toBeHidden();
   await expectFileTabOpen(page, filePath);
 }

@@ -6,6 +6,7 @@ import type { MaintenanceServiceView } from "@getpaseo/protocol/maintenance-serv
 import {
   InstallationPanelModel,
   restartExplanation,
+  restartOwnerDetail,
   restartRequestSummary,
   restartForceDeadline,
   restartBannerTitle,
@@ -208,6 +209,7 @@ test("saved connections skip setup on reload without unlocking owner controls", 
 
 test("opening or observing a request never approves it", async () => {
   let approvals = 0;
+  let refusal: string | null = null;
   const job: RestartJob = {
     id: "request",
     revision: "revision",
@@ -234,6 +236,7 @@ test("opening or observing a request never approves it", async () => {
     },
     listRestarts: async () => [job],
     decide: async () => {
+      if (refusal) throw new Error(refusal);
       approvals++;
     },
   });
@@ -246,8 +249,15 @@ test("opening or observing a request never approves it", async () => {
   expect(model.getState().visible).toBe(false);
   model.open();
   expect(approvals).toBe(0);
+  refusal = "Restart request is missing or changed";
+  await model.decide(job, "approve");
+  // The refresh that follows a refusal must not take its reason away.
+  await model.refresh();
+  expect(model.getState()).toMatchObject({ notice: refusal, noticeFailed: true });
+  refusal = null;
   await model.decide(job, "approve");
   expect(approvals).toBe(1);
+  expect(model.getState().noticeFailed).toBe(false);
 });
 
 test("a session host query the interface cannot parse never blocks the rest of Installation controls", async () => {
@@ -715,6 +725,18 @@ test("restart summaries identify Dev requests and durable Host automatic approva
       },
     }),
   ).toBe("Automatically approved by installation policy. Install checklist recovery.");
+});
+
+test("a finished restart's detail leaves out the coordinator's process check", () => {
+  const receipt = "Replacement worker 42 is ready; environment identity verified";
+  const terminals = "Terminals were kept for the new daemon.";
+  expect(restartOwnerDetail({ status: "succeeded", detail: receipt })).toBe("");
+  expect(restartOwnerDetail({ status: "succeeded", detail: `${receipt} ${terminals}` })).toBe(
+    terminals,
+  );
+  expect(restartOwnerDetail({ status: "failed", detail: "Host did not answer" })).toBe(
+    "Host did not answer",
+  );
 });
 
 test("helper model observes without approving and refuses stale decisions", async () => {

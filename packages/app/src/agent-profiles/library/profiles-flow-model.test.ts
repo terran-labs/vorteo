@@ -7,6 +7,8 @@ import {
   profileReferences,
   replacementChoices,
   effortSelectOptions,
+  findCatalogModel,
+  modelDisplay,
   providerDisplay,
   filterCatalogModels,
 } from "./profiles-flow-model";
@@ -21,6 +23,7 @@ const CATALOGS: readonly UnifiedProviderCatalog[] = [
         provider: "claude",
         id: "claude-sonnet-4-6",
         label: "Sonnet 4.6",
+        aliases: ["sonnet"],
         thinkingOptions: [
           { id: "medium", label: "Medium" },
           { id: "high", label: "High" },
@@ -55,6 +58,14 @@ const CATALOGS: readonly UnifiedProviderCatalog[] = [
 ];
 
 describe("profiles-flow-model", () => {
+  it("names a model saved by its short name and offers its effort choices", () => {
+    const catalog = CATALOGS[0];
+    expect(modelDisplay(catalog, "sonnet").label).toBe("Sonnet 4.6");
+    const efforts = effortSelectOptions(findCatalogModel(catalog, "sonnet"));
+    expect(efforts.map((option) => option.id)).toEqual(["", "medium", "high"]);
+    expect(modelDisplay(catalog, "unknown-model").label).toBe("unknown-model");
+  });
+
   it("recognizes old references before attempting a delete without unlink support", () => {
     const planner = { id: "planner", name: "Site Planner", provider: "claude" };
     const reviewer = {

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  addressForActiveSection,
   sectionForPath,
   settingsLink,
   matchPanes,
@@ -28,6 +29,17 @@ it("resolves old addresses and preserves precise row links", () => {
   expect(settingsLink("appearance", "appearance.theme")).toBe(
     "/settings/appearance?setting=appearance.theme",
   );
+});
+it("keeps a restart link's request in the address only while System is read", () => {
+  const link = { pathname: "/settings/general", search: "?installation=1&restart=request-1" };
+  const system = "/settings/system?installation=1&restart=request-1";
+  expect(addressForActiveSection(link, "system")).toBe(system);
+  const opened = { pathname: "/settings/system", search: "?installation=1&restart=request-1" };
+  expect(addressForActiveSection(opened, "system")).toBeNull();
+  expect(addressForActiveSection(opened, "appearance")).toBe("/settings/appearance");
+  const left = { pathname: "/settings/appearance", search: "" };
+  expect(addressForActiveSection(left, "system")).toBe("/settings/system");
+  expect(addressForActiveSection({ pathname: "/settings", search: "" }, "system")).toBeNull();
 });
 const sections = SETTINGS_SECTIONS.map((section) => ({
   id: section.id,

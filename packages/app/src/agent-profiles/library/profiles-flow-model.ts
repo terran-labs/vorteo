@@ -1,5 +1,6 @@
 import type { AgentProfile, ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import type { SelectFieldDisplay, SelectFieldOption } from "@/components/ui/select-field";
+import { findModelByReference } from "@/provider-selection/model-catalog";
 import type { DeletionImpact } from "@/execution-installation/profile-library-request";
 import type { SnapshotModel, UnifiedProviderCatalog } from "./unified-model-picker-model";
 
@@ -15,7 +16,8 @@ export function findCatalogModel(
   modelId: string | undefined,
 ): SnapshotModel | undefined {
   if (!catalog || !modelId) return undefined;
-  return catalog.models.find((model) => model.id === modelId);
+  // Saved profiles may name a model by one of its short or older names.
+  return findModelByReference([...catalog.models], modelId) ?? undefined;
 }
 
 export function providerDisplay(

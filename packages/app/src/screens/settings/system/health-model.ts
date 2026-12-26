@@ -248,13 +248,8 @@ const QUEUES: readonly QueueDefinition[] = [
   },
 ];
 
-/** Restarts open on the environment they target; every other card lives in Host's Details. */
-function queueCardHost(queue: QueueDefinition, jobs: readonly ReviewableJob[]): HealthCardHost {
-  if (queue.id !== "restarts") return "host";
-  // An approval to give wins over a failure to read.
-  const job = jobs.find((entry) => entry.status !== "failed") ?? jobs[0];
-  const target = (job as { target?: string } | undefined)?.target;
-  return target === "container-daemon" ? "container-daemon" : "host";
+function opensInRestartSheet(job: ReviewableJob & { target?: string }): boolean {
+  return job.status !== "failed" || job.target === "container-daemon";
 }
 
 /** Pending upgrades, and failed ones the owner has not dismissed and no later upgrade replaced. */
@@ -408,10 +403,11 @@ export function systemHealthItems(
       count: jobs.length,
       pane: queue.pane,
       card: queue.card,
-      cardHost: queueCardHost(queue, jobs),
+      cardHost: "host",
       needsUnlock: true,
-      // Restart approvals live in the environment's Restart sheet; a failed one is in History.
-      cardInSheet: queue.id === "restarts" && jobs.some((job) => job.status !== "failed"),
+      // Restart approvals, and anything a retired container left behind, live in the Host's
+      // Restart sheet; the Host's own failed restart is in History.
+      cardInSheet: queue.id === "restarts" && jobs.some(opensInRestartSheet),
     });
   }
   const upgrade = upgradeItem(upgrades, upgradeStatus);
