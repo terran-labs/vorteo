@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import {
   materializeAgentProfile,
   profileCanRun,
+  defaultProfileAccount,
   profilePickerAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
@@ -35,6 +36,15 @@ it("offers a later model line when the routed profile has no primary-family acco
     profilePickerAccounts({ ...input, available: ["codex-work", "claude"], useAccountOrder: true }),
   ).toEqual(["claude"]);
   expect(profilePickerAccounts({ ...input, available: ["codex-work"] })).toEqual([]);
+});
+
+it("starts a draft's profile on an account that is ready", () => {
+  const accounts = ["claude", "claude-home", "claude-work"];
+  const ready = ["claude-home", "claude-work"];
+  const choose = (preferred?: string) => defaultProfileAccount({ accounts, preferred, ready });
+  expect(choose()).toBe("claude-home");
+  expect(choose("claude-work")).toBe("claude-work");
+  expect(choose("claude")).toBe("claude-home");
 });
 
 describe("profileCanRun", () => {

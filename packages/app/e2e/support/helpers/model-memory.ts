@@ -9,6 +9,21 @@ export async function startWithoutRememberedModel(page: Page) {
   );
 }
 
+/** As if the last thread on this device launched on this shared profile. */
+export async function startWithLastUsedProfile(
+  page: Page,
+  input: { provider: string; profileId: string },
+) {
+  await page.addInitScript(
+    (id) =>
+      localStorage.setItem(
+        "@paseo:last-used-profile",
+        JSON.stringify({ version: 1, overall: id, subscription: id }),
+      ),
+    `shared-profile/${input.provider}/${input.profileId}`,
+  );
+}
+
 export async function chooseModel(page: Page, provider: string, label: string) {
   await openModelPicker(page);
   await expect(
