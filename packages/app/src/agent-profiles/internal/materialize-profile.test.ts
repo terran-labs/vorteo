@@ -39,19 +39,9 @@ it("offers a later model line when the routed profile has no primary-family acco
 });
 
 it("starts a draft's profile on an account that is ready", () => {
-  const entry = (provider: string, status: "ready" | "unavailable") => ({
-    provider,
-    status,
-    enabled: true,
-  });
   const accounts = ["claude", "claude-home", "claude-work"];
-  const draftEntries = [
-    entry("claude", "unavailable"),
-    entry("claude-home", "ready"),
-    entry("claude-work", "ready"),
-  ];
-  const choose = (preferred?: string) =>
-    defaultProfileAccount({ accounts, preferred, draftEntries });
+  const ready = ["claude-home", "claude-work"];
+  const choose = (preferred?: string) => defaultProfileAccount({ accounts, preferred, ready });
   expect(choose()).toBe("claude-home");
   expect(choose("claude-work")).toBe("claude-work");
   expect(choose("claude")).toBe("claude-home");

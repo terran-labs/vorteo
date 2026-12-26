@@ -62,10 +62,11 @@ test("restores the remembered profile when a provider recovers after New workspa
   try {
     // Claude's SDK bundles its own CLI, so the built-in account would take the profile instead.
     await client.patchDaemonConfig({ providers: { claude: { enabled: false } } });
+    // Before the page loads, so the app never holds an earlier "ready" status.
+    await setProviderAvailability(client, workspace.repoPath, false);
     await startWithLastUsedProfile(page, PROFILE);
     await gotoWorkspace(page, workspace.workspaceId);
     await waitForSidebarHydration(page);
-    await setProviderAvailability(client, workspace.repoPath, false);
     await openGlobalNewWorkspaceComposer(page);
     await expect(
       page.getByTestId("agent-preset-selector").filter({ visible: true }).first(),

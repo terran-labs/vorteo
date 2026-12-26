@@ -1,4 +1,3 @@
-import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { isProviderSelectable, isProviderDetecting } from "../provider-availability";
 import { queryClient } from "@/data/query-client";
 import {
@@ -55,7 +54,6 @@ import {
   materializeAgentProfile,
   profileCanRun,
   profilePickerAccounts,
-  readyAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
   type MaterializedAgentProfile,
@@ -153,7 +151,7 @@ function pickerProfileChoice(
   config: ReturnType<typeof useDaemonConfig>["config"],
   choices?: ProfileApplyChoices,
   useAccountOrder?: boolean,
-  draftEntries?: readonly ProviderSnapshotEntry[],
+  draftReadyProviders?: readonly string[],
 ) {
   const compatibleAccounts = profilePickerAccounts({
     profile: saved,
@@ -164,7 +162,7 @@ function pickerProfileChoice(
   const defaultAccount = defaultProfileAccount({
     accounts: compatibleAccounts,
     preferred: config?.sharedProviderPreferences?.defaultProvider,
-    draftEntries,
+    ready: draftReadyProviders,
   });
   const { chosenByOwner, recreate, overrides } = splitApplyChoices(choices);
   const provider = overrides.provider ?? defaultAccount;
@@ -194,6 +192,11 @@ export interface UseAgentProfilePickerInput {
    */
   availableProviders: readonly string[];
   target: AgentProfileApplyTarget;
+  /**
+   * The accounts a draft accepts now, from the draft itself. Its own copy of the statuses can lag
+   * behind this hook's, and it drops a profile on an account it does not know is ready.
+   */
+  readyProviders?: readonly string[];
   /** The folder a draft's thread will start in. A live thread uses its own. */
   draftWorkingDir?: string;
 }
@@ -543,16 +546,13 @@ export function useAgentProfilePicker(
           entries: folderEntries,
           useAccountOrder: canRouteExistingProfile,
         }),
-        ...(target.kind === "draft"
+        ...(input.readyProviders
           ? {
-              readyAccounts: readyAccounts(
-                profilePickerAccounts({
-                  profile,
-                  available: availableProviders,
-                  providers: daemonConfig?.providers ?? {},
-                }),
-                folderEntries,
-              ),
+              readyAccounts: profilePickerAccounts({
+                profile,
+                available: availableProviders,
+                providers: daemonConfig?.providers ?? {},
+              }).filter((account) => input.readyProviders?.includes(account)),
             }
           : {}),
         provider: profile.provider,
@@ -577,7 +577,7 @@ export function useAgentProfilePicker(
       formatFeatureCount,
       daemonConfig,
       canRouteExistingProfile,
-      target.kind,
+      input.readyProviders,
     ],
   );
 
@@ -663,7 +663,7 @@ export function useAgentProfilePicker(
         daemonConfig,
         choices,
         routeProfile,
-        target.kind === "draft" ? folderEntries : undefined,
+        input.readyProviders,
       );
       if (!selected) {
         toast.error("The selected account is unavailable. Choose another account.");
@@ -727,7 +727,7 @@ export function useAgentProfilePicker(
     },
     [
       findProfile,
-      folderEntries,
+      input.readyProviders,
       alreadyRuns,
       applyCurrentModel,
       daemonConfig,

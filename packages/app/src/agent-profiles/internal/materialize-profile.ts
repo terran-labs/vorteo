@@ -31,18 +31,6 @@ export function profilePickerAccounts(input: {
   );
 }
 
-/** The accounts a draft can start on now. The draft form ignores any other account. */
-export function readyAccounts(
-  accounts: readonly string[],
-  entries: readonly Pick<ProviderSnapshotEntry, "provider" | "enabled" | "status">[] | undefined,
-): string[] {
-  return accounts.filter((account) =>
-    entries?.some(
-      (entry) => entry.provider === account && entry.enabled && entry.status === "ready",
-    ),
-  );
-}
-
 /**
  * The account a profile starts on when none was pressed: the preferred one, else the first. A
  * draft drops an account that is not ready, and the profile with it, so a ready one wins there.
@@ -50,9 +38,10 @@ export function readyAccounts(
 export function defaultProfileAccount(input: {
   accounts: readonly string[];
   preferred: string | null | undefined;
-  draftEntries?: Parameters<typeof readyAccounts>[1];
+  /** The accounts the draft accepts now. */
+  ready?: readonly string[];
 }): string | undefined {
-  const ready = readyAccounts(input.accounts, input.draftEntries);
+  const ready = input.accounts.filter((account) => input.ready?.includes(account));
   const candidates = ready.length > 0 ? ready : input.accounts;
   return candidates.find((account) => account === input.preferred) ?? candidates[0];
 }

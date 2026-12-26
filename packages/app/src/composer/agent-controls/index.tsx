@@ -182,6 +182,7 @@ export interface DraftAgentControlsProps {
   /** The owner chose this draft's account (a press in the menu); start effects stand aside. */
   accountChosenByOwner?: boolean;
   settingsChanged?: boolean;
+  readyProviders?: readonly string[];
   providerDefinitions: AgentProviderDefinition[];
   selectedProvider: AgentProvider | null;
   modeOptions: AgentMode[];
@@ -2063,6 +2064,7 @@ export function DraftAgentControls({
   selectedProfileId,
   accountChosenByOwner,
   settingsChanged = false,
+  readyProviders,
   providerDefinitions,
   selectedProvider,
   modeOptions,
@@ -2138,6 +2140,7 @@ export function DraftAgentControls({
     availableProviders: profileProviders,
     target: profileTarget,
     draftWorkingDir: workingDir,
+    readyProviders,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(
     modelSelectorServerId,
