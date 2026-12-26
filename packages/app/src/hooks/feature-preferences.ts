@@ -39,11 +39,16 @@ export function applyFeatureValues(
   });
 }
 
+/**
+ * The feature values a draft launches with. Until the Host lists the model's features, the values
+ * set on this draft are kept as they are; saved ones may be from another model, so they wait.
+ */
 export function resolveFeatureValues(args: {
-  features: AgentFeature[];
+  features: AgentFeature[] | undefined;
   persistedFeatureValues: Record<string, unknown>;
   localFeatureValues: Record<string, unknown>;
 }): Record<string, unknown> {
+  if (!args.features) return args.localFeatureValues;
   const next: Record<string, unknown> = {};
 
   for (const feature of args.features) {
