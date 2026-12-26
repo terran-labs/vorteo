@@ -302,6 +302,24 @@ function ModalQuestionContext({
   );
 }
 
+const NOOP_NAVIGATE = () => {};
+
+/** Compact open-question count and attention state for the minimized sidebar rail icon. */
+export function useGlobalQuestionsSummary(): {
+  count: number;
+  fault: boolean;
+  postponed: number;
+  state: "error" | "warning" | null;
+} {
+  const threads = useThreadQuestions();
+  const approvals = useThreadApprovals();
+  const { count, fault, postponed } = useGlobalQuestionList(threads, approvals, NOOP_NAVIGATE);
+  let state: "error" | "warning" | null = null;
+  if (fault) state = "error";
+  else if (count > 0) state = "warning";
+  return { count, fault, postponed, state };
+}
+
 /**
  * Everything waiting for the owner, in the one order every surface uses, as the All open
  * questions modal and the full-page view show it.

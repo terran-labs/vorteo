@@ -9,6 +9,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { SidebarPageRow } from "@/components/sidebar/sidebar-page-row";
+import type { StatusBadgeVariant } from "@/components/ui/status-badge";
 import type { Theme } from "@/styles/theme";
 import { buildQueueCountSummary, currentJobCounts } from "./count-summary";
 import { useBuildQueue } from "./use-build-queue";
@@ -36,6 +37,8 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
   counts: ReactNode;
   /** Both together, for the icon of a link among others in a row. */
   total: number;
+  /** Subtle status dot for compact/minimized sidebar icons. */
+  state: StatusBadgeVariant | null;
   open: () => void;
 } {
   const { t } = useTranslation();
@@ -63,6 +66,10 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
       ) : null,
     [countsText, hasJobs, runningCount, waitingCount],
   );
+  let state: StatusBadgeVariant | null = null;
+  if (refused) state = "error";
+  else if (runningCount > 0) state = "success";
+  else if (waitingCount > 0) state = "warning";
   return {
     shown: hasJobs || refused || selected,
     selected,
@@ -70,6 +77,7 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
     label: hasJobs ? `${title} (${countsText})` : title,
     counts,
     total,
+    state,
     open,
   };
 }
