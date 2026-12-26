@@ -2,7 +2,9 @@ import { test, expect } from "../../app/e2e/support/fixtures";
 import { gotoAppShell, openSettings } from "../../app/e2e/support/helpers/app";
 
 test.describe("Settings sidebar scrolling", () => {
-  test.use({ viewport: { width: 900, height: 260 } });
+  // Short enough to scroll the menu, and wide enough that Profiles keeps it beside the page: a
+  // narrower window folds the menu into the page (e1e93d2f6).
+  test.use({ viewport: { width: 1280, height: 260 } });
 
   test("desktop drag region does not cover the scroll body", async ({ page }) => {
     await page.addInitScript(() => {
