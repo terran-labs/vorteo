@@ -1,5 +1,19 @@
 import type { AgentFeature } from "@getpaseo/protocol/agent-types";
 
+/** Settings the owner turns on for one thread at a time. */
+const PER_THREAD_FEATURE_IDS: ReadonlySet<string> = new Set(["computer_use"]);
+
+/** The settings a new draft takes over from an existing thread. */
+export function carriedFeatureValues(
+  features: readonly AgentFeature[] | undefined,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const feature of features ?? []) {
+    if (!PER_THREAD_FEATURE_IDS.has(feature.id)) values[feature.id] = feature.value;
+  }
+  return values;
+}
+
 export function pruneFeatureValues(
   featureValues: Record<string, unknown>,
   features: AgentFeature[],
@@ -39,11 +53,16 @@ export function applyFeatureValues(
   });
 }
 
+/**
+ * The feature values a draft launches with. Until the Host lists the model's features, the values
+ * set on this draft are kept as they are; saved ones may be from another model, so they wait.
+ */
 export function resolveFeatureValues(args: {
-  features: AgentFeature[];
+  features: AgentFeature[] | undefined;
   persistedFeatureValues: Record<string, unknown>;
   localFeatureValues: Record<string, unknown>;
 }): Record<string, unknown> {
+  if (!args.features) return args.localFeatureValues;
   const next: Record<string, unknown> = {};
 
   for (const feature of args.features) {
