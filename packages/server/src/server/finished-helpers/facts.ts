@@ -7,6 +7,7 @@ import {
 import type { StoredSchedule } from "@getpaseo/protocol/schedule/types";
 import { workerHold } from "@getpaseo/protocol/worker-finish";
 import type { ManagedAgent } from "../agent/agent-manager.js";
+import { storedStopFacts } from "../agent/agent-projections.js";
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import { pendingCodexAsyncQuestions } from "../agent/providers/codex/async-questions.js";
 import { PROJECT_FACTORY_ROLE_LABEL } from "../factory/project/roles.js";
@@ -32,7 +33,6 @@ export interface HelperIndex {
 type LiveThread = Pick<
   ManagedAgent,
   | "activeTurnId"
-  | "attention"
   | "backgroundWork"
   | "goalState"
   | "id"
@@ -129,17 +129,20 @@ function ownerTookPart(thread: StoredAgentRecord, index: HelperIndex): boolean {
 }
 
 /**
- * Which handling of the last result the quiet hours start from. Null while nobody is known to have
- * dealt with it, and another value starts the hours again. This is the only place that decides it.
- * Today a result is dealt with once it was read. No record says when that was, so the hours start
- * when this daemon first sees it.
+ * When the thread that started this one handled its last result: the quiet hours start no earlier,
+ * and another time starts them again. This is the only place that decides it. Null keeps the thread
+ * listed: nobody told its starter, the starter has not ended a turn normally since, or nobody
+ * recorded it. Being told or having read the result is not enough.
  */
-function resultHandled(thread: StoredAgentRecord, live: LiveThread | undefined): string | null {
-  // A record that does not say so may be unread, and so may the thread loaded from it.
-  const isRead = live
-    ? !live.attention.requiresAttention && !live.attention.unknown
-    : thread.requiresAttention === false;
-  return isRead ? "read" : null;
+function resultHandled(thread: StoredAgentRecord): string | null {
+  // An open turn keeps the thread through its `hold`.
+  const handledAt = storedStopFacts(thread, false).stopHandledByParentAt;
+  if (!handledAt) return null;
+  // Somebody marked it unread, to come back to it. Older records only have the time of that.
+  const markedUnread =
+    thread.requiresAttention &&
+    (thread.markedUnread === true || (thread.attentionTimestamp ?? "") > handledAt);
+  return markedUnread ? null : handledAt;
 }
 
 /** A label alone proves nothing: anybody can write one. The daemon recorded the creator itself. */
@@ -233,7 +236,7 @@ export function takePicture(
       startedBy: starterOf(thread, sources.serverId),
       ownerTookPart: ownerTookPart(thread, index),
       hold: holdOf(thread, loaded, sources.hasInFlightRun(id)),
-      resultHandled: resultHandled(thread, loaded) !== null,
+      resultHandled: resultHandled(thread) !== null,
       lastTurn: turn?.ended,
       goal,
       openTasks: openItems(thread.tasks) + openItems(loaded?.tasks) + (openProviderTasks ?? 1),
@@ -278,7 +281,7 @@ export function takePicture(
       const answers = (thread?.questions ?? []).map(({ answeredAt }) => answeredAt ?? "");
       return [
         memory.seen(agentId).turn?.at,
-        thread && resultHandled(thread, live.get(agentId)),
+        thread && resultHandled(thread),
         ...answers,
         ...(thread ? runEndsOf(thread) : []),
       ].join(" ");
