@@ -7,6 +7,7 @@ import {
   type SidebarFocusTarget,
 } from "@/sidebar-focus/model";
 import {
+  collectFocusedSpaceKeys,
   focusedFolderId,
   focusedFolderRows,
   folderFocusWorld,
@@ -172,5 +173,55 @@ describe("the rows a focused folder shows", () => {
       REDWOOD,
     );
     expect(focusedFolderRows(BEFORE, null)).toBeNull();
+  });
+});
+
+describe("collectFocusedSpaceKeys", () => {
+  const spaceKey = (serverId: string, workspaceId: string) => `${serverId}\0${workspaceId}`;
+
+  test("includes nested folder threads and threadless Spaces in the focused subtree while excluding outside Spaces", () => {
+    const tree = buildFolderTree({
+      tree: treeOf([
+        folder(KITCHEN, "Kitchen ideas", null),
+        folder(REDWOOD, "Redwood Homes", null),
+        folder(OAK, "Oak St Kitchen", REDWOOD),
+        folder(LATER, "Cabinets", OAK),
+      ]),
+      threads: [
+        { ...thread("quote", LATER), spaceId: "space-oak" },
+        { ...thread("sketch", KITCHEN), spaceId: "space-kitchen" },
+      ],
+    });
+    const spaceByFolder = new Map([
+      [OAK, { serverId: "host", workspaceId: "space-oak-terminal-only" }],
+      [LATER, { serverId: "host", workspaceId: "space-later-empty" }],
+      [KITCHEN, { serverId: "host", workspaceId: "space-kitchen-outside" }],
+    ]);
+    const keys = collectFocusedSpaceKeys({
+      target: { kind: "folder", folderId: OAK },
+      folder: tree.folders.get(OAK) ?? null,
+      thread: null,
+      spaceByFolder,
+      spaceKey,
+    });
+    expect(keys).not.toBeNull();
+    // Focused folder's own threadless Space, nested folder's threadless Space, and nested thread's Space:
+    expect(keys?.has(spaceKey("host", "space-oak-terminal-only"))).toBe(true);
+    expect(keys?.has(spaceKey("host", "space-later-empty"))).toBe(true);
+    expect(keys?.has(spaceKey("host", "space-oak"))).toBe(true);
+    // Spaces outside the focused folder are excluded:
+    expect(keys?.has(spaceKey("host", "space-kitchen-outside"))).toBe(false);
+    expect(keys?.has(spaceKey("host", "space-kitchen"))).toBe(false);
+
+    // Unfocused returns null so Active shows all Spaces:
+    expect(
+      collectFocusedSpaceKeys({
+        target: null,
+        folder: null,
+        thread: null,
+        spaceByFolder,
+        spaceKey,
+      }),
+    ).toBeNull();
   });
 });

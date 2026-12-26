@@ -28,18 +28,22 @@ export function QuestionsBubbleIcon({
   count,
   size = 20,
   color,
+  strokeColor,
   state = null,
   countTestID = "questions-bubble-count",
 }: {
   count: number;
   size?: number;
-  /** Stroke and count color; optional so `withUnistyles` `uniProps` can supply it cleanly. */
+  /** Count (and default stroke) color; optional so `withUnistyles` `uniProps` can supply it cleanly. */
   color?: string;
+  /** Optional outline color when the border should be softer than the count text. */
+  strokeColor?: string;
   /** Optional subtle colored attention dot tucked into the bottom-right corner (opposite the tail). */
   state?: StatusBadgeVariant | null;
   countTestID?: string;
 }) {
   const resolvedColor = color || "currentColor";
+  const resolvedStrokeColor = strokeColor || resolvedColor;
   const label = formatBubbleCount(count);
   const countStyle = countStyleFor(label);
   return (
@@ -51,8 +55,8 @@ export function QuestionsBubbleIcon({
       <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
         <Path
           d={BUBBLE_PATH}
-          stroke={resolvedColor}
-          strokeWidth={1.75}
+          stroke={resolvedStrokeColor}
+          strokeWidth={1.3}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -101,7 +105,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   countBase: {
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.medium,
     fontVariant: ["tabular-nums"],
     textAlign: "center",
     includeFontPadding: false,

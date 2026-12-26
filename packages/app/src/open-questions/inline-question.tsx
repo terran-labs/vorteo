@@ -48,7 +48,7 @@ import {
   useInlineQuestionVisibilityStore,
   useTriageOverrideStore,
 } from "./inline-visibility";
-import { answeredMetaText, answeredRowSummary, supervisorAnswerLabel } from "./model";
+import { answeredMetaText, answeredRowSummary, isPostponed, supervisorAnswerLabel } from "./model";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
@@ -134,6 +134,7 @@ function focusThreadQuestionCard({
       id: question.id,
       seq: question.askedSeq ?? null,
       epoch: question.askedEpoch ?? null,
+      opensFullView: true,
     },
     NOOP_NAVIGATE,
   );
@@ -351,7 +352,7 @@ function InlineOpenQuestionAnchor({
   isCompact: boolean;
   onPress: () => void;
 }) {
-  const actionLabel = isCompact ? "View question" : "Answer on right";
+  const actionLabel = isCompact || isPostponed(question) ? "View question" : "Answer on right";
   const rowStyle = useMemo(() => [styles.anchorRow, styles.anchorRowHoverable], []);
   return (
     <PressHighlight

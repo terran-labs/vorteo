@@ -9,6 +9,7 @@ import {
   flattenFolderTree,
   threadsWithHelpers,
   type FolderTree,
+  type FolderTreeFolderNode,
   type FolderTreeThreadNode,
   type FolderViewRow,
   type FolderViewThread,
@@ -133,4 +134,62 @@ export function focusedFolderRows<T extends FolderViewThread>(
   if (folderId === null) return null;
   const node = tree.folders.get(folderId);
   return node ? flattenFolderTree({ ...tree, children: node.children }) : [];
+}
+
+export interface FocusedSpaceRef {
+  serverId: string;
+  workspaceId: string;
+}
+
+function addThreadSubtreeSpaces<T extends FolderViewThread>(
+  node: FolderTreeThreadNode<T>,
+  spaceKey: (serverId: string, workspaceId: string) => string,
+  out: Set<string>,
+): void {
+  if (node.thread.spaceId) {
+    out.add(spaceKey(node.thread.serverId, node.thread.spaceId));
+  }
+  for (const helper of node.helpers) addThreadSubtreeSpaces(helper, spaceKey, out);
+}
+
+function addFolderSubtreeSpaces<T extends FolderViewThread>(
+  node: FolderTreeFolderNode<T>,
+  spaceByFolder: ReadonlyMap<string, FocusedSpaceRef>,
+  spaceKey: (serverId: string, workspaceId: string) => string,
+  out: Set<string>,
+): void {
+  const ownSpace = spaceByFolder.get(node.folder.id);
+  if (ownSpace) {
+    out.add(spaceKey(ownSpace.serverId, ownSpace.workspaceId));
+  }
+  for (const child of node.children) {
+    if (child.kind === "folder") addFolderSubtreeSpaces(child, spaceByFolder, spaceKey, out);
+    else addThreadSubtreeSpaces(child, spaceKey, out);
+  }
+}
+
+/**
+ * Every Space key inside the currently focused folder or thread subtree (including folders whose
+ * own Space currently has no threads, such as one with a finished terminal), so Active view stays
+ * scoped to the exact area its breadcrumb describes.
+ */
+export function collectFocusedSpaceKeys<T extends FolderViewThread>(input: {
+  target: SidebarFocusTarget | null;
+  folder: FolderTreeFolderNode<T> | null;
+  thread: FolderTreeThreadNode<T> | null;
+  spaceByFolder: ReadonlyMap<string, FocusedSpaceRef>;
+  spaceKey: (serverId: string, workspaceId: string) => string;
+}): ReadonlySet<string> | null {
+  const { target, folder, thread, spaceByFolder, spaceKey } = input;
+  if (target === null) return null;
+  const out = new Set<string>();
+  if (thread !== null) {
+    addThreadSubtreeSpaces(thread, spaceKey, out);
+    return out;
+  }
+  if (folder !== null) {
+    addFolderSubtreeSpaces(folder, spaceByFolder, spaceKey, out);
+    return out;
+  }
+  return null;
 }

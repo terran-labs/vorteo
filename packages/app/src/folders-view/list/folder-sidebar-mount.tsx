@@ -42,7 +42,12 @@ import { railFolderChoice } from "./controls-model";
 import { useFolderDialogHost } from "./folder-sidebar-controls";
 import { registerFolderDialogHost } from "./folder-dialog-presence";
 import { useCloseFolderRequestsUnless, useFolderSidebarRequest } from "./folder-requests";
-import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
+import {
+  FolderActiveFocusScope,
+  FolderActiveFocusScopeForDemo,
+  FolderSidebarList,
+  FolderSidebarListForDemo,
+} from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
 import { OpenSpaceArchiveShortcut } from "./open-space-archive-shortcut";
 import { PlaceIconsProvider } from "./place-icons";
@@ -137,12 +142,42 @@ export function FolderSidebarSwitch({
     [listTopComponent],
   );
   const folderShortcuts = useMemo(() => <OpenSpaceArchiveShortcut />, []);
+  const activeToday = useMemo(() => {
+    if (structure !== "folders" || groupMode !== "status") return children;
+    if (demo) {
+      return (
+        <DemoFolderActiveFocusScope workspaceEntries={workspaceEntries} projects={projects}>
+          {children}
+        </DemoFolderActiveFocusScope>
+      );
+    }
+    return (
+      <FolderActiveFocusScope
+        workspaceEntries={workspaceEntries}
+        projects={allProjects}
+        projectNames={projectNames}
+        onBeforeNavigate={onBeforeNavigate}
+      >
+        {children}
+      </FolderActiveFocusScope>
+    );
+  }, [
+    allProjects,
+    children,
+    demo,
+    groupMode,
+    onBeforeNavigate,
+    projectNames,
+    projects,
+    structure,
+    workspaceEntries,
+  ]);
   return (
     <SidebarListSwitch
       structure={structure}
       groupMode={groupMode}
       viewMode={viewMode}
-      today={children}
+      today={activeToday}
       folderShortcuts={folderShortcuts}
       folders={folders}
       byDirectory={byDirectory}
@@ -251,17 +286,12 @@ function DirectoryThread({
   );
 }
 
-/** The Demo's folder sidebar, from its made-up Projects and Spaces; it has no Host to keep it. */
-function DemoFolderSidebar({
+function useDemoFolderData({
   workspaceEntries,
   projects,
-  listTopComponent,
-  onBeforeNavigate,
 }: {
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projects: readonly SidebarProjectEntry[];
-  listTopComponent: ReactNode;
-  onBeforeNavigate?: () => void;
 }) {
   const serverInfo = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.serverInfo);
   const agents = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.agents);
@@ -300,6 +330,25 @@ function DemoFolderSidebar({
       }),
     [input, spaceRank, threads],
   );
+  return { view, threads, agentsByServer, pendingArchiveByServer };
+}
+
+/** The Demo's folder sidebar, from its made-up Projects and Spaces; it has no Host to keep it. */
+function DemoFolderSidebar({
+  workspaceEntries,
+  projects,
+  listTopComponent,
+  onBeforeNavigate,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: readonly SidebarProjectEntry[];
+  listTopComponent: ReactNode;
+  onBeforeNavigate?: () => void;
+}) {
+  const { view, threads, agentsByServer, pendingArchiveByServer } = useDemoFolderData({
+    workspaceEntries,
+    projects,
+  });
   return (
     <FolderSidebarListForDemo
       serverId={DEMO_SERVER_ID}
@@ -312,6 +361,29 @@ function DemoFolderSidebar({
       listTopComponent={listTopComponent}
       onBeforeNavigate={onBeforeNavigate}
     />
+  );
+}
+
+function DemoFolderActiveFocusScope({
+  workspaceEntries,
+  projects,
+  children,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: readonly SidebarProjectEntry[];
+  children: ReactNode;
+}) {
+  const { view, threads } = useDemoFolderData({ workspaceEntries, projects });
+  return (
+    <FolderActiveFocusScopeForDemo
+      serverId={DEMO_SERVER_ID}
+      workspaceEntries={workspaceEntries}
+      projects={view.projects}
+      spaces={view.spaces}
+      threads={threads}
+    >
+      {children}
+    </FolderActiveFocusScopeForDemo>
   );
 }
 
