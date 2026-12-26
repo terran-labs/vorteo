@@ -9,16 +9,29 @@ import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/us
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { onOneLine } from "@/utils/one-line";
+import { ApprovalItem } from "./approval-item";
 import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
 import { openConversationTarget } from "./conversation-target";
 import type { ExpandedQuestionEntry } from "./expanded-modal";
-import { collectSubThreadQuestions, type SubThreadQuestions } from "./global-model";
+import {
+  collectSubThreadApprovals,
+  collectSubThreadQuestions,
+  visibleText,
+  type SubThreadQuestions,
+  type ThreadApproval,
+} from "./global-model";
 import { isWaitingQuestion } from "./model";
+import { setApprovalPostponed } from "./postpone";
+import { isPostponedRequest } from "./postponed-store";
+import { PostponeButton } from "./postponed-ui";
 
 type SessionState = ReturnType<typeof useSessionStore.getState>;
 type HostSession = NonNullable<SessionState["sessions"][string]>;
 
 const NO_SUB_THREADS: SubThreadQuestions[] = [];
+const NO_SUB_APPROVALS: ThreadApproval[] = [];
+const NO_TASKS: readonly never[] = [];
 
 function sameSubThreads(
   left: readonly SubThreadQuestions[],
@@ -95,6 +108,82 @@ export function useSubThreadQuestions(serverId: string, agentId: string): SubThr
   );
   const selector = useMemo(
     () => createSubThreadSelector(serverId, agentId, pendingArchive),
+    [agentId, pendingArchive, serverId],
+  );
+  return useSessionStore(selector);
+}
+
+function sameSubThreadApprovals(
+  left: readonly ThreadApproval[],
+  right: readonly ThreadApproval[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((approval, index) => {
+      const other = right[index];
+      return (
+        approval.key === other.key &&
+        approval.threadTitle === other.threadTitle &&
+        approval.projectLabel === other.projectLabel &&
+        approval.modeLabel === other.modeLabel &&
+        approval.cwd === other.cwd &&
+        approval.request === other.request
+      );
+    })
+  );
+}
+
+function createSubThreadApprovalsSelector(
+  serverId: string,
+  agentId: string,
+  pendingArchive: ReadonlySet<string>,
+): (state: SessionState) => ThreadApproval[] {
+  let agents: HostSession["agents"] | undefined;
+  let workspaces: HostSession["workspaces"] | undefined;
+  let supported = false;
+  let result = NO_SUB_APPROVALS;
+  return (state) => {
+    const session = state.sessions[serverId];
+    const nowSupported = session?.serverInfo?.features?.agentCreatedBy === true;
+    if (
+      session?.agents === agents &&
+      session?.workspaces === workspaces &&
+      nowSupported === supported
+    ) {
+      return result;
+    }
+    agents = session?.agents;
+    workspaces = session?.workspaces;
+    supported = nowSupported;
+    const next =
+      agents && supported
+        ? collectSubThreadApprovals({
+            serverId,
+            rootAgentId: agentId,
+            agents: agents.values(),
+            workspaces,
+            pendingArchive,
+            approvalsSupported: true,
+          })
+        : NO_SUB_APPROVALS;
+    if (next.length === 0) result = NO_SUB_APPROVALS;
+    else if (!sameSubThreadApprovals(result, next)) result = next;
+    return result;
+  };
+}
+
+/**
+ * Owner-facing pending approvals (including bypass safety checks and escalated approvals) of every
+ * thread beneath this one, at any depth, for its Questions card.
+ */
+export function useSubThreadApprovals(serverId: string, agentId: string): ThreadApproval[] {
+  const pending = usePendingArchiveState();
+  const pendingArchive = useMemo(
+    () => selectPendingArchiveAgentIds(pending, serverId),
+    [pending, serverId],
+  );
+  const selector = useMemo(
+    () => createSubThreadApprovalsSelector(serverId, agentId, pendingArchive),
     [agentId, pendingArchive, serverId],
   );
   return useSessionStore(selector);
@@ -273,6 +362,95 @@ export function subThreadModalEntries(
   );
 }
 
+function SubThreadApprovalRow({ approval, first }: { approval: ThreadApproval; first: boolean }) {
+  const itemKey = `approval:${approval.key}`;
+  const postpone = useCallback(
+    () => setApprovalPostponed(itemKey, approval, true),
+    [approval, itemKey],
+  );
+  return (
+    <View>
+      <ArtifactLinkProvider serverId={approval.serverId} agentId={approval.agentId} lazy>
+        <ApprovalItem approval={approval} first={first} testIDPrefix="sub-thread-approval" />
+      </ArtifactLinkProvider>
+      <View style={styles.approvalPostpone}>
+        <PostponeButton postponed={false} onPress={postpone} />
+      </View>
+    </View>
+  );
+}
+
+/** Waiting sub-thread approvals (including bypass safety checks) inside an ancestor's Questions card. */
+export function SubThreadOpenApprovals({
+  approvals,
+  first,
+}: {
+  approvals: readonly ThreadApproval[];
+  /** Nothing is listed above the first approval. */
+  first: boolean;
+}) {
+  if (approvals.length === 0) return null;
+  return (
+    <>
+      {approvals.map((approval, index) => (
+        <SubThreadApprovalRow key={approval.key} approval={approval} first={first && index === 0} />
+      ))}
+    </>
+  );
+}
+
+function approvalStandInQuestion(key: string, title: string): AgentQuestion {
+  return {
+    id: key,
+    question: title,
+    why: title,
+    recommendedDefault: title,
+    askedAt: new Date(0).toISOString(),
+    askedBy: "installation",
+    status: "open",
+  };
+}
+
+/** Sub-thread approvals as the full Questions modal lists them (both waiting and postponed). */
+export function subThreadApprovalModalEntries(
+  approvals: readonly ThreadApproval[],
+  onBeforeNavigate: () => void,
+): ExpandedQuestionEntry[] {
+  return approvals.map((approval) => {
+    const key = `approval:${approval.key}`;
+    const title = onOneLine(visibleText(approval.threadTitle));
+    const postponed = isPostponedRequest(approval.request);
+    return {
+      key,
+      serverId: "",
+      agentId: "",
+      question: approvalStandInQuestion(key, title),
+      tasks: NO_TASKS,
+      readOnly: true,
+      standalone: {
+        body: (
+          <ArtifactLinkProvider serverId={approval.serverId} agentId={approval.agentId} lazy>
+            <ApprovalItem
+              approval={approval}
+              first
+              onBeforeNavigate={onBeforeNavigate}
+              testIDPrefix="sub-thread-approval"
+            />
+          </ArtifactLinkProvider>
+        ),
+        tag: "Approval",
+        counts: true,
+        postponed,
+        onTogglePostponed: () => setApprovalPostponed(key, approval, !postponed),
+      },
+      railSubtitle: approval.projectLabel ?? undefined,
+      searchContext: [approval.projectLabel, approval.request.name, approval.request.description]
+        .filter(Boolean)
+        .join(" "),
+    };
+  });
+}
+
 /** Answered sub-thread questions, latest first, and the thread each came from by question id. */
 export function subThreadAnswered(threads: readonly SubThreadQuestions[]): {
   answered: AgentQuestion[];
@@ -289,6 +467,12 @@ export function subThreadAnswered(threads: readonly SubThreadQuestions[]): {
 
 const styles = StyleSheet.create((theme) => ({
   origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  approvalPostpone: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    paddingHorizontal: theme.spacing[2],
+    paddingBottom: theme.spacing[1],
+  },
   thread: {
     flex: 1,
     minWidth: 0,

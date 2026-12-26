@@ -13,6 +13,7 @@ import {
   SHORT_COMMAND_MAX_LINES,
   classifyApprovalCommand,
   collectGlobalOpenQuestions,
+  collectSubThreadApprovals,
   collectSubThreadQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
@@ -917,6 +918,78 @@ test("lends a thread the waiting questions of every thread beneath it, addressed
     { agentId: "grandchild", open: ["g1"], answered: [] },
     { agentId: "child", open: [], answered: ["c1"] },
   ]);
+});
+
+test("lends a parent thread owner-facing sub-thread approvals including bypass safety checks", () => {
+  const safetyStop = {
+    id: "perm-safety",
+    provider: "claude",
+    name: "Bash",
+    kind: "tool" as const,
+    description:
+      "Claude Code's safety check stopped this command because it would remove a dangerous target. Bypass mode does not skip this check.",
+    input: { command: "rm -f $B" },
+  };
+  const ordinary = {
+    id: "perm-ordinary",
+    provider: "claude",
+    name: "Bash",
+    kind: "tool" as const,
+    description: "Run tests",
+    input: { command: "npm test" },
+  };
+  const thread = (
+    id: string,
+    parentAgentId: string | null,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    id,
+    title: id,
+    workspaceId: "w1",
+    archivedAt: null,
+    parentAgentId,
+    createdByAgentId: parentAgentId,
+    permissionWatchedByCreator: parentAgentId !== null,
+    status: "idle",
+    pendingPermissions: [],
+    ...extra,
+  });
+  const agents = [
+    thread("parent", null),
+    // Watched child: safety check must bubble up to parent's Questions card; ordinary stays out.
+    thread("child", "parent", { pendingPermissions: [safetyStop, ordinary] }),
+    // Archived intermediate thread lends nothing itself, but its grandchild's approval bubbles up.
+    thread("archived", "child", {
+      archivedAt: new Date(),
+      pendingPermissions: [{ ...safetyStop, id: "perm-archived" }],
+    }),
+    thread("grandchild", "archived", {
+      permissionWatchedByCreator: false,
+      pendingPermissions: [
+        { ...ordinary, id: "perm-grandchild", metadata: { ownerEscalated: true } },
+      ],
+    }),
+    thread("stranger", null, { pendingPermissions: [{ ...safetyStop, id: "perm-stranger" }] }),
+  ];
+
+  const approvals = collectSubThreadApprovals({
+    serverId: "srv-1",
+    rootAgentId: "parent",
+    agents: agents as never,
+    approvalsSupported: true,
+  });
+  expect(approvals.map((item) => [item.agentId, item.request.id])).toEqual([
+    ["child", "perm-safety"],
+    ["grandchild", "perm-grandchild"],
+  ]);
+  expect(
+    collectSubThreadApprovals({
+      serverId: "srv-1",
+      rootAgentId: "parent",
+      agents: agents as never,
+      approvalsSupported: false,
+    }),
+  ).toEqual([]);
 });
 
 // The owner missed questions on sub-threads because a parent's row said nothing about them. A

@@ -702,3 +702,97 @@ export function collectSubThreadQuestions(input: {
     return left.agentId.localeCompare(right.agentId);
   });
 }
+
+type SubThreadApprovalAgent = Pick<
+  Agent,
+  "id" | "title" | "workspaceId" | "archivedAt" | "parentAgentId"
+> &
+  Partial<
+    Pick<
+      Agent,
+      | "pendingPermissions"
+      | "createdByAgentId"
+      | "permissionWatchedByCreator"
+      | "status"
+      | "currentModeId"
+      | "availableModes"
+      | "cwd"
+    >
+  >;
+
+function collectDescendants<T extends { id: string; parentAgentId?: string | null }>(
+  rootAgentId: string,
+  agents: readonly T[],
+): T[] {
+  const children = new Map<string, T[]>();
+  for (const agent of agents) {
+    if (!agent.parentAgentId) continue;
+    const siblings = children.get(agent.parentAgentId);
+    if (siblings) siblings.push(agent);
+    else children.set(agent.parentAgentId, [agent]);
+  }
+  const descendants: T[] = [];
+  const seen = new Set([rootAgentId]);
+  const pending = [...(children.get(rootAgentId) ?? [])];
+  for (let agent = pending.pop(); agent; agent = pending.pop()) {
+    if (seen.has(agent.id)) continue;
+    seen.add(agent.id);
+    descendants.push(agent);
+    pending.push(...(children.get(agent.id) ?? []));
+  }
+  return descendants;
+}
+
+function buildThreadApprovals(
+  serverId: string,
+  agent: SubThreadApprovalAgent,
+  requests: readonly AgentPermissionRequest[],
+  workspaces: QuestionHostInput["workspaces"] | undefined,
+): ThreadApproval[] {
+  const workspace = agent.workspaceId && workspaces ? workspaces.get(agent.workspaceId) : undefined;
+  const modeLabel = agent.currentModeId
+    ? (agent.availableModes?.find((mode) => mode.id === agent.currentModeId)?.label ??
+      agent.currentModeId)
+    : null;
+  const threadTitle = agent.title?.trim() || "Untitled thread";
+  const label = workspace ? projectLabel(workspace) : null;
+  const cwd = agent.cwd ?? null;
+  return requests.map((request) => ({
+    key: `${serverId}:${agent.id}:${request.id}`,
+    serverId,
+    agentId: agent.id,
+    threadTitle,
+    projectLabel: label,
+    modeLabel,
+    cwd,
+    request,
+  }));
+}
+
+/**
+ * Pending owner-facing approvals (including bypass safety stops and owner-escalated approvals)
+ * from every thread beneath `rootAgentId`, at any depth. Mirrors `collectThreadApprovals` and
+ * `buildOwnerWaitIndex` so a parent's Questions card surfaces the exact approvals the sidebar
+ * counts under it.
+ */
+export function collectSubThreadApprovals(input: {
+  serverId: string;
+  rootAgentId: string;
+  agents: Iterable<SubThreadApprovalAgent>;
+  workspaces?: QuestionHostInput["workspaces"];
+  pendingArchive?: ReadonlySet<string>;
+  /** The host records who created each thread (server_info.features.agentCreatedBy). */
+  approvalsSupported?: boolean;
+}): ThreadApproval[] {
+  if (input.approvalsSupported === false) return [];
+  const allAgents = [...input.agents];
+  const byId = new Map(allAgents.map((agent) => [agent.id, agent]));
+  const approvals: ThreadApproval[] = [];
+  for (const agent of collectDescendants(input.rootAgentId, allAgents)) {
+    if (agent.archivedAt || input.pendingArchive?.has(agent.id)) continue;
+    const requests = ownerPendingRequests(agent, byId);
+    if (requests.length === 0) continue;
+    approvals.push(...buildThreadApprovals(input.serverId, agent, requests, input.workspaces));
+  }
+  return approvals.sort((left, right) => left.key.localeCompare(right.key));
+}
