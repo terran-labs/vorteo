@@ -372,16 +372,16 @@ async function expectWorkspaceRowDoesNotShowIndicator(
   ).toHaveCount(0, { timeout: 5_000 });
 }
 
-async function expectWorkspaceRowInStatusBucket(
+async function expectWorkspaceHiddenInActiveStatusView(
   page: Page,
-  input: { serverId: string; workspaceId: string; bucket: string },
+  input: { serverId: string; workspaceId: string },
 ) {
   await selectSidebarStatusGrouping(page);
+  await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("sidebar-status-group-done")).toHaveCount(0);
   await expect(
-    page
-      .getByTestId(`sidebar-status-group-rows-${input.bucket}`)
-      .getByTestId(`sidebar-workspace-row-${input.serverId}:${input.workspaceId}`),
-  ).toBeVisible({ timeout: 30_000 });
+    page.getByTestId(`sidebar-workspace-row-${input.serverId}:${input.workspaceId}`),
+  ).toHaveCount(0);
 }
 
 async function fetchLegacyAgent(client: RestartDaemonClient) {
@@ -499,15 +499,13 @@ test.describe("Workspace model restart regressions", () => {
         workspaceId: createdWorkspaceId,
         indicator: "running",
       });
-      await expectWorkspaceRowInStatusBucket(page, {
+      await expectWorkspaceHiddenInActiveStatusView(page, {
         serverId,
         workspaceId: seeded.workspaceB,
-        bucket: "done",
       });
-      await expectWorkspaceRowInStatusBucket(page, {
+      await expectWorkspaceHiddenInActiveStatusView(page, {
         serverId,
         workspaceId: createdWorkspaceId,
-        bucket: "done",
       });
       await expect
         .poll(() => getVisibleWorkspaceAgentTabIds(page), { timeout: 30_000 })

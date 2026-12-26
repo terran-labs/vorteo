@@ -158,9 +158,12 @@ test.describe("Vorton workspace double-click rename", () => {
   test.use({ hasTouch: true });
 
   test("double-clicking title text opens rename in both sidebar groupings", async ({ page }) => {
+    // Standard themes omit Idle rows from Active, so keep the workspace running to test both views.
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "sidebar-title-double-click-",
       title: "Rename gesture test",
+      initialPrompt: "stay busy",
+      model: "one-minute-stream",
     });
     try {
       await openAgentRoute(page, workspace);
@@ -202,6 +205,16 @@ test.describe("Vorton workspace double-click rename", () => {
       await input.fill("Unsaved suggestion draft");
       await page.getByTestId(workspaceRenameModalTestId(workspace.workspaceId, "cancel")).click();
       await expect(row).toContainText("main");
+      // Standard themes hide Idle workspaces in Active, so start an active agent before switching.
+      await workspace.client.createAgent({
+        provider: "mock",
+        model: "one-minute-stream",
+        modeId: "load-test",
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Rename status worker",
+        initialPrompt: "stay busy",
+      });
       await selectSidebarStatusGrouping(page);
       await row.dblclick();
       await expect(input).toBeVisible();

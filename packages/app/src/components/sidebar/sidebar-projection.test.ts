@@ -179,6 +179,32 @@ describe("buildSidebarProjection", () => {
       { serverId: "srv", workspaceId: "pinned" },
     ]);
   });
+
+  it("omits Idle rows and their shortcuts in status mode when excludeIdleInStatus is set", () => {
+    const base = twoProjectInput("status");
+    const idle = makeWorkspace("idle-ws", "done");
+    const entries = new Map(base.workspaceEntriesByKey);
+    entries.set(idle.entry.workspaceKey, idle.entry);
+    const input = {
+      ...base,
+      workspaceEntriesByKey: entries,
+      projects: [
+        { ...base.projects[0]!, workspaces: [...base.projects[0]!.workspaces, idle.placement] },
+        ...base.projects.slice(1),
+      ],
+    };
+    const withIdle = buildSidebarProjection({ ...input, excludeIdleInStatus: false });
+    const withoutIdle = buildSidebarProjection({ ...input, excludeIdleInStatus: true });
+
+    expect(withIdle.workspaceGroups.map((group) => group.key)).toContain("done");
+    expect(withoutIdle.workspaceGroups.map((group) => group.key)).not.toContain("done");
+    expect(
+      withoutIdle.shortcutModel.shortcutTargets.some((target) => target.workspaceId === "idle-ws"),
+    ).toBe(false);
+    expect(
+      withIdle.shortcutModel.shortcutTargets.some((target) => target.workspaceId === "idle-ws"),
+    ).toBe(true);
+  });
 });
 
 it("skips Factory members in shortcuts because they render as chips on the Factory card", () => {

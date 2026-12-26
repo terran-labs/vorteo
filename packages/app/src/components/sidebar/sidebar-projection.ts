@@ -64,6 +64,8 @@ export interface SidebarProjectionInput {
   workspaceRowStates?: ReadonlyMap<string, SidebarStatusKeyState>;
   /** `given` when a time-based workspace sort decides item order inside folders. */
   workspaceItemOrder?: SidebarTreeItemOrder;
+  /** Omit the Idle (`done`) group in status mode (standard themes' Active threads tab). */
+  excludeIdleInStatus?: boolean;
 }
 
 function visibleTreeItems<T>(rows: readonly SidebarTreeRow<T>[]): T[] {
@@ -153,6 +155,7 @@ function buildWorkspaceGroups(
           input.projectNamesByViewKey,
           input.t,
           input.workspaceRowStates,
+          input.excludeIdleInStatus ? { excludeDone: true } : undefined,
         ),
       );
   }

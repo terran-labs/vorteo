@@ -9,7 +9,7 @@ import { isWeb } from "@/constants/platform";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useHosts } from "@/runtime/host-runtime";
-import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { showThreadSection, useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 function SidebarEmptyStateCard({
   testID,
@@ -67,6 +67,31 @@ export function SidebarFilterEmptyState() {
         onPress={clearFilters}
       >
         {t("sidebar.filterEmpty.clear")}
+      </Button>
+    </SidebarEmptyStateCard>
+  );
+}
+
+/** Shown in Active threads on standard themes when every thread is idle. */
+export function SidebarActiveEmptyState() {
+  const showAll = useCallback(() => {
+    showThreadSection("all");
+  }, []);
+  return (
+    <SidebarEmptyStateCard
+      testID="sidebar-active-empty-state"
+      title="No active threads"
+      description="No active threads here right now. Switch to All to see idle threads."
+    >
+      <Button
+        variant="secondary"
+        size="sm"
+        style={styles.action}
+        textStyle={styles.actionText}
+        onPress={showAll}
+        testID="sidebar-active-show-all"
+      >
+        Show all threads
       </Button>
     </SidebarEmptyStateCard>
   );
@@ -149,7 +174,7 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.spacing[3],
     padding: theme.spacing[4],
     borderWidth: 1,
-    borderColor: theme.colors.controlBorder,
+    borderColor: theme.appearance ? "transparent" : theme.colors.controlBorder,
     backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.lg,
   },

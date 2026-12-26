@@ -28,6 +28,20 @@ test.describe("Sidebar project filter", () => {
     const filterTrigger = page.getByTestId("sidebar-display-project-filter");
 
     try {
+      // Standard themes hide Idle workspaces in Active, so put both in Attention before testing status grouping.
+      for (const seeded of [alpha, beta]) {
+        const agent = await seeded.client.createAgent({
+          provider: "mock",
+          model: "e2e-fast-stream",
+          modeId: "load-test",
+          cwd: seeded.repoPath,
+          workspaceId: seeded.workspaceId,
+          title: "Project filter attention worker",
+        });
+        await seeded.client.sendAgentMessage(agent.id, "mark active");
+        await seeded.client.waitForFinish(agent.id, 15_000);
+      }
+
       await gotoAppShell(page);
       await expect(alphaRow).toBeVisible({ timeout: 30_000 });
       await expect(betaRow).toBeVisible({ timeout: 30_000 });
