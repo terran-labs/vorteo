@@ -1,4 +1,4 @@
-import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { CARD_GAP } from "./columns/geometry";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
 import React, {
   type CSSProperties,
@@ -1248,8 +1248,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       flexDirection: "column",
       minHeight: "100%",
       paddingTop: CONTENT_PADDING_TOP_PX,
-      // Match the horizontal gutter between the sidebar and composer cards (two panel insets).
-      paddingBottom: isMobileBreakpoint ? 1 : FLOATING_PANEL_INSET * 2,
+      // Match the gap between the lower thread cards (`BottomCardStack` / `CardGrid`).
+      paddingBottom: isMobileBreakpoint ? 1 : CARD_GAP,
       paddingLeft: 8,
       paddingRight: 8,
       boxSizing: "border-box",
