@@ -11,8 +11,7 @@ import {
  * project, holds a thread that is drawn, or holds a folder that stays. One that belongs to no project
  * itself, such as a hand-made folder, belongs where the folder around it does.
  *
- * Only what is drawn gets smaller. An edit made meanwhile keeps every hidden entry's saved place,
- * because it treats what the tree lacks as not loaded.
+ * Only for drawing. Edits, dialogs and folds take the whole tree, so they never see a gap.
  */
 export function filterFolderTree<T extends FolderViewThread>(
   tree: FolderTree<T>,

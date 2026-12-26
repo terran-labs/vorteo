@@ -1,5 +1,5 @@
 import { getThreadFolderLabel } from "@getpaseo/protocol/agent-labels";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import {
   createFolderSidebarActions,
@@ -65,8 +65,11 @@ interface FolderSidebarPresentation {
 
 export interface FolderSidebar extends FolderSidebarPresentation {
   treeState: TreeState;
+  /** The folders as drawn: without those a project filter leaves out. */
   tree: FolderTree<FolderSidebarThread>;
-  /** The folders a project filter leaves out of the tree. */
+  /** Every folder, also while a filter is on: what edits, dialogs and folds work with. */
+  everyFolder: FolderTree<FolderSidebarThread>;
+  /** The folders a project filter leaves out of `tree`. */
   hiddenFolderIds: ReadonlySet<string>;
   /** What each folded folder says for everything in it, by folder id. */
   summaries: FolderSummaries;
@@ -131,8 +134,10 @@ function managedWorkspaceIds(
  * own, because the React Compiler skips a hook that writes a ref while it renders.
  */
 function useFolderSidebarActions(shown: {
+  /** Every folder, so an edit under a project filter arranges a list as it does without one. */
   tree: FolderTree<FolderSidebarThread>;
   threads: readonly FolderSidebarThread[];
+  onFolderMade: (folderId: string) => void;
 }): FolderSidebarActions {
   const latest = useRef(shown);
   latest.current = shown;
@@ -184,7 +189,10 @@ function useFolderSidebarActions(shown: {
       ...editable,
       newFolder(input) {
         const folderId = editable.newFolder(input);
-        if (folderId !== null) folderCreations.noteCreated(folderId);
+        if (folderId !== null) {
+          folderCreations.noteCreated(folderId);
+          latest.current.onFolderMade(folderId);
+        }
         return folderId;
       },
       setFolderCollapsed(input) {
@@ -194,6 +202,25 @@ function useFolderSidebarActions(shown: {
     };
     return holdFolderSidebarActions(tracked, isFolderSetupInFlight);
   }, []);
+}
+
+const NONE_MADE: readonly string[] = [];
+
+/**
+ * The folders made here while this filter is on. They stay in view until the filter changes, so a
+ * new folder never seems to vanish.
+ */
+function useFoldersMadeUnder(filterKey: string) {
+  const [made, setMade] = useState({ filterKey, ids: NONE_MADE });
+  const onFolderMade = useCallback(
+    (folderId: string) =>
+      setMade((current) => ({
+        filterKey,
+        ids: [...(current.filterKey === filterKey ? current.ids : NONE_MADE), folderId],
+      })),
+    [filterKey],
+  );
+  return { madeFolderIds: made.filterKey === filterKey ? made.ids : NONE_MADE, onFolderMade };
 }
 
 /** Works the folder sidebar out. `FolderSidebarProvider` calls it once for everything that draws it. */
@@ -315,21 +342,26 @@ export function useBuiltFolderSidebar({
       }),
     [drawnState, groupsByNeed, keepsSpots, pinnedThreads, threadOrder, threads],
   );
-  const tree = useMemo(
-    () =>
-      !active || resolvedProjectFilters.length === 0
-        ? everyFolder
-        : filterFolderTree(
-            everyFolder,
-            chosenFolders({
-              projects: allProjects,
-              workspaceEntries: allWorkspaceEntriesByKey,
-              chosenProjectKeys: resolvedProjectFilters,
-              places: treeState,
-            }),
-          ),
-    [active, allProjects, allWorkspaceEntriesByKey, everyFolder, resolvedProjectFilters, treeState],
-  );
+  const filterKey = JSON.stringify(resolvedProjectFilters);
+  const { madeFolderIds, onFolderMade } = useFoldersMadeUnder(filterKey);
+  const tree = useMemo(() => {
+    if (!active || resolvedProjectFilters.length === 0) return everyFolder;
+    const isChosen = chosenFolders({
+      projects: allProjects,
+      workspaceEntries: allWorkspaceEntriesByKey,
+      chosenProjectKeys: resolvedProjectFilters,
+      places: treeState,
+    });
+    return filterFolderTree(everyFolder, (id) => madeFolderIds.includes(id) || isChosen(id));
+  }, [
+    active,
+    allProjects,
+    allWorkspaceEntriesByKey,
+    everyFolder,
+    madeFolderIds,
+    resolvedProjectFilters,
+    treeState,
+  ]);
   const hiddenFolderIds = useMemo(
     () => new Set([...everyFolder.folders.keys()].filter((id) => !tree.folders.has(id))),
     [everyFolder, tree],
@@ -374,7 +406,7 @@ export function useBuiltFolderSidebar({
     pendingArchiveByServer,
     workspaceEntries,
   });
-  const actions = useFolderSidebarActions({ tree, threads });
+  const actions = useFolderSidebarActions({ tree: everyFolder, threads, onFolderMade });
 
-  return { treeState, tree, hiddenFolderIds, ...presentation, summaries, actions };
+  return { treeState, tree, everyFolder, hiddenFolderIds, ...presentation, summaries, actions };
 }

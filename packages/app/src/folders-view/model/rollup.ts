@@ -71,7 +71,7 @@ export function rollUpFolders<T extends FolderViewThread, S>(
 
 /**
  * Adds up what every thread below each folded folder says, starting from `start`. An open folder is
- * left out: the rows in it say it themselves.
+ * left out, as the rows in it say it themselves, unless it is pinned: Pinned draws it folded.
  */
 export function sumFoldedFolders<T extends FolderViewThread, S>(
   tree: FolderTree<T>,
@@ -80,7 +80,8 @@ export function sumFoldedFolders<T extends FolderViewThread, S>(
 ): Map<string, S> {
   const sums = new Map<string, S>();
   for (const node of foldersTopDown(tree)) {
-    if (node.collapsed) sums.set(node.folder.id, threadsBelow(node).reduce(add, start));
+    if (node.collapsed || node.pinned)
+      sums.set(node.folder.id, threadsBelow(node).reduce(add, start));
   }
   return sums;
 }

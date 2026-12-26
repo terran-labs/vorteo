@@ -28,6 +28,7 @@ function folderOfSpace({ serverId, workspaceId }: SpaceRef): string {
  * Returns the tap. It stays the same function and reads the list only when it is used.
  */
 export function useSpaceTap<T extends FolderViewThread>(input: {
+  /** Every folder, filtered or not: a fold is kept only for a folder in it. */
   tree: FolderTree<T>;
   /** Every Space, filtered or not. */
   spaces: ReadonlyMap<string, SpaceRef>;

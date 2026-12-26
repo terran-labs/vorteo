@@ -709,7 +709,7 @@ export function FolderSidebarList({
   const shownFocus = useMemo(() => ({ ...focus, rows: dragOpen.rows }), [dragOpen.rows, focus]);
   const rows = useListRows(shownFocus, sidebar.finished);
   const openSpace = useSpaceTap({
-    tree: sidebar.tree,
+    tree: sidebar.everyFolder,
     spaces: allWorkspaceEntriesByKey,
     onBeforeNavigate,
   });

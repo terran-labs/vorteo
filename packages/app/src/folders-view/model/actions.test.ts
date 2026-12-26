@@ -8,14 +8,13 @@ import {
 } from "@getpaseo/protocol/sidebar-state";
 import { createFolderSidebarActions, setAllFoldersCollapsedPatch, type ThreadRef } from "./actions";
 import { folderPlacesOf } from "./folder-places";
-import { filterFolderTree } from "./project-filter";
 import {
   buildFolderTree,
   flattenFolderTree,
   folderTreeEntries,
   type FolderViewThread,
 } from "./rows";
-import { readTreeState, treeFolderEntry, treeThreadEntry, type TreePatch } from "./tree-wire";
+import { readTreeState, treeThreadEntry, type TreePatch } from "./tree-wire";
 
 /** A starting tree built through the Host's own rules: a create, then one arrangement per list. */
 function seeded(...patches: SidebarStatePatch[]): SidebarState {
@@ -31,8 +30,6 @@ const JOBS = { id: "jobs", name: "Jobs", parentId: null, createdAt: "2026-12-01T
 function harness(threadIds: string[], initial: SidebarState = emptySidebarState(), idPrefix = "f") {
   let state: SidebarState = initial;
   const labels = new Map<string, string>();
-  /** The folders of the projects a filter chose; null without one. */
-  const filter: { chosen: string[] | null } = { chosen: null };
   let nextId = 0;
   /** What the next label writes do; a daemon stores the label unless told otherwise. */
   const writes: ("stored" | "refused" | "failed")[] = [];
@@ -57,9 +54,7 @@ function harness(threadIds: string[], initial: SidebarState = emptySidebarState(
     }));
   }
   function built() {
-    const tree = buildFolderTree({ tree: readTreeState(state), threads: threads() });
-    const { chosen } = filter;
-    return chosen === null ? tree : filterFolderTree(tree, (id) => chosen.includes(id));
+    return buildFolderTree({ tree: readTreeState(state), threads: threads() });
   }
   const actions = createFolderSidebarActions({
     tree: () => readTreeState(state),
@@ -91,7 +86,7 @@ function harness(threadIds: string[], initial: SidebarState = emptySidebarState(
         `${"  ".repeat(row.depth)}${row.kind === "folder" ? row.node.folder.name : row.node.thread.id}`,
     );
   }
-  return { actions, outline, labels, filter, writes, ids, onCommit, state: () => state };
+  return { actions, outline, labels, writes, ids, onCommit, state: () => state };
 }
 
 test("moving, removing and re-filing keep every folder and thread, through the Host's own rules", async () => {
@@ -377,31 +372,4 @@ test("setAllFoldersCollapsedPatch atomically collapses and expands all listed fo
   expect(expandAll).toEqual({
     treeCollapsed: { [jobs]: null, [kitchen]: null, [bath]: null },
   });
-});
-
-test("an edit under a project filter keeps the folders it hides where they were", () => {
-  const { actions, outline, filter } = harness([]);
-  const make = (name: string, parentId: string | null = null) =>
-    actions.newFolder({ parentId, name })!;
-  const [oak, elm, , fir] = ["Oak", "Elm", "Ash", "Fir"].map((name) => make(name));
-  make("Elm shed", elm);
-  make("Fir attic", fir);
-  // New folders go first, so the last one made leads.
-  expect(outline()).toEqual(["Fir", "  Fir attic", "Ash", "Elm", "  Elm shed", "Oak"]);
-
-  filter.chosen = [fir!, oak!];
-  expect(outline()).toEqual(["Fir", "Oak"]);
-  expect(
-    actions.moveFolder({
-      folderId: oak!,
-      targetFolderId: null,
-      position: { before: treeFolderEntry(fir!) },
-    }),
-  ).toBe(true);
-  expect(outline()).toEqual(["Oak", "Fir"]);
-  // It is taken away as a name; the hidden folder in it moves up.
-  expect(actions.removeFolder(fir!)).toBe(true);
-
-  filter.chosen = null;
-  expect(outline()).toEqual(["Oak", "Fir attic", "Ash", "Elm", "  Elm shed"]);
 });
