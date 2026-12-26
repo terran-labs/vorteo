@@ -103,3 +103,19 @@ it("keeps the daemon eligible for setup while a registered owner is offline", ()
     }),
   ).toMatchObject({ spaces: [{ id: "mirror" }] });
 });
+
+it("keeps a Project that has no Space, as the sidebar before folders listed it", () => {
+  const empty: ProjectDescriptor = {
+    ...project,
+    projectId: "empty",
+    projectKey: "birch",
+    projectDisplayName: "Birch",
+    projectRootPath: "/birch",
+  };
+  const daemons = [{ serverId: host, projects: [empty, project], workspaces: [space("Kitchen")] }];
+  const { projects } = setupInputForDaemon({ serverId: host, daemons })!;
+  expect(projects.map(({ key, directory }) => [key, directory])).toEqual([
+    ["redwood", "/redwood"],
+    ["birch", "/birch"],
+  ]);
+});

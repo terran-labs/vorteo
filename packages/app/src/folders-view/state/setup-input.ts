@@ -72,5 +72,43 @@ export function setupInputForDaemon({
     }
   }
 
+  for (const project of projectsWithoutSpaces(daemon, allWorkspaces, projectBySpace)) {
+    const view = structure.find((entry) =>
+      entry.hosts.some(
+        (host) => host.serverId === serverId && host.projectId === project.projectId,
+      ),
+    );
+    if (!view || projects.has(view.viewKey)) continue;
+    projects.set(view.viewKey, {
+      key: view.viewKey,
+      name: view.projectName,
+      directory: project.projectRootPath,
+    });
+  }
+
   return { projects: [...projects.values()], spaces };
+}
+
+/**
+ * The daemon's Projects that hold nothing, which the existing sidebar lists too: without a folder
+ * they would be gone from the sidebar after an upgrade. A Project whose Spaces are only Factory's,
+ * the system's, or shown on another daemon is not one of them.
+ */
+function projectsWithoutSpaces(
+  daemon: RawDaemon,
+  workspaces: readonly WorkspaceDescriptor[],
+  projectBySpace: ReadonlyMap<string, unknown>,
+): ProjectDescriptor[] {
+  const taken = new Set(
+    workspaces
+      .filter(
+        (workspace) =>
+          workspace.factoryMembership ||
+          workspace.projectSystem ||
+          workspace.systemMembership ||
+          !projectBySpace.has(`${daemon.serverId}:${workspace.id}`),
+      )
+      .map((workspace) => workspace.projectId),
+  );
+  return [...daemon.projects].filter((project) => !taken.has(project.projectId));
 }
