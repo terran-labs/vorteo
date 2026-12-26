@@ -271,7 +271,6 @@ export function SidebarRailTopIcons({
           <ThemedQuestionsBubble
             count={questions.count}
             size={QUESTIONS_BUBBLE_SIZE}
-            color=""
             uniProps={questionsActive ? selectedColor : mutedColor}
           />
         )}

@@ -836,7 +836,6 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         <ThemedQuestionsBubble
           count={count}
           size={19}
-          color=""
           state={gridState}
           countTestID="global-open-questions-card-count"
           uniProps={mutedIcon}
