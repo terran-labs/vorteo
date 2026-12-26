@@ -1,5 +1,26 @@
 # Vorteo changelog
 
+## 26.12.2600 - 2026-12-26
+
+### Live tweaks
+
+- In the folder sidebar, switching to Active while zoomed into a folder or thread now renders the exact same Top level > ... breadcrumb bar (including its folder menu and + actions) as All view, filters Active status groups to Spaces in that focused subtree (including threadless active Spaces such as finished terminals), hides All Factories and Pinned while focused, and calls useRevealOnOpen so opening a thread outside the focused area automatically returns to Top level. Note: Active filters rows to the focused area while the Active N count in the Threads heading remains global.
+- Lowered QuestionsBubbleIcon strokeWidth from 1.75 to 1.3 (~1.03px at 19px, matching Build queue and Graphs 1px count borders), matched the expanded Questions row outline to foregroundExtraMuted and digit weight to medium, and kept hover brightening on the compact rail (whose bubble also gets the thinner ~0.98px outline and medium digit weight). Strata expanded row is unchanged.
+- Replaced the small icon-only ghost Expand button in the thread Questions card header with a larger labeled secondary button (Maximize2 icon + 'Expand', full 44px header height on standard themes and touch, 28px on Strata desktop) so it is easy to click/tap on desktop and mobile with a clearly visible resting and hover background hitbox. Keeps testID open-questions-expand and desktop tooltip. Reviewer (58a7abfe) approved with one test assertion cleanup applied before commit.
+- Per owner decision on question abc47024, pressing Open on a postponed question from All open questions, sub-threads, or graph runs now scrolls to and highlights the question in the thread conversation without auto-opening the full Questions modal. Pressing the question's own inline conversation anchor (now labeled 'View question' on wide screens too when postponed) sets opensFullView and still opens the full modal on that question, and clicking Postponed (N) manually focuses it too.
+- Scrolled second-row sidebar shortcuts now render Questions with the squared speech-bubble count icon (QuestionsBubbleIcon) on standard themes and open any modal-backed global section's modal directly (via GlobalCard's onRowPress -> openGlobalCardModal) without scrolling the sidebar to the top. Strata keeps its existing icon, and its shortcut opens the full view directly too. Verified with a real wheel scroll screenshot after settling (zero overlap).
+
+### Tests
+
+- The chat scroll tests no longer leave animation frames running after they finish, which could fail the app test job at random.
+
+### Fixes
+
+- On a new install, the first thread starts on the first account that is ready. It used to pick the first account in the list even if that one was signed out or not installed, and then showed no account selected.
+- Fast mode and similar settings on a new thread are kept when you send before the app has loaded what the model supports. This affected forked threads, and drafts where you changed another setting right after choosing a profile.
+- Forking a thread that has Computer Use on, or starting fresh from it, no longer turns it on in the new thread. You turn it on for each thread.
+- A Copilot thread starts on the default agent when its saved custom agent isn't available in the project. The launch used to fail.
+
 ## 26.12.2504 - 2026-12-25
 
 ### Fixes
