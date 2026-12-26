@@ -351,7 +351,7 @@ Still unverified: `otherAccountThan` against real accounts; an archived starting
 
 ## Finished helpers leave the live list
 
-Status: in the beta since 26.12.2502. Counting from when the starting thread handled the result is built and tested in source, not installed. Hiding is on by default and does not need `daemon.graphRuns`.
+Status: in the beta since 26.12.2502. The release after 26.12.2503 counts from when the starting thread handled the result. Hiding is on by default and does not need `daemon.graphRuns`.
 
 A helper is a thread that another thread started. Once it is finished, the thread that started it has handled its result, and 24 quiet hours have passed since, the sidebar no longer lists it. It stays in History, marked as a finished helper, and opens from there as before. **Nothing about the thread changes.** Hiding does not archive it and writes no record, session, queue, schedule, label or tab. The daemon works the answer out again from current facts, so there is nothing to undo. The code is in `packages/server/src/server/finished-helpers/`, and `rule.ts` decides.
 
