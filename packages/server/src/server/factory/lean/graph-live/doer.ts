@@ -69,7 +69,7 @@ interface Work {
   cutOff: AbortController;
   /** Calls off the watch over how long the answers take. */
   unwatch: () => void;
-  /** As the run last said. It moves on while the run is paused, so it is unknown when asked anew. */
+  /** What the run answered to the newest question about it. It moves on while the run is paused. */
   endsAt: number;
   /** How often the run was asked for it, and which of these questions `endsAt` answers. */
   limitAsked: number;
@@ -161,42 +161,46 @@ export function createFactoryActions({
   }
 
   /** The clock decides, since a timer that is due may not have run yet, as after a sleep. */
-  function requireLook(work: Work): void {
+  function requireTime(work: Work): void {
     work.cutOff.signal.throwIfAborted();
     if (now() >= lookEnds(work)) throw giveUp(work, "no answer");
+    if (now() >= work.endsAt) throw giveUp(work, "out of time");
   }
 
-  function requireTime(work: Work, endsAt: number): void {
-    requireLook(work);
-    if (now() >= endsAt) throw giveUp(work, "out of time");
+  /**
+   * `endsAt` holds the newest answer after this, whichever question that one was given to. When the
+   * run cannot say, the last answer stays: not to know the limit is not to have none.
+   */
+  async function askLimit(work: Work): Promise<void> {
+    work.limitAsked += 1;
+    const asked = work.limitAsked;
+    const endsAt = await askUntil(work.cutOff.signal, () => limitEnd(work.input));
+    if (asked < work.limitAnswered) return;
+    work.limitAnswered = asked;
+    work.endsAt = endsAt;
+  }
+
+  /** A minute, or less when the limit comes first. One that has passed is asked for once more. */
+  function untilNext({ endsAt }: Work): number {
+    const left = endsAt - now();
+    return left > 0 ? Math.min(left, LOOK_AGAIN_MS) : LOOK_AGAIN_MS;
   }
 
   /** Asks a question of the look that is under way. An answer after the look's end is not taken. */
   async function askNow<T>(work: Work, question: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const { signal } = work.cutOff;
     const answer = await askUntil(signal, () => question(signal));
-    requireLook(work);
+    // The run may have been paused since it last said when the time ends.
+    if (now() >= work.endsAt) await askLimit(work);
+    requireTime(work);
     return answer;
-  }
-
-  /** An answer to an older question never replaces that to a newer one, whichever comes first. */
-  async function askLimit(work: Work): Promise<number> {
-    work.limitAsked += 1;
-    const asked = work.limitAsked;
-    work.endsAt = Infinity;
-    const endsAt = await askNow(work, () => limitEnd(work.input));
-    if (asked > work.limitAnswered) {
-      work.limitAnswered = asked;
-      work.endsAt = endsAt;
-    }
-    return endsAt;
   }
 
   /** Ends a look that gets no answer, at the step's limit or after an hour of silence. */
   function watch(work: Work): void {
     work.unwatch();
-    const nextAt = Math.min(work.endsAt, lookEnds(work), now() + LOOK_AGAIN_MS);
-    work.unwatch = schedule(Math.max(nextAt - now(), 0), () => {
+    const delayMs = Math.min(untilNext(work), lookEnds(work) - now());
+    work.unwatch = schedule(Math.max(delayMs, 0), () => {
       if (now() >= lookEnds(work)) {
         giveUp(work, "no answer");
         return;
@@ -211,7 +215,7 @@ export function createFactoryActions({
     const { signal } = work.cutOff;
     try {
       await askLimit(work);
-      requireTime(work, work.endsAt);
+      requireTime(work);
       watch(work);
     } catch (error) {
       // The look itself says why it was ended.
@@ -243,10 +247,9 @@ export function createFactoryActions({
   }
 
   async function handOver<T>(work: Work, change: () => Promise<T>): Promise<T> {
-    const endsAt = await askLimit(work);
-    // From here to the gate nothing waits, so neither a stop nor the limit can come between. The
-    // answer is the merge's own: whatever the watch hears meanwhile does not allow one.
-    requireTime(work, endsAt);
+    await askLimit(work);
+    // From here to the gate nothing waits, so neither a stop nor the limit can come between.
+    requireTime(work);
     let settle = () => {};
     const settled = new Promise<void>((resolve) => (settle = resolve));
     const merge: UnderWay = { key: work.key, settled };
@@ -311,7 +314,7 @@ export function createFactoryActions({
       const limit = askLimit(work);
       watch(work);
       await limit;
-      requireTime(work, work.endsAt);
+      requireTime(work);
       watch(work);
       const answer = await ask(work);
       work.silentSince = null;
@@ -362,7 +365,7 @@ export function createFactoryActions({
       if (work.stopped) return;
       if (answer.kind === "waiting") {
         work.waitsFor = answer.reason;
-        lookIn(work, Math.min(LOOK_AGAIN_MS, work.endsAt - now()));
+        lookIn(work, untilNext(work));
         return;
       }
       work.found = answer;

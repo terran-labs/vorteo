@@ -585,21 +585,67 @@ describe("one step", () => {
     expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
   });
 
-  it("begins no merge on the word of the watch when its own answer says it is over", async () => {
+  it.each([
+    { since: "went on", merge: Infinity, watch: 61_000, at: 62_000, says: /^timed out: /u },
+    { since: "went on, in time", merge: Infinity, watch: 61_000, at: 60_999, says: /^merged$/u },
+    { since: "was paused", merge: 61_000, watch: Infinity, at: 62_000, says: /^merged$/u },
+  ])("goes by what the watch heard after the merge asked: the run $since", async (row) => {
     const live = liveIssue(...ready);
-    const merge = gate();
-    const limits = [Infinity, merge.opened.then(() => 61_000)];
+    const late = gate();
+    const limits = [Infinity, late.opened.then(() => row.merge)];
     const { actions, clock, said, pass, quiet } = alone(live, {
-      limitEnd: async () => limits.shift() ?? Infinity,
+      limitEnd: async () => limits.shift() ?? row.watch,
     });
     actions.start(await begun("Merge"));
-    await quiet();
     await pass(60_000);
+    expect(limits).toEqual([]);
+    expect(said).toEqual([]);
+    // The timer that is due then has not run.
+    clock.now = row.at;
+    late.open();
+    await quiet();
+    expect(said).toEqual([expect.stringMatching(row.says)]);
+    expect(live.world.submitted).toEqual(said[0] === "merged" ? [HEAD] : []);
+  });
+
+  it("begins no merge past the last known limit when the run cannot say it any more", async () => {
+    const live = liveIssue(...ready);
+    const late = gate();
+    const limits = [Infinity, late.opened.then(() => Infinity), 61_000];
+    const { actions, clock, said, problems, pass, quiet } = alone(live, {
+      limitEnd: async () => limits.shift() ?? fullDisk(),
+    });
+    actions.start(await begun("Merge"));
+    // The watch hears of the limit, asks again when it is reached, and gets no answer.
+    await pass(61_000);
+    expect(problems).toHaveLength(1);
     clock.now = 62_000;
-    merge.open();
+    late.open();
     await quiet();
     expect(live.world.submitted).toEqual([]);
     expect(said).toEqual([expect.stringMatching(/^timed out: /u)]);
+  });
+
+  it.each([
+    { when: "after its time", at: 62_000, limit: async () => 60_000, says: [/^timed out: /u] },
+    { when: "in time", at: 59_999, limit: async () => 60_000, says: [/^passed$/u] },
+    { when: "after a pause", at: 62_000, limit: async () => Infinity, says: [/^passed$/u] },
+    { when: "with the limit unknown", at: 62_000, limit: fullDisk, says: [] },
+  ])("takes an answer by the clock, though no timer ran: $when", async (row) => {
+    const live = liveIssue(...ready);
+    const { readFacts } = live.ports;
+    const late = gate();
+    live.ports.readFacts = (number) => late.opened.then(() => readFacts(number));
+    const limits = [60_000];
+    const { actions, clock, said, quiet } = alone(live, {
+      limitEnd: async () => limits.shift() ?? row.limit(),
+    });
+    actions.start(await begun("Checks"));
+    await quiet();
+    clock.now = row.at;
+    late.open();
+    await quiet();
+    expect(said).toEqual(row.says.map((says) => expect.stringMatching(says)));
   });
 
   it("tries again after a minute when the run cannot say when its time ends", async () => {
@@ -687,7 +733,7 @@ describe("one step", () => {
     const live = liveIssue(...ready, checks("pending"));
     const { readFacts } = live.ports;
     const [facts, limit] = [gate(), gate()];
-    const limits = [Infinity, limit.opened.then(() => Infinity)];
+    const limits = [90_000, limit.opened.then(() => Infinity)];
     const { actions, timers, pass, quiet } = alone(live, {
       limitEnd: async () => limits.shift() ?? Infinity,
     });
@@ -697,7 +743,7 @@ describe("one step", () => {
     facts.open();
     await quiet();
     const planned = [...timers];
-    expect(planned).toHaveLength(1);
+    expect(planned.map(({ dueAt }) => dueAt)).toEqual([90_000]);
     limit.open();
     await quiet();
     expect([...timers]).toEqual(planned);

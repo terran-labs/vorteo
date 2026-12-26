@@ -1,0 +1,7 @@
+### Maintenance
+
+- Factory's own steps in the one-issue flow go by the newest time limit, and none is done after its time. Nothing uses them yet, and Factory works as before.
+
+## Maintenance review
+
+The third review of `factory/lean/graph-live/` confirmed the earlier corrections and found one last gap in `doer.ts`, which showed in two ways when a timer ran late. A merge went by the limit it had asked for itself, although the run had given a newer one meanwhile; the answer to the newest question now counts everywhere, whichever comes last. A step that only reads, such as "Checks", could pass after its time; every answer is now held against the clock, and when the known limit has passed the run is asked once more, since a pause may have moved it. When the run cannot answer, the last limit it gave stays, because a limit that is not known is not the same as none; before, a merge could go through then. A merge that was handed to the gate in time still goes on to its end. One test of the version before held on to the opposite rule for the merge and was replaced. The new tests fail on the reviewed version and pass here. Factory's merge gate, its passes and practice mode are unchanged. Not tried on an installed daemon or against GitHub. The graph engine guide and the "Graph engine, first step" inventory entry describe the behavior. No stored format, wire message or setting changes. README is unchanged because the feature stays off.
