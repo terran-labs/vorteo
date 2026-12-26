@@ -122,3 +122,15 @@ it("keeps a Project that has no Space, as the sidebar before folders listed it",
     ["birch", "/birch"],
   ]);
 });
+
+it("leaves a Project that is empty here to the daemon that has Spaces in it", () => {
+  const daemons = [daemon(host, []), daemon("host-b", [space("Kitchen")])];
+  expect(setupInputForDaemon({ serverId: host, daemons })!.projects).toEqual([]);
+  expect(setupInputForDaemon({ serverId: "host-b", daemons })!.projects).toHaveLength(1);
+});
+
+it("keeps a Project whose only Space was moved into another Project", () => {
+  const moved = space("Kitchen", { projectMembership: { key: "apple", name: "Apple" } });
+  const { projects } = setupInputForDaemon({ serverId: host, daemons: [daemon(host, [moved])] })!;
+  expect(projects.map(({ name }) => name).sort()).toEqual(["Apple", "Redwood Homes"]);
+});

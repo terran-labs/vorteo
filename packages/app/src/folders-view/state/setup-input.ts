@@ -1,3 +1,4 @@
+import { isOwnerSpace } from "@/folders-view/start/owner-directories";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
 import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
@@ -29,15 +30,7 @@ export function setupInputForDaemon({
   if (!daemon) return { projects: [], spaces: [] };
 
   const allWorkspaces = Array.from(daemon.workspaces);
-  const workspaces = allWorkspaces.filter(
-    (workspace) =>
-      !(
-        workspace.background ||
-        workspace.factoryMembership ||
-        workspace.projectSystem ||
-        workspace.systemMembership
-      ),
-  );
+  const workspaces = allWorkspaces.filter(isOwnerSpace);
   for (const workspace of workspaces) {
     const owner = workspace.projectMembership?.environmentOwner;
     if (owner && offlineServerIds?.has(owner.serverId)) return null;
@@ -72,13 +65,25 @@ export function setupInputForDaemon({
     }
   }
 
+  // The set-up of a daemon with work in a Project makes its folder, with that work's directory; an
+  // empty copy set up first would take the folder's id and leave that directory out.
+  const workedElsewhere = new Set(
+    daemons.flatMap((entry) =>
+      entry === daemon
+        ? []
+        : [...entry.workspaces]
+            .filter(isOwnerSpace)
+            .map((workspace) => projectBySpace.get(`${entry.serverId}:${workspace.id}`)?.viewKey),
+    ),
+  );
   for (const project of projectsWithoutSpaces(daemon, allWorkspaces, projectBySpace)) {
-    const view = structure.find((entry) =>
-      entry.hosts.some(
-        (host) => host.serverId === serverId && host.projectId === project.projectId,
-      ),
+    // A moved Space lists this Project under the Project it moved to as well, which has a folder.
+    const view = structure.find(
+      ({ viewKey, hosts }) =>
+        !projects.has(viewKey) &&
+        hosts.some((host) => host.serverId === serverId && host.projectId === project.projectId),
     );
-    if (!view || projects.has(view.viewKey)) continue;
+    if (!view || workedElsewhere.has(view.viewKey)) continue;
     projects.set(view.viewKey, {
       key: view.viewKey,
       name: view.projectName,
