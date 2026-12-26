@@ -1792,12 +1792,24 @@ test("Host identity binds exact executable, argv, owner and process lifetime", (
   expect(verifyRenewalHostProcess(input)).toEqual(observed);
   // The supervisor starts its worker with the heap limit it computes for this computer.
   const worker = path.join("/fixture/release", workerRelative);
-  const heapMb = Math.min(12288, Math.floor(totalmem() / 4 / 1024 / 1024));
+  const memory = Math.min(totalmem(), process.constrainedMemory?.() || Infinity);
+  const heapMb = Math.min(12288, Math.floor(memory / 4 / 1024 / 1024));
   const startedWith = (...options: string[]) => ({
     argumentsSha256: sha(JSON.stringify(["/fixture/node", ...options, worker])),
   });
   const limited = { ...observed, ...startedWith(`--max-old-space-size=${heapMb}`) };
   expect(verifyRenewalHostProcess({ ...input, observed: limited })).toEqual(limited);
+  // A finished renewal's record keeps the limit of its own release and computer.
+  const recorded = { ...observed, ...startedWith("--max-old-space-size=6144") };
+  const history = { ...input, historical: true };
+  expect(verifyRenewalHostProcess({ ...history, observed: recorded })).toEqual(recorded);
+  for (const options of [["--max-old-space-size=0"], ["--max-old-space-size=6144", "--inspect"]])
+    expect(() =>
+      verifyRenewalHostProcess({
+        ...history,
+        observed: { ...observed, ...startedWith(...options) },
+      }),
+    ).toThrow("Running Host");
   for (const change of [
     startedWith(`--max-old-space-size=${heapMb + 1}`),
     startedWith(`--max-old-space-size=${heapMb}`, "--inspect"),
