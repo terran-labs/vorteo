@@ -5262,8 +5262,10 @@ test("a new thread starts in a directory the Host lists, and in one it does not 
       await fillComposerDraft(page, "Start in a directory the Host does not list yet.");
       // The page has just loaded, and browsing is refused until the Host is connected.
       await expect(async () => {
-        await startPicker.click({ timeout: 2000 });
-        await page.getByTestId("new-thread-directory-browse").click({ timeout: 2000 });
+        const browse = page.getByTestId("new-thread-directory-browse");
+        // On a phone the sheet can still be open from the last try, covering the button.
+        if (!(await browse.isVisible())) await startPicker.click({ timeout: 2000 });
+        await browse.click({ timeout: 2000 });
         await expect(page.getByTestId("project-directory-browser")).toBeVisible({ timeout: 2000 });
       }).toPass({ timeout: 30_000 });
       await page.getByTestId("project-directory-host-path").fill(unlisted);
