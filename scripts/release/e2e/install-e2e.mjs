@@ -2,7 +2,8 @@
 // End-to-end install checks for the release workflow. Each command runs on a
 // throwaway CI runner against a real installation made by install.sh.
 //
-//   install <host-only|wrap>        run install.sh as `curl | bash` would, record new services
+//   install <default|host-only|wrap>
+//                                   run install.sh as `curl | bash` would, record new services
 //   install-release <tag> <scenario>
 //                                   install a published release with its own install.sh asset
 //   upgrade                         rerun this checkout's install.sh --yes over that installation
@@ -57,6 +58,9 @@ export const CONTRACT = {
   installArgs: {
     full: ["--yes", "--remote=local"],
     "host-only": ["--yes", "--no-dev-container", "--remote=local"],
+    // Neither names Dev: a new installation must leave it out on its own, and a wrap must
+    // discover the legacy deployment.
+    default: ["--yes", "--remote=local"],
     wrap: ["--yes", "--remote=local"],
   },
   uninstallArgs: ["uninstall", "--yes"],
@@ -153,9 +157,7 @@ export function publishedInstallArgs(scenario) {
 
 export function currentInstallArgs(scenario) {
   if (scenario === "full") fail("New installations have no Dev; upgrade or wrap one that does.");
-  // Say nothing about Dev: a new installation must leave it out on its own, and a wrap must
-  // discover the legacy deployment.
-  return ["--yes", "--remote=local"];
+  return publishedInstallArgs(scenario);
 }
 
 function install(scenario) {

@@ -9,9 +9,10 @@ import { currentInstallArgs, readiness } from "./install-e2e.mjs";
 const implicit = ["--yes", "--remote=local"];
 const hostOnly = ["--yes", "--no-dev-container", "--remote=local"];
 
-test("this release's installer is never told whether to add Dev", () => {
+test("only the Host-only install names Dev, and none asks for it", () => {
+  assert.deepEqual(currentInstallArgs("default"), implicit);
   assert.deepEqual(currentInstallArgs("wrap"), implicit);
-  assert.deepEqual(currentInstallArgs("host-only"), implicit);
+  assert.deepEqual(currentInstallArgs("host-only"), hostOnly);
   assert.throws(() => currentInstallArgs("full"), /New installations have no Dev/);
 });
 

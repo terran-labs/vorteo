@@ -81,7 +81,7 @@ jobs:
           --entrypoint python3 "$VORTEO_E2E_DEV_IMAGE"
           -I /checks/projects-permissions.test.py
 
-      - run: node scripts/release/e2e/install-e2e.mjs install host-only
+      - run: node scripts/release/e2e/install-e2e.mjs install default
       - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
       - run: node scripts/release/e2e/install-e2e.mjs assert-access host-only
       - name: Uninstall before the legacy wrap
