@@ -1622,8 +1622,12 @@ export class AgentStorage {
         await this.writeRecord(record);
       } catch (error) {
         // What was known of a stop is over when it is taken back, saved or not. Forgotten here, it
-        // also leaves the file with the next write of any kind.
-        if (options.stopFactsWrite && !record.stopSeenByParentAt) this.cache.set(agentId, record);
+        // also leaves the file with the next write of any kind. A fact that was to be added is not
+        // known until it is saved.
+        const addsFact =
+          record.stopSeenByParentAt ||
+          (record.resultSummary && record.resultSummary !== existing?.resultSummary);
+        if (options.stopFactsWrite && !addsFact) this.cache.set(agentId, record);
         throw error;
       }
     });

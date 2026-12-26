@@ -510,6 +510,27 @@ test("the 24 hours start when the starter handled the result, and again after ne
   expect(helpers.hiddenSince(helper)).not.toBeNull();
 });
 
+test("a helper that an earlier version marked unread after it was handled stays", async () => {
+  const { helpers, thread, watch, manager, storage } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  const [marked, other] = [await thread(lead), await thread(lead)];
+  await manager.closeAgent(marked);
+  const record = storage.getLoadedRecord(marked)!;
+  const later = new Date(Date.parse(record.stopHandledByParentAt!) + MINUTE).toISOString();
+  await storage.upsert({
+    ...record,
+    requiresAttention: true,
+    attentionReason: "finished",
+    attentionTimestamp: later,
+    markedUnread: undefined,
+  });
+  await helpers.look();
+  await watch(25);
+  expect(helpers.hiddenSince(other)).not.toBeNull();
+  expect(helpers.hiddenSince(marked)).toBeNull();
+});
+
 test.each([
   ["the daemon keeps running", false],
   ["the daemon restarts", true],
