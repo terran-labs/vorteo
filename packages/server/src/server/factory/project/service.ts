@@ -179,6 +179,11 @@ export type PromptOutcome = "sent" | "busy";
 
 export interface ProjectFactoryServiceInput {
   lean?: import("../lean/types.js").LeanModePort;
+  /**
+   * Serializes turning Lean Factory on for a repository against graph runs holding or taking
+   * issue claims on this Host.
+   */
+  guardLeanTurnOn?: import("../../runs/locks/host-claims.js").HostWorkClaims["guardLeanTurnOn"];
   /** Fresh daemon authority for this active Lean project's primary and execution mode. */
   canOpenLeanConversation?(projectId: string, repository: string): Promise<boolean>;
   paseoHome: string;
@@ -542,46 +547,53 @@ export class ProjectFactoryService {
         await this.refuseUnadoptedForeman(request.projectId, request.adopt ?? {});
       }
       let previous: ProjectState | undefined;
-      await this.store.mutate((file) => {
-        const other = Object.entries(file.projects).find(
-          ([id, project]) =>
-            id !== request.projectId &&
-            project.enabled &&
-            sameRepository(project.repository, repository.data),
-        );
-        if (other)
-          throw new ProjectFactoryError(
-            `Project ${other[0]} already runs Factory for ${repository.data} on this installation. Turn it off there first; one installation runs one Factory per repository.`,
+      const persistEnable = () =>
+        this.store.mutate((file) => {
+          const other = Object.entries(file.projects).find(
+            ([id, project]) =>
+              id !== request.projectId &&
+              project.enabled &&
+              sameRepository(project.repository, repository.data),
           );
-        const current = file.projects[request.projectId];
-        previous = current ? structuredClone(current) : undefined;
-        file.projects[request.projectId] = {
-          ...(mode === "lean" ? { mode } : {}),
-          repository: repository.data,
-          workers: current?.workers ?? {
-            plannerProfileId: null,
-            planning: true,
-            workerProfileId: null,
-            reviewerProfileId: null,
-          },
-          roles: current?.roles ?? {},
-          ...(current?.pausedOptimizerScheduleId
-            ? { pausedOptimizerScheduleId: current.pausedOptimizerScheduleId }
-            : {}),
-          // Claims belong to the repository; turning Factory on again for it keeps them, so
-          // this installation never mistakes its own claim branches for foreign ones.
-          ...(current && sameRepository(current.repository, repository.data)
-            ? {
-                ...(current.claims ? { claims: current.claims } : {}),
-                ...(current.foreignClaims ? { foreignClaims: current.foreignClaims } : {}),
-                ...(current.assignment ? { assignment: current.assignment } : {}),
-                ...(current.accountPicks ? { accountPicks: current.accountPicks } : {}),
-              }
-            : {}),
-          enabled: true,
-          paused: false,
-        };
-      });
+          if (other)
+            throw new ProjectFactoryError(
+              `Project ${other[0]} already runs Factory for ${repository.data} on this installation. Turn it off there first; one installation runs one Factory per repository.`,
+            );
+          const current = file.projects[request.projectId];
+          previous = current ? structuredClone(current) : undefined;
+          file.projects[request.projectId] = {
+            ...(mode === "lean" ? { mode } : {}),
+            repository: repository.data,
+            workers: current?.workers ?? {
+              plannerProfileId: null,
+              planning: true,
+              workerProfileId: null,
+              reviewerProfileId: null,
+            },
+            roles: current?.roles ?? {},
+            ...(current?.pausedOptimizerScheduleId
+              ? { pausedOptimizerScheduleId: current.pausedOptimizerScheduleId }
+              : {}),
+            // Claims belong to the repository; turning Factory on again for it keeps them, so
+            // this installation never mistakes its own claim branches for foreign ones.
+            ...(current && sameRepository(current.repository, repository.data)
+              ? {
+                  ...(current.claims ? { claims: current.claims } : {}),
+                  ...(current.foreignClaims ? { foreignClaims: current.foreignClaims } : {}),
+                  ...(current.assignment ? { assignment: current.assignment } : {}),
+                  ...(current.accountPicks ? { accountPicks: current.accountPicks } : {}),
+                }
+              : {}),
+            enabled: true,
+            paused: false,
+          };
+        });
+      if (mode === "lean" && this.input.guardLeanTurnOn) {
+        const verdict = await this.input.guardLeanTurnOn(repository.data, persistEnable);
+        if (verdict.kind === "refused") throw new ProjectFactoryError(verdict.reason);
+      } else {
+        await persistEnable();
+      }
       await this.claimHome(request.projectId, repository.data, previous);
       if (mode === "lean") {
         await this.startLean(record);

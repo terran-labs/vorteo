@@ -221,15 +221,61 @@ const badGraphs: BadGraph[] = [
   ...(
     [
       ["time", "tomorrow"],
+      ["time", "in {minutes} minutes"],
       ["pull-request-merged", "the open one"],
+      ["pull-request-merged", "the open {pr}"],
+      ["pull-request-merged", "../other#12"],
       ["workflow-run", "../ci.yml"],
+      ["workflow-run", "../{workflow}"],
+      ["workflow-run", "ci.yml@not-a-sha"],
       ["named-checks", " \n"],
+      ["named-checks", "@{head_sha}"],
+      ["pull-request-merged", "{BadName}"],
+      ["pull-request-merged", "{unclosed"],
     ] as const
   ).map(([signal, target]) => ({
     rule: "T6",
-    issue: `a wait for ${signal} with a target nobody can look up`,
-    saved: graph([waitFor(signal, target)]),
+    issue: `a wait for ${signal} with a target nobody can look up (${target})`,
+    saved: graph([
+      { ...plan, gives: ["minutes", "pr", "workflow", "head_sha"] },
+      waitFor(signal, target),
+    ]),
   })),
+  {
+    rule: "C15",
+    issue: "a wait target referencing a value nobody gave",
+    saved: graph([waitFor("pull-request-merged", "#{pr}")]),
+  },
+  {
+    rule: "C15",
+    issue: "a wait target referencing a value from another Choose path",
+    saved: graph([
+      step("Pick", { outcomes: ["first", "second"] }),
+      choose({
+        first: [{ ...build, gives: ["pr"] }],
+        second: [waitFor("pull-request-merged", "{pr}")],
+      }),
+    ]),
+  },
+  {
+    rule: "C15",
+    issue: "a wait target referencing a value from a sibling Together side",
+    saved: graph([
+      {
+        kind: "together",
+        stopOthers: "never",
+        sides: [
+          { name: "Left", items: [{ ...build, gives: ["pr"] }] },
+          { name: "Right", items: [waitFor("pull-request-merged", "{pr}")] },
+        ],
+      },
+    ]),
+  },
+  {
+    rule: "C15",
+    issue: "a wait target referencing a for-each alias after the for-each body",
+    saved: graph([giveList, each, waitFor("pull-request-merged", "{piece}")]),
+  },
   {
     rule: "C15",
     issue: "a step done by you that gives values",
@@ -326,9 +372,34 @@ describe("checkGraph", () => {
         waitFor("pull-request-merged", "https://github.com/redwood/homes/pull/12"),
         waitFor("pull-request-closed", "redwood/homes#12"),
         waitFor("workflow-run", "ci.yml"),
+        waitFor("workflow-run", `ci.yml@${"a".repeat(40)}`),
         waitFor("named-checks", "lint\ntests (1, 2)"),
+        waitFor("named-checks", `@${"a".repeat(40)}\n@scope/pkg\nlint`),
       ]),
       name: "Every kind of wait",
+    },
+    {
+      ...graph([
+        {
+          ...plan,
+          gives: ["pr", "head_sha", "workflow", "checks", "minutes", "repo"],
+        },
+        waitFor("time", "{minutes}"),
+        waitFor("pull-request-merged", "{pr}"),
+        waitFor("pull-request-closed", "#{pr}"),
+        waitFor("pull-request-merged", "redwood/homes#{pr}"),
+        waitFor("pull-request-merged", "https://github.com/{repo}/pull/{pr}"),
+        waitFor("workflow-run", "{workflow}@{head_sha}"),
+        waitFor("named-checks", "@{head_sha}\n{checks}"),
+        {
+          kind: "for-each",
+          over: "checks",
+          as: "check_name",
+          stopOthers: "never",
+          items: [waitFor("named-checks", "@{head_sha}\n{check_name}")],
+        },
+      ]),
+      name: "Dynamic waits referencing earlier values and for-each entries",
     },
   ])("accepts $name", (saved) => {
     expect(checkGraph(graphSchema.parse(saved), context)).toEqual([]);

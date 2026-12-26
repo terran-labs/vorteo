@@ -1,0 +1,7 @@
+### Maintenance
+
+- Factory's own steps in the one-issue flow now stop, run out of time and shut down safely around a merge. Nothing uses them yet, and Factory works as before.
+
+## Maintenance review
+
+An independent review found four faults in how `factory/lean/graph-live/` ends a step, and this corrects them. A step that ran out of time could go on to merge when that could not be written down; it now keeps what it came to and repeats only the report. A shutdown could return while a stop still waited for a merge; merges under way are now tracked on their own, and every stop and shutdown waits for them. The time limit was checked only after a look; it is now checked before each look, during it and right before the merge gate is asked to merge. A question that never got an answer held up both the one-hour limit and a shutdown; each question is now given up on a stop, at the limit or after an hour, and a late answer reaches nobody (`cut-off.ts`). Factory's merge gate, its passes and practice mode are unchanged. The new tests fail on the reviewed version and pass here, and include a stop at every moment from before the first question to after the merge. Not tried on an installed daemon or against GitHub. The graph engine guide describes the new behavior, and the "Graph engine, first step" inventory entry names it. No stored format, wire message or setting changes. README is unchanged because the feature stays off.

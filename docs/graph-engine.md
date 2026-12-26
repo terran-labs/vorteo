@@ -75,7 +75,7 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
 - **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread. An existing thread has no such labels, so it gives [the step id from its brief](#a-step-done-by-an-existing-thread), and the record must say that this thread was asked to do that step.
-- **Among threads, only the one that started a run can pause, resume or stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop, Pause or Resume.
+- **Among threads, only the one that started a run can pause, resume or stop it.** That thread, and the threads doing its steps, can look at it. Internal daemon services can also start threadless runs through `startServiceRun` (not offered to agent tools) with explicit command authority; only that owning service or the owner in the app can pause, resume or stop such a run. A threadless run routes owner questions to an optional configured thread, or stops cleanly if no question thread exists. The record keeps who pressed Stop, Pause or Resume.
 - **What could not be made is made again**, after five seconds, then at longer waits, five times in a row. Once it is made, the next failure starts from five seconds again. A stop that failed after a step ran out of time is made again the same way. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
 - **Before a shutdown, `close` stops the ports watching.** A thread that closes because the daemon is stopping is not a failed step.
@@ -95,7 +95,7 @@ A paused run stays where it is until Resume. `control_graph_run` pauses, resumes
 - **A step by an existing thread goes on when its brief is in that thread's queue.** The brief stays there, and the thread may take it. Its time limit and reminders stand still, as for an agent step. A brief or a reminder not yet in the queue is held back until Resume, up to the moment the queue writes it down.
 - **A wait goes on looking**, because it only watches. Time spent paused does not count toward its time limit, also across a daemon restart. A wait for a number of minutes, or until a moment, goes by real time and passes when that comes.
 - **A paused run is passed over for a turn.** A step that waits to be the only one with a profile or a thread lets others go before it, and has its place back at Resume. A step that already has the turn keeps it.
-- **The record says who did it.** The moves are `paused` and `resumed`, each with `by`: `{ "kind": "thread", "agentId": "…" }` for the thread that started the run, or `{ "kind": "owner" }` for the owner in the app. The last of the two moves says whether the run is paused. No screen offers the buttons yet; `pauseRun` and `resumeRun` on the run service take either.
+- **The record says who did it.** The moves are `paused` and `resumed`, each with `by`: `{ "kind": "thread", "agentId": "…" }` for the thread that started the run, `{ "kind": "service", "service": "…" }` for the daemon service that started a threadless run, or `{ "kind": "owner" }` for the owner in the app. The last of the two moves says whether the run is paused. No screen offers the buttons yet; `pauseRun` and `resumeRun` on the run service take any of the three.
 - **Pausing a paused run, or resuming one that is not paused, changes nothing** and the reply says so. A run that has ended or is being stopped refuses both.
 
 ## What an app can see
@@ -191,7 +191,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
 - **A command step can start again by itself.** `retries` gives the number of extra starts after "failed" before that outcome counts. Each start has its own ticket and its own directory. "timed out" is never retried.
 - **A wait looks once a minute until its signal arrives.** It writes down when it began, and the repository and commit it is about, so a daemon restart carries on the same wait. Its time limit is real time, and time the daemon was down counts, but [time the run was paused](#pause-and-resume) does not. Without a limit it can wait for good.
-- **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
+- **Your questions arrive on the thread that started the run** (or on `questionAgentId` for a service-owned run; a threadless run without one stops cleanly instead of asking), asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
 - **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, a turn it began just then is stopped, and nothing more is tried. The step fails with the last refusal, and you are asked.
 - **A step told to use a different account from another step fails when that cannot be made certain.**
 - **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
@@ -218,18 +218,19 @@ Limits: a thread whose queue is paused never gets the brief, and the step waits 
 
 ### What a wait can wait for
 
-The target of a wait is fixed text in the graph. The save checks refuse one that cannot be looked up.
+The target of a wait can be fixed text or reference named values given by earlier steps (or an enclosing For each entry alias) with `{name}`. The save checks refuse unknown value references (`C15`) and targets or templates that cannot be looked up (`T6`).
 
-| Signal                | Target                                                                                       | Passes when               | Fails when                        |
-| --------------------- | -------------------------------------------------------------------------------------------- | ------------------------- | --------------------------------- |
-| `time`                | Minutes from the start of the step, such as `30`, or a moment such as `2026-12-25T09:00:00Z` | The time comes            | Never                             |
-| `pull-request-merged` | `12`, `#12`, `owner/name#12` or the address on github.com                                    | It is merged              | It is closed without a merge      |
-| `pull-request-closed` | As above                                                                                     | It is closed or merged    | Never                             |
-| `workflow-run`        | A workflow's file name, such as `ci.yml`                                                     | The newest run succeeds   | The newest run ends any other way |
-| `named-checks`        | Names of checks, one on each line                                                            | Every one passes or skips | One finishes without passing      |
+| Signal                | Target                                                                                                 | Passes when               | Fails when                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------- | --------------------------------- |
+| `time`                | Minutes from the start of the step, such as `30`, a moment such as `2026-12-25T09:00:00Z`, or `{name}` | The time comes            | Never                             |
+| `pull-request-merged` | `12`, `#12`, `owner/name#12`, the address on github.com, or a template such as `{pr}` or `#{pr}`       | It is merged              | It is closed without a merge      |
+| `pull-request-closed` | As above                                                                                               | It is closed or merged    | Never                             |
+| `workflow-run`        | A workflow's file name such as `ci.yml`, optionally pinned to a commit with `@<sha>` or `@{name}`      | The newest run succeeds   | The newest run ends any other way |
+| `named-checks`        | Names of checks, one on each line (or `{list}`), optionally with an `@<sha>` or `@{name}` commit line  | Every one passes or skips | One finishes without passing      |
 
-- **A workflow and named checks are read for one commit**: the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
-- **A pull request without a repository is one of the run's own.** That is the repository `origin` named when the wait started, on github.com only. A later change of `origin` does not move the wait.
+- **A workflow and named checks are read for one commit**: either the commit named with `@<sha>` / `@{name}` or the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
+- **A pull request without a repository is one of the run's own.** That is the repository `origin` named when the wait started, on github.com only. A later change of `origin` does not move the wait. A repository resolved from a named value must match the run's own repository; an empty, malformed or out-of-repo runtime value fails the step cleanly before anything is polled.
+- **The resolved target is written down once when the wait starts**, beside the start time, repository and commit, so a daemon restart waits on the exact same pull request, workflow or commit.
 - **A time and a limit that have both passed go by which came first**, also when nobody looked in between, as after a daemon restart. A signal on GitHub that arrived while nobody looked counts, even when the limit has ended as well.
 - **Something that is not on GitHub fails the step.** GitHub not answering does not, until it has lasted an hour.
 - **A wait reads GitHub with the Host's own sign-in.** It is a command step, so the thread that starts the run must run commands freely, as for a check.
@@ -265,7 +266,7 @@ Two more things to settle when it is built, because such a command must never be
 | Practice log    | `runs/practice/log.ts`                | What was seen and concluded, one line per entry                                  |
 | Report          | `runs/practice/report.ts`             | Counts matches in a row, and which ways the matched issues went                  |
 
-- **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No doer exists for an action, so starting a run is refused and names the steps.
+- **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No run has a doer for an action, so starting one is refused and names the steps. See [Factory's own steps](#factorys-own-steps).
 - **One Repeat holds every reason to go back** from Build to Merge. A Repeat inside another counts afresh when the outer one starts again, while Factory counts send-backs over the whole life of an issue. "Sent back too often" is therefore an outcome that Factory reports.
 - **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
 - **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
@@ -325,6 +326,35 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 - **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.
 - **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared. That is written into the log as soon as everything seen before it is, so a restart does not hide it. What was missed before the issue was claimed does not matter. When the log cannot be written, it is tried again the next time anything is seen or a report is asked for. Two things are not known after a restart: what was still waiting when the daemon stopped, and what could not be written until then.
 - **200 issues are kept for each project.** Those with the oldest results make room. The last difference that speaks against a graph always stays, or the matches before it would count again.
+
+## Factory's own steps
+
+**Status: built and tested with made-up issues, and connected to nothing.** `factory/lean/graph-live/` can do the six action steps of `factory-one-issue`. No run uses it, Factory works as before, and `start_graph_run` still refuses the graph.
+
+| Step                | What it asks Factory                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Clear to build      | The plan is the one handed on, touches no protected file, was judged if it must be, and overlaps no build                 |
+| Checks              | A Reviewer may read the commit                                                                                            |
+| Checks after review | Every check of the commit passed, with the owner's own commands and the heavy checks                                      |
+| Sensitive files     | Which changed files the owner's `sensitivePaths` cover                                                                    |
+| Existing tests      | Which existing tests the pull request edits, removes or renames, by the same rule as practice mode                        |
+| Merge               | Factory's merge gate evaluates and merges. The step says "merged" only for a merge that the gate confirmed for its commit |
+
+- **No rule is written twice.** The rules that were private to Factory's runtime are now functions that both use (`plan-rules.ts`, `pull-checks.ts`), and the merge gate is passed in.
+- **Every step after Build is about one commit:** the one that last passed "Checks". The doer reads it from the run's record, where only the doer writes it, so nothing an agent says moves it. When the pull request stands at another commit, the step is "out of date".
+- **A step waits where Factory would wait:** while the issue is on hold or blocked, a check is at work, another issue builds the same files or GitHub's merge queue has it. It looks again every minute. After an hour without any answer from GitHub or Factory the step has failed, also when a question was never answered at all. The clock decides that, so an answer that arrives later is not taken even when the computer slept and no timer ran.
+- **A step's time limit is checked before each look, during it, and once more right before a merge.** After that no merge is begun, even when the gate approves one just then. A pause moves the limit, so the run is asked for it each time, and the answer to the newest question counts, whichever comes last. An answer from GitHub or Factory that comes after the time is not taken, unless the run says then that there is time left. When the run cannot say, the last limit it gave still counts, and the step looks again after a minute. When the end of the time cannot be written down, only that is tried again.
+- **A merge the gate refuses is never "merged".** The step fails with the gate's own words, or waits while GitHub is not done. After a restart it asks the gate to confirm a merge that is already there and never makes it twice.
+- **Stop and shutdown give up every open question, and wait only for a merge.** Nothing is begun or reported after them, and an answer that comes late is dropped. A merge that was handed to the gate goes on to its end, also past the step's time limit, and every stop or shutdown waits for it.
+
+What the live path still needs:
+
+- **"Clear" reserves nothing.** Whoever starts the build must write Factory's go, and check for overlap again in the same change.
+- **The gate believes only Factory's record.** The plan, its approval, the review, the security review and the acceptance must be written there, as Factory's own passes do.
+- **"Sensitive files" and "Existing tests" have no "out of date"** in version 1 of the graph. A commit that arrives just then asks you. A second version should send both back to Build.
+- **A merge conflict asks you.** The gate refuses it, the step fails, and version 1 has no way back to Build from there.
+- **A clean rebase is "out of date".** Factory carries the approvals over to the new commit; the graph builds and reviews again.
+- **One of the owner's commands that failed looks like one still at work**, as it does to Factory's passes, so the step waits. Give the step a time limit, or let the runtime tell the two apart.
 
 ## Drills
 
@@ -395,7 +425,7 @@ The setting is `daemon.hideFinishedHelpers` in the Host's configuration file, re
 - **An older daemon cannot read a run that names a work item, one that lost its claim, or one that was ever paused.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
 - **An older daemon reports a run you or a thread stopped as damaged.** Stop now records who pressed it, and the older format refuses the field. Nothing in it is started again. If the daemon was replaced after Stop was recorded and before the run's threads were stopped, the older daemon does not stop them either, so let every Stop finish before a rollback. A run stopped before this change reads as before.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
-- **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
+- **A For each entry is read by dynamic signal waits and save-checked there.** No other structured step field reads it yet.
 
 ## Decisions
 
@@ -433,7 +463,8 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 | `claim-signature.ts`                         | Signs a claim, checks a signature, and reads the list of keys once for each claim              |
 | `git-refs.ts`                                | Claims as Git refs, and the one push that moves a claim and a branch together                  |
 | `job-claims.ts`                              | Claims on jobs such as merge, release and intake, under `refs/vorteo/jobs/<name>`              |
-| `lean-guard.ts`                              | Says when Lean Factory and a run would share an issue on one Host. Nothing calls it yet        |
+| `lean-guard.ts`                              | Says when Lean Factory and a run would share an issue on one Host                              |
+| `host-claims.ts`                             | Caches per-repository claim stores and serializes `lean-guard` with claim holds on this Host   |
 | `work-claims.ts`                             | What a run needs from any kind of claim                                                        |
 | `elapsed-clock.ts`                           | The clock that nobody can set and that counts sleep. Which one that is depends on the system   |
 | `run-locks.ts`                               | Holds the claims of this daemon's runs, renews them on a timer, and says when one is lost      |
@@ -488,7 +519,7 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 
 No Host supplies claims today, so none of this can go wrong yet. Each must be settled first.
 
-- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `lean-guard.ts` holds the two decisions: whether a run may be given a claim on an item, and whether Lean may be turned on for a repository. Jobs are not affected. **Neither is wired.** Still to do:
+- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `host-claims.ts` now wires `lean-guard.ts` into `runs/service.ts`, `runs/daemon/open.ts`, `bootstrap.ts` and `factory/project/service.ts` under one Host guard turn: `claimsFor` caches one store per repository and kind, checks `whyRunMayNotClaim` on take, renew (including restart recovery), check and push while always allowing release, tracks held and recorded issue claims, and `guardLeanTurnOn` checks `whyLeanMayNotTurnOn` before Lean records itself enabled. Remaining before live Host claims supply Git refs:
   - `claimsFor` must refuse with the first one's reason when a claim is taken. It must still answer for claims a run already holds, or the run could not give them back.
   - The first must also be asked at daemon start, when the configuration changes and when a run is resumed. Lean may have come on in between.
   - Turning Lean on for a repository must ask the second and be refused with its reason.
@@ -533,7 +564,7 @@ Planned. Estimates are the author's, not measured.
 | 3         | A whole saved graph runs, including questions, Stop and Pause      | 50–70 hours |
 | 4         | Cleanup at 24 hours                                                | 6–10 hours  |
 | 5         | Factory's issue path on graphs in practice mode                    | 40–60 hours |
-| 6         | Factory's issue path live on graphs                                | 20–30 hours |
+| 6         | Factory's issue path live on graphs. Its own steps are built       | 20–30 hours |
 | 7         | Vorteo's delivery graph                                            | 30–45 hours |
 | 8         | Releases on the engine                                             | 40–60 hours |
 

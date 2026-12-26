@@ -183,15 +183,16 @@ export function createThreadHost({
 
     createThread({ parentAgentId, profileId, title, directory, labels, avoidProvider }) {
       return sayingNoRoom(async () => {
-        const parent = await load(parentAgentId);
+        const parent = parentAgentId === null ? null : await load(parentAgentId);
         const input: StepThreadInput = {
           kind: "mcp",
-          callerAgentId: parentAgentId,
+          ...(parentAgentId === null ? {} : { callerAgentId: parentAgentId }),
           profileId,
           title,
           cwd: directory,
-          workspaceId: parent.workspaceId,
-          labels: { ...labels, [PARENT_SERVER_ID_LABEL]: serverId },
+          ...(parent ? { workspaceId: parent.workspaceId } : {}),
+          labels:
+            parentAgentId === null ? labels : { ...labels, [PARENT_SERVER_ID_LABEL]: serverId },
           notifyOnFinish: false,
           ...(avoidProvider === null ? {} : { avoidProvider }),
         };

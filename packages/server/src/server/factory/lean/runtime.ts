@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { matchesGlob } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { claimMarker, FactoryGitHubError } from "../project/claims.js";
@@ -45,6 +44,8 @@ import {
 import { createLeanGitHub, type LeanGitHubFacts, type LeanGitHubOptions } from "./github.js";
 import { GitHubWriteBudgetExceeded } from "./github-write-budget.js";
 import { deriveStages, type IssueLedger } from "./issue-state.js";
+import { PLAN_REVIEW_LABEL, overlappingBuild, sameFiles, sensitiveFiles } from "./plan-rules.js";
+import { checksWithRecipe, type VerifiedHostedChecks } from "./pull-checks.js";
 import { allowsMachineAction, resolveMachineRoles } from "./machines/roles.js";
 import type { ObservedSubmissionOptions } from "./machines/observed-submission.js";
 import type { ClaimSnapshot } from "./machines/claims.js";
@@ -73,6 +74,7 @@ import {
 import {
   activeIssueHold,
   isIssueJudgment,
+  isOnHold,
   judgmentReceipt,
   matchesIssueJudgment,
   recordIssueJudgment,
@@ -443,11 +445,6 @@ type SecuritySubject = Pick<
   "key" | "headSha" | "sensitivePaths" | "builder" | "primaryReviewer"
 >;
 
-interface VerifiedHostedChecks {
-  hosted: "passing" | "absent";
-  configCommit: string;
-}
-
 class SecondaryRecoveryRefusal extends Error {}
 
 const fullHead = z.string().regex(/^[a-f0-9]{40}$/);
@@ -664,10 +661,6 @@ export async function reattachPlanBlockedRunners(
   if (!verified)
     return `Factory could not verify every saved runner and its original worktree. ${blocked}`;
   return `Factory reattached the saved runner on the original claim. ${blocked}`;
-}
-
-function sameFiles(left: readonly string[], right: readonly string[]): boolean {
-  return isDeepStrictEqual([...left].sort(), [...right].sort());
 }
 
 export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOperationGroup) {
@@ -1118,16 +1111,6 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       : null;
   }
 
-  function checksWithRecipe(
-    checks: PullFacts["checks"],
-    verified: VerifiedHostedChecks | null,
-  ): PullFacts["checks"] {
-    if (checks === "failing") return "failing";
-    if (!verified) return "pending";
-    if (checks === "pending" && verified.hosted !== "absent") return "pending";
-    return "passing";
-  }
-
   async function readyProofTarget(head: string) {
     const facts = await adapter.readFacts([issue]);
     const pull = issuePull(facts);
@@ -1161,7 +1144,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
   async function sensitive(files: readonly string[]): Promise<string[]> {
     const { config } = await options.context();
     const patterns = z.array(z.string()).parse(config?.sensitivePaths ?? []);
-    return files.filter((file) => patterns.some((pattern) => matchesGlob(file, pattern)));
+    return sensitiveFiles(files, patterns);
   }
 
   async function securitySubject(head: string, matches: string[]): Promise<SecuritySubject | null> {
@@ -2316,7 +2299,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       entry?.trust.trusted &&
       entry.labels.includes("factory:ready") &&
       !entry.labels.includes("factory:blocked") &&
-      !entry.labels.includes("factory:needs-plan-review") &&
+      !entry.labels.includes(PLAN_REVIEW_LABEL) &&
       !(await sensitive(posted.files)).length,
     );
   }
@@ -2639,7 +2622,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     const facts = await adapter.readFacts([issue]);
     return (
       facts.issues.some(
-        (entry) => entry.number === issue && entry.labels.includes("factory:needs-plan-review"),
+        (entry) => entry.number === issue && entry.labels.includes(PLAN_REVIEW_LABEL),
       ) || (await sensitive(event.files)).length > 0
     );
   }
@@ -3022,11 +3005,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
   }
 
   async function pendingOwnerDecision(): Promise<boolean> {
-    const data = await ledger();
-    if (activeIssueHold(data, issue, now())) return true;
-    return data.escalations.some(
-      (entry) => entry.answeredAt === null && entry.blocksIssues.includes(issue),
-    );
+    return isOnHold(await ledger(), issue, now());
   }
 
   function currentStage(facts: LeanGitHubFacts, data: RuntimeLedger) {
@@ -3260,12 +3239,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
   ): Promise<void> {
     const posted = facts.issues.find((entry) => entry.number === issue)?.plan;
     if (!posted || !sameFiles(action.files, posted.files)) return;
-    const before = await ledger();
-    const overlaps = Object.values(before.leases).find((lease) => {
-      if (lease.issue === issue || lease.released || lease.installation !== here) return false;
-      const other = before.runtimeGo?.[lease.issue]?.plan;
-      return other?.files.some((file) => posted.files.includes(file));
-    });
+    const overlaps = overlappingBuild(await ledger(), { issue, here, files: posted.files });
     if (overlaps) {
       await operations.router.route({
         kind: "overlap-stuck",

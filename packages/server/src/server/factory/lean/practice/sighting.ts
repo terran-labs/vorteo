@@ -1,7 +1,7 @@
-import { matchesGlob } from "node:path";
 import type { IssueJudgmentLedger } from "../issue-judgment.js";
-import type { IssueLedger } from "../issue-state.js";
+import { pullOf, type IssueLedger } from "../issue-state.js";
 import type { MergeIntent } from "../merge-gate.js";
+import { planNeedsJudgment, sensitiveFiles } from "../plan-rules.js";
 import type { SecurityReviewEvidence } from "../review-evidence.js";
 import type {
   Acceptance,
@@ -109,10 +109,6 @@ function currentBuilder(ledger: LeanLedger, issue: number): string | null {
   return (atWork ?? builders.at(-1))?.agentId ?? null;
 }
 
-function sensitiveFiles(files: readonly string[], patterns: readonly string[]): string[] {
-  return files.filter((file) => patterns.some((pattern) => matchesGlob(file, pattern)));
-}
-
 function plansSeen(
   { issue, ledger, sensitivePaths }: PassInput,
   admission: AdmissionFacts | undefined,
@@ -126,14 +122,13 @@ function plansSeen(
     buildsPlan: go ? planId(go.plan) : null,
   };
   if (!admission || !plan) return { plan: null, ...ids };
-  const needsJudgment =
-    admission.labels.includes("factory:needs-plan-review") ||
-    sensitiveFiles(plan.files, sensitivePaths).length > 0;
+  const { labels } = admission;
+  const needsJudgment = planNeedsJudgment({ labels, files: plan.files, sensitivePaths });
   return { plan: { id: planId(plan), files: [...plan.files], needsJudgment }, ...ids };
 }
 
 function pullSeen({ facts, sensitivePaths }: PassInput, lease: Lease | undefined): SeenPull | null {
-  const pull = facts.pulls.find((entry) => entry.sameRepo && entry.branch === lease?.branch);
+  const pull = pullOf(facts, lease);
   if (!pull) return null;
   return {
     head: pull.head,

@@ -31,6 +31,8 @@ import {
 import {
   isPaused,
   plannedFileSchema,
+  starterAgentIdOf,
+  starterServiceOf,
   threadOfLink,
   whenGoneOnFor,
   whyTooManyPlannedFiles,
@@ -68,10 +70,11 @@ import {
 } from "./ports/step-queue.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
 import { elapsedMs } from "./locks/elapsed-clock.js";
+import { createHostWorkClaims, type GuardLeanTurnOnResult } from "./locks/host-claims.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
-import type { WorkItem } from "./locks/work-item.js";
+import { workItemKey, type WorkItem } from "./locks/work-item.js";
 import { countRuns } from "./view/graph-statistics.js";
 import {
   damagedRun,
@@ -143,6 +146,12 @@ export interface RunServiceOptions {
    */
   claimsFor?: (item: WorkItem) => WorkClaims | null;
   /**
+   * Whether Lean Factory is on for this repository on this Host (active, paused, rehearsing,
+   * dry-run, or still releasing its claims). Serialized with run claim acquisition and Lean
+   * turn-on through `guardLeanTurnOn`.
+   */
+  isLeanOn?: (repository: string) => Promise<boolean> | boolean;
+  /**
    * Says whether other work under way plans to change the same files. Asked before a run that
    * names a work item and its planned files takes its lock. Left out, nothing is known to overlap.
    */
@@ -190,6 +199,31 @@ export interface StartRunInput {
    * Paths from the repository's root that the run plans to change. Kept only with a work item, and
    * then more than `whyTooManyPlannedFiles` allows is refused, never cut short.
    */
+  expectedFiles?: string[];
+}
+
+/**
+ * Starts a graph run owned by an internal daemon service (such as live Factory) with no calling
+ * chat thread. Never exposed through agent tools; command authority stays explicit and defaults
+ * to false.
+ */
+export interface StartServiceRunInput {
+  /** Internal daemon service that owns this run (for example "lean-factory"). */
+  service: string;
+  graphId: string;
+  graphVersion: number;
+  request: string;
+  /** The same service and key always name the same run. */
+  runKey: string;
+  /** Full path to work in. Resolved via realpath before the run starts. */
+  directory: string;
+  /** Optional root directory that `directory` must stay inside after following symlinks. */
+  allowedRootDirectory?: string;
+  /** Explicit authority to run check/wait commands. Defaults to false. */
+  runsCommandsFreely?: boolean;
+  /** Optional existing thread on this Host where owner questions for this run are asked. */
+  questionAgentId?: string;
+  workItem?: WorkItem;
   expectedFiles?: string[];
 }
 
@@ -257,6 +291,8 @@ export interface RunService {
   /** Counted from the records of its runs each time. Nothing about it is stored. */
   graphStatistics(graphId: string): Promise<GraphStatistics>;
   startRun(input: StartRunInput): Promise<StartRunVerdict>;
+  /** Internal daemon services only: starts a threadless run with explicit capability flags. */
+  startServiceRun(input: StartServiceRunInput): Promise<StartRunVerdict>;
   /** Null when the caller did not start the run and does no step of it. */
   viewRun(runId: string, caller: StepThread): Promise<RunView | null>;
   /** The owner may stop any run, and a thread only the runs it started. */
@@ -276,6 +312,16 @@ export interface RunService {
   pauseRun(runId: string, by: PressedBy): Promise<PauseVerdict>;
   resumeRun(runId: string, by: PressedBy): Promise<PauseVerdict>;
   finishStep(thread: StepThread, finish: StepFinish): Promise<StepFinishVerdict>;
+  /**
+   * Serializes turning Lean Factory on for a repository against graph runs taking or holding
+   * issue claims on this Host. Refuses if any run holds or is taking an issue claim for it.
+   */
+  guardLeanTurnOn<T>(
+    repository: string,
+    turnOn: () => Promise<T>,
+  ): Promise<GuardLeanTurnOnResult<T>>;
+  /** Work items currently held (or provisionally taking) by runs on this Host. */
+  heldWorkItems(): Promise<WorkItem[]>;
   /** After a daemon start: carries on every run that had not ended. Never throws. */
   recover(): Promise<void>;
   /** Before a daemon shutdown. Runs carry on from their records at the next start. */
@@ -300,16 +346,25 @@ const SHUTTING_DOWN = "Vorteo is shutting down. Try again once it is back.";
 /** How long to wait before asking again whether a run still holds its lock. */
 const ASK_CLAIM_AGAIN_MS = 5 * 60_000;
 
+interface StartAuthority {
+  hasStarterThread: boolean;
+  runsCommandsFreely: boolean;
+  maySendMessages: boolean;
+  workItem?: WorkItem;
+  expectedFiles?: string[];
+}
+
 /** Why this caller may not start this graph as asked. Null when it may. */
-function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
+function whyNotStart(graph: SavedGraph, input: StartAuthority): string | null {
   const { workItem, expectedFiles = [] } = input;
   const unplanned = expectedFiles.find((file) => !plannedFileSchema.safeParse(file).success);
   if (unplanned !== undefined) return `"${unplanned}" is not a path from the repository's root.`;
   const tooMany = workItem ? whyTooManyPlannedFiles(expectedFiles) : null;
   if (tooMany) return tooMany;
   const commands = commandSteps(graph);
-  if (commands.length && !input.callerRunsCommandsFreely) {
-    return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
+  if (commands.length && !input.runsCommandsFreely) {
+    const subject = input.hasStarterThread ? "this thread" : "this service run";
+    return `These steps run commands, which ${subject} may not do without being asked: ${commands.join(", ")}.`;
   }
   // Running any command without being asked is not enough here: a change command reaches outside
   // the run's directory, and only the owner's approval of the graph itself may allow that.
@@ -318,8 +373,13 @@ function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
     return `These steps run a change command, which needs the owner's approval of the graph. This Vorteo cannot ask for that yet: ${changes.join(", ")}.`;
   }
   const borrowing = borrowingSteps(graph);
-  if (borrowing.length && !input.callerMaySendMessages) {
-    return `An existing thread does these steps, and this thread may not send messages to other threads: ${borrowing.join(", ")}.`;
+  if (borrowing.length) {
+    if (!input.hasStarterThread) {
+      return `A service-owned run has no starting thread and cannot borrow an existing thread: ${borrowing.join(", ")}.`;
+    }
+    if (!input.maySendMessages) {
+      return `An existing thread does these steps, and this thread may not send messages to other threads: ${borrowing.join(", ")}.`;
+    }
   }
   const undoable = stepsWithoutDoer(graph);
   if (undoable.length) return `This Vorteo cannot yet do these steps: ${undoable.join(", ")}.`;
@@ -355,6 +415,37 @@ function runIdFor(callerAgentId: string, runKey: string): string {
   return `run-${digest.slice(0, 32)}`;
 }
 
+function runIdForService(service: string, runKey: string): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([service, runKey]))
+    .digest("hex");
+  return `run-svc-${digest.slice(0, 32)}`;
+}
+
+async function resolveServiceDirectory(
+  directory: string,
+  allowedRootDirectory?: string,
+): Promise<{ ok: true; directory: string } | { ok: false; reason: string }> {
+  if (!path.isAbsolute(directory)) {
+    return { ok: false, reason: "The directory must be a full path." };
+  }
+  if (allowedRootDirectory !== undefined) {
+    if (!path.isAbsolute(allowedRootDirectory)) {
+      return { ok: false, reason: "The allowed root directory must be a full path." };
+    }
+    const resolved = await pathInside(directory, allowedRootDirectory);
+    if (resolved === null) {
+      return { ok: false, reason: "A run must work inside its allowed root directory." };
+    }
+    return { ok: true, directory: resolved };
+  }
+  try {
+    return { ok: true, directory: await realpath(directory) };
+  } catch {
+    return { ok: false, reason: "The run's directory does not exist or cannot be read." };
+  }
+}
+
 /**
  * The directory as the disk has it, when it is inside the parent as the disk has that. Null
  * otherwise. The run keeps this path, so a link changed later cannot lead it outside.
@@ -362,7 +453,11 @@ function runIdFor(callerAgentId: string, runKey: string): string {
 async function pathInside(directory: string, parent: string): Promise<string | null> {
   try {
     const [inner, outer] = await Promise.all([realpath(directory), realpath(parent)]);
-    return inner === outer || inner.startsWith(outer + path.sep) ? inner : null;
+    const relative = path.relative(outer, inner);
+    return relative === "" ||
+      (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+      ? inner
+      : null;
   } catch {
     // A directory that does not exist, or cannot be read, is inside nothing.
     return null;
@@ -409,7 +504,7 @@ export function createRunService(options: RunServiceOptions): RunService {
    */
   const holding = new Set<string>();
   /** Start calls under way for a run that takes a lock, so the same call made twice is one. */
-  const startingRuns = new Map<string, Promise<StartRunVerdict>>();
+  const startingRuns = new Map<string, Promise<void>>();
   const listeners = new Set<(runId: string) => void>();
   const changed = (runId: string): void => {
     for (const listener of listeners) listener(runId);
@@ -443,6 +538,8 @@ export function createRunService(options: RunServiceOptions): RunService {
   };
   /** Runs that ended with no step left to stop. They have no place in the queue again. */
   const over = new Set<string>();
+  /** Runs whose work-item claim has been confirmed released in this process. */
+  const releasedClaims = new Set<string>();
   /**
    * What `hasBegun` said of a start when this daemon first saw it. A start this daemon makes is not
    * asked about again: the queue remembers who has the turn until the tie is written down.
@@ -494,8 +591,45 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
   };
   const outside = options.outside(report, records.stepDirectory, facts);
-  const locks = createRunLocks({
+  async function recordedIssueItems(): Promise<WorkItem[]> {
+    const { starts, damaged } = await records.listStarts();
+    if (damaged.length) {
+      throw new Error(
+        `Run start records are damaged (${damaged.map((item) => item.runId).join(", ")}).`,
+      );
+    }
+    const items: WorkItem[] = [];
+    const nowMs = now().getTime();
+    for (const start of starts) {
+      if (start.workItem?.kind !== "issue" || releasedClaims.has(start.runId)) continue;
+      try {
+        const { moves } = await records.read(start.runId);
+        const ended = moves.findLast((move) => move.move === "ended");
+        if (!ended) {
+          items.push(start.workItem);
+          continue;
+        }
+        const endedAt = Date.parse(ended.at);
+        // After a crash between writing "ended" and releasing the claim, keep protecting the
+        // issue until recovery confirms release or the claim's TTL runs out.
+        if (!Number.isFinite(endedAt) || nowMs - endedAt < CLAIM_TTL_MS) {
+          items.push(start.workItem);
+        }
+      } catch {
+        // A damaged move log may still have a live claim on GitHub, so keep Lean off it.
+        items.push(start.workItem);
+      }
+    }
+    return items;
+  }
+  const hostClaims = createHostWorkClaims({
     claimsFor: options.claimsFor ?? (() => null),
+    isLeanOn: options.isLeanOn ?? (() => false),
+    now,
+    recordedIssueItems,
+  });
+  const locks = createRunLocks({
+    claimsFor: hostClaims.claimsFor,
     now,
     elapsedMs: elapsed,
     onLost(claim) {
@@ -530,7 +664,10 @@ export function createRunService(options: RunServiceOptions): RunService {
           holding.delete(run.runId);
           clock.setPaused(run.runId, false);
           const claim = claimOf(run);
-          if (claim) await locks.release(claim);
+          if (claim) {
+            await locks.release(claim);
+            releasedClaims.add(run.runId);
+          }
         }
       },
     },
@@ -756,26 +893,20 @@ export function createRunService(options: RunServiceOptions): RunService {
     else await runs.loseClaim(runId);
   }
 
-  /** The same start call made twice at once is one start, so only one of them takes the lock. */
-  function startHolding(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
-    const { runId } = claim;
-    const pending = startingRuns.get(runId);
-    if (pending) {
-      return pending.then((verdict) =>
-        verdict.kind === "started" ? { kind: "already", runId } : verdict,
-      );
+  async function startUnclaimed(start: RunStart): Promise<StartRunVerdict> {
+    if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+    try {
+      await runs.start(start);
+    } catch (error) {
+      if (error instanceof RunAlreadyExistsError) return { kind: "already", runId: start.runId };
+      throw error;
     }
-    const work = takeAndStart(start, claim);
-    startingRuns.set(runId, work);
-    const clear = (): void => {
-      if (startingRuns.get(runId) === work) startingRuns.delete(runId);
-    };
-    void work.then(clear, clear);
-    return work;
+    return { kind: "started", runId: start.runId, graphVersion: start.graph.version };
   }
 
   async function takeAndStart(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
     const { runId } = claim;
+    if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
     // Before the lock is asked for: a repeated call must not take a lock for a run that ended.
     if (await runExists(runId)) return { kind: "already", runId };
     const refusal = await takeClaim(claim, start.expectedFiles ?? []);
@@ -783,9 +914,9 @@ export function createRunService(options: RunServiceOptions): RunService {
     try {
       await runs.start(start);
     } catch (error) {
-      // A run that is at work under this id holds this same claim, so it keeps it. In every
-      // other case the claim taken here has no run, and is given back.
-      const live = error instanceof RunAlreadyExistsError && (await isAtWork(runId));
+      // Only keep the claim if the existing live run actually owns this exact work item.
+      const live =
+        error instanceof RunAlreadyExistsError && (await isLiveWithClaim(runId, claim.item));
       if (!live) {
         holding.delete(runId);
         await locks.release(claim).catch((problem: unknown) => {
@@ -843,24 +974,51 @@ export function createRunService(options: RunServiceOptions): RunService {
     return openToShow(start);
   }
 
-  /** Whether the run can be read and has not ended. */
-  async function isAtWork(runId: string): Promise<boolean> {
+  /** Whether the run can be read, has not ended, and owns this exact work item. */
+  async function isLiveWithClaim(runId: string, item: WorkItem): Promise<boolean> {
     try {
       const { start, moves } = await records.read(runId);
+      if (!start.workItem || workItemKey(start.workItem) !== workItemKey(item)) return false;
       return decide(await graphs.load(start.graph.id, start.graph.version), moves).ended === null;
     } catch {
       return false;
     }
   }
 
-  /** Why this caller may not pause or resume the run. Null when it may. */
-  async function whyNotPause(runId: string, by: PressedBy): Promise<string | null> {
+  /** Why this caller may not control (pause, resume, or stop) the run. Null when it may. */
+  async function whyNotControl(
+    runId: string,
+    by: PressedBy,
+    action: "pause or resume" | "stop",
+  ): Promise<string | null> {
     if (closed) return SHUTTING_DOWN;
     const record = await readRun(runId);
-    if (by.kind === "thread" && record?.start.startedBy.agentId !== by.agentId) {
-      return "Only the thread that started a run can pause or resume it.";
+    if (by.kind === "thread" && (!record || starterAgentIdOf(record.start) !== by.agentId)) {
+      return `Only the thread that started a run can ${action} it.`;
+    }
+    if (by.kind === "service" && (!record || starterServiceOf(record.start) !== by.service)) {
+      return `Only the service that started a run can ${action} it.`;
     }
     return record ? null : "This run no longer exists.";
+  }
+
+  /** Every start for the same run id runs one at a time, whether or not it names a work item. */
+  function launchRun(start: RunStart): Promise<StartRunVerdict> {
+    const { runId } = start;
+    const previous = startingRuns.get(runId) ?? Promise.resolve();
+    const work = previous.then(() =>
+      start.workItem ? takeAndStart(start, { runId, item: start.workItem }) : startUnclaimed(start),
+    );
+    const tail = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    startingRuns.set(runId, tail);
+    void tail.then(() => {
+      if (startingRuns.get(runId) === tail) startingRuns.delete(runId);
+      return undefined;
+    });
+    return work;
   }
 
   return {
@@ -905,11 +1063,17 @@ export function createRunService(options: RunServiceOptions): RunService {
           reason: `No graph is saved as "${graphId}" version ${graphVersion}.`,
         };
       }
-      const reason = whyNotStart(graph, input);
+      const reason = whyNotStart(graph, {
+        hasStarterThread: true,
+        runsCommandsFreely: input.callerRunsCommandsFreely,
+        maySendMessages: input.callerMaySendMessages,
+        workItem: input.workItem,
+        expectedFiles: input.expectedFiles,
+      });
       if (reason) return { kind: "refused", reason };
       const runId = runIdFor(callerAgentId, runKey);
-      // Planned files are kept only with a work item, which no Host can supply yet. A run
-      // without one is stored exactly as before, so an older daemon can still read it.
+      // Planned files are kept only with a work item. A run without one is stored exactly as
+      // before, so an older daemon can still read it.
       const { workItem, expectedFiles = [] } = input;
       const start: RunStart = {
         format: 1,
@@ -925,20 +1089,67 @@ export function createRunService(options: RunServiceOptions): RunService {
         ...(workItem ? { workItem } : {}),
         ...(workItem && expectedFiles.length ? { expectedFiles } : {}),
       };
-      if (workItem) return startHolding(start, { runId, item: workItem });
-      try {
-        await runs.start(start);
-      } catch (error) {
-        if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
-        throw error;
+      return launchRun(start);
+    },
+
+    async startServiceRun(input) {
+      const service = input.service.trim();
+      const { graphId, graphVersion, request, runKey, workItem } = input;
+      const expectedFiles = input.expectedFiles ?? [];
+      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+      if (!service || service.length > 120) {
+        return { kind: "refused", reason: "Name the daemon service that owns this run." };
       }
-      return { kind: "started", runId, graphVersion: graph.version };
+      if (!runKey.trim()) return { kind: "refused", reason: "Give the run a key." };
+      const questionAgentId = input.questionAgentId?.trim();
+      if (input.questionAgentId !== undefined && !questionAgentId) {
+        return {
+          kind: "refused",
+          reason: "Give a valid thread id for owner questions, or omit it.",
+        };
+      }
+      const checkedDir = await resolveServiceDirectory(input.directory, input.allowedRootDirectory);
+      if (!checkedDir.ok) return { kind: "refused", reason: checkedDir.reason };
+      const graph = await graphs.load(graphId, graphVersion).catch(() => null);
+      if (!graph) {
+        return {
+          kind: "refused",
+          reason: `No graph is saved as "${graphId}" version ${graphVersion}.`,
+        };
+      }
+      const reason = whyNotStart(graph, {
+        hasStarterThread: false,
+        runsCommandsFreely: input.runsCommandsFreely === true,
+        maySendMessages: false,
+        workItem,
+        expectedFiles,
+      });
+      if (reason) return { kind: "refused", reason };
+      const start: RunStart = {
+        format: 1,
+        runId: runIdForService(service, runKey),
+        startedAt: now().toISOString(),
+        request,
+        directory: checkedDir.directory,
+        fromCommit: null,
+        startedBy: {
+          kind: "service",
+          service,
+          ...(questionAgentId ? { questionAgentId } : {}),
+        },
+        inner: null,
+        graph: { id: graph.id, version: graph.version },
+        spendingLimitTokens: graph.spendingLimitTokens,
+        ...(workItem ? { workItem } : {}),
+        ...(workItem && expectedFiles.length ? { expectedFiles } : {}),
+      };
+      return launchRun(start);
     },
 
     async viewRun(runId, caller) {
       const record = await readRun(runId);
       if (!record) return null;
-      const startedIt = record.start.startedBy.agentId === caller.agentId;
+      const startedIt = starterAgentIdOf(record.start) === caller.agentId;
       // The record must know the thread. A label alone is not enough to look at a run.
       const doesAStep = record.moves.some(
         (move) => move.move === "started" && threadOfLink(move.link) === caller.agentId,
@@ -974,12 +1185,8 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
 
     async stopRun(runId, by) {
-      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      const record = await readRun(runId);
-      if (by.kind === "thread" && record?.start.startedBy.agentId !== by.agentId) {
-        return { kind: "refused", reason: "Only the thread that started a run can stop it." };
-      }
-      if (!record) return { kind: "refused", reason: "This run no longer exists." };
+      const reason = await whyNotControl(runId, by, "stop");
+      if (reason) return { kind: "refused", reason };
       await runs.stop(runId, by);
       return { kind: "stopping" };
     },
@@ -1021,12 +1228,12 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
 
     async pauseRun(runId, by) {
-      const reason = await whyNotPause(runId, by);
+      const reason = await whyNotControl(runId, by, "pause or resume");
       return reason ? { kind: "refused", reason } : runs.pause(runId, by);
     },
 
     async resumeRun(runId, by) {
-      const reason = await whyNotPause(runId, by);
+      const reason = await whyNotControl(runId, by, "pause or resume");
       return reason ? { kind: "refused", reason } : runs.resume(runId, by);
     },
 
@@ -1058,6 +1265,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       }
       return verdict;
     },
+
+    guardLeanTurnOn: hostClaims.guardLeanTurnOn,
+
+    heldWorkItems: hostClaims.heldWorkItems,
 
     async recover() {
       try {

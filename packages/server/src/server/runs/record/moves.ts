@@ -51,10 +51,11 @@ const troubleAnswer = z.discriminatedUnion("choice", [
 ]);
 export type TroubleAnswer = z.infer<typeof troubleAnswer>;
 
-/** Who pressed Stop, Pause or Resume: the owner in the app, or the thread that started the run. */
+/** Who pressed Stop, Pause or Resume: the owner, the starting thread, or the owning service. */
 const pressedBySchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("owner") }),
   z.strictObject({ kind: z.literal("thread"), agentId: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("service"), service: z.string().min(1).max(120) }),
 ]);
 export type PressedBy = z.infer<typeof pressedBySchema>;
 
@@ -209,8 +210,15 @@ export const runStartSchema = z.strictObject({
   request: z.string(),
   directory: z.string().min(1),
   fromCommit: z.string().nullable(),
-  /** The thread that started the run. Its questions reach You through that thread. */
-  startedBy: z.strictObject({ agentId: z.string().min(1) }),
+  /** The thread or internal daemon service that started the run. */
+  startedBy: z.union([
+    z.strictObject({ agentId: z.string().min(1) }),
+    z.strictObject({
+      kind: z.literal("service"),
+      service: z.string().min(1).max(120),
+      questionAgentId: z.string().min(1).optional(),
+    }),
+  ]),
   /** The outer step this run does, when another run started it. */
   inner: z.strictObject({ runId: z.string().min(1), ticket: ticketSchema }).nullable(),
   graph: z.strictObject({ id: z.string().min(1), version: z.number().int().positive() }),
@@ -221,3 +229,19 @@ export const runStartSchema = z.strictObject({
   expectedFiles: z.array(plannedFileSchema).max(MAX_PLANNED_FILES).optional(),
 });
 export type RunStart = z.infer<typeof runStartSchema>;
+
+/** The thread that started the run, or null when an internal daemon service started it. */
+export function starterAgentIdOf(run: Pick<RunStart, "startedBy">): string | null {
+  return "agentId" in run.startedBy ? run.startedBy.agentId : null;
+}
+
+/** The daemon service that owns the run, or null when a chat thread started it. */
+export function starterServiceOf(run: Pick<RunStart, "startedBy">): string | null {
+  return "kind" in run.startedBy ? run.startedBy.service : null;
+}
+
+/** The thread where owner questions for this run are asked, or null when none is configured. */
+export function questionAgentIdOf(run: Pick<RunStart, "startedBy">): string | null {
+  if ("agentId" in run.startedBy) return run.startedBy.agentId;
+  return run.startedBy.questionAgentId ?? null;
+}

@@ -239,6 +239,7 @@ import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { startAgentRun } from "./agent/agent-prompt.js";
 import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
 import { ProjectFactoryService } from "./factory/project/service.js";
+import { ProjectFactoryStateStore, projectFactoryStatePath } from "./factory/project/state.js";
 import { createFactoryHomeClient } from "./execution-installation/factory-home.js";
 import { daemonFactoryAccounts } from "./factory/project/account-choice.js";
 import {
@@ -250,6 +251,7 @@ import { createFactoryOrphanRetention } from "./factory/lean/pause.js";
 import { createLeanBootstrap, type LeanBootstrapDependencies } from "./factory/lean/bootstrap.js";
 import { FACTORY_ACTIONS } from "./factory/lean/practice/one-issue.js";
 import { openGraphRuns } from "./runs/daemon/open.js";
+import { sameRepository } from "./runs/locks/work-item.js";
 import { startManagedLeanOwnerBridge } from "./factory/lean/owner-ingress.js";
 import { readProjectPreviews } from "./factory/lean/project-previews.js";
 import { createNativeDeliveryProvider } from "./factory/lean/delivery-native.js";
@@ -901,6 +903,33 @@ async function loadFactoryMachineBootstrap(
       return verify ? verify(directory) : false;
     },
   };
+}
+
+function createLeanOnReader(
+  paseoHome: string,
+  projectRegistry: FileBackedProjectRegistry,
+  factoryHome: ReturnType<typeof createFactoryHomeClient>,
+): (repository: string) => Promise<boolean> {
+  const reader = new ProjectFactoryStateStore(projectFactoryStatePath(paseoHome));
+  const environment = factoryHome?.environment;
+  return async (repository) => {
+    const file = await reader.read();
+    for (const [projectId, record] of Object.entries(file.projects)) {
+      if (record.mode !== "lean" || (!record.enabled && !record.cleanupPending)) continue;
+      if (!sameRepository(record.repository, repository)) continue;
+      if (environment && record.home && record.home.environment !== environment) continue;
+      if (record.cleanupPending) return true;
+      const project = await projectRegistry.get(projectId);
+      if (project?.kind === "git" && project.archivedAt === null) return true;
+    }
+    return false;
+  };
+}
+
+function leanGuardOf(
+  graphRuns: ReturnType<typeof openGraphRuns>,
+): NonNullable<ReturnType<typeof openGraphRuns>>["guardLeanTurnOn"] | undefined {
+  return graphRuns?.guardLeanTurnOn;
 }
 
 export async function createPaseoDaemon(
@@ -2798,6 +2827,9 @@ export async function createPaseoDaemon(
     create: createAgentCommandDependencies,
     adoptions: sessionHostRouting.adoptions,
     waitForResume: restartRecovery.waitForResume,
+    locks: {
+      isLeanOn: createLeanOnReader(config.paseoHome, projectRegistry, factoryHome),
+    },
   });
   const recoverGraphRuns = () => void graphRuns?.recover();
   const closeGraphRuns = async () => {
@@ -2900,6 +2932,7 @@ export async function createPaseoDaemon(
     get lean() {
       return leanFactory?.mode;
     },
+    guardLeanTurnOn: leanGuardOf(graphRuns),
     async canOpenLeanConversation(projectId, repository) {
       return (await leanFactory?.canOpenConversation(projectId, repository)) === true;
     },

@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -68,7 +68,10 @@ afterEach(async () => {
 });
 
 /** A daemon's life: the same home, a new process. */
-function boot(claims?: WorkClaims): Daemon {
+function boot(
+  claims?: WorkClaims,
+  isLeanOn?: (repository: string) => Promise<boolean> | boolean,
+): Daemon {
   const daemon = {
     starts: [],
     checks: [],
@@ -97,6 +100,7 @@ function boot(claims?: WorkClaims): Daemon {
     elapsedMs: () => elapsed,
     actions: new Set(FACTORY_ACTIONS),
     claimsFor: claims ? () => claims : undefined,
+    ...(isLeanOn ? { isLeanOn } : {}),
     onProblem: (problem) => daemon.problems.push(problem),
     schedule(delayMs, work) {
       daemon.waits.push(delayMs);
@@ -730,4 +734,280 @@ it("begins no step on a lock that ran out or may have, before it was renewed", a
     .poll(async () => (await daemon.service.viewRun(long, STARTER))?.ended)
     .toBe("Lost the claim");
   expect(daemon.starts.map((start) => start.step.name)).toEqual(["Build", "Tests", "Build"]);
+});
+
+it("keeps Lean Factory and a graph run off the same issue on one Host and releases cleanly on Stop and restart", async () => {
+  const { claims, state } = sharedClaims();
+  const issue: WorkItem = { kind: "issue", repository: "owner/repository", number: 7 };
+  let leanOn = true;
+
+  const first = boot(claims, () => leanOn);
+  await first.service.saveGraph(DRAFT);
+
+  // While Lean is on (active or paused), a run cannot claim an issue for that repository,
+  // while runs without a workItem remain completely unaffected.
+  expect(
+    (await first.service.startRun({ ...START, runKey: "blocked-issue", workItem: issue })).kind,
+  ).toBe("refused");
+  const plain = await first.service.startRun({ ...START, runKey: "no-work-item" });
+  expect(plain.kind).toBe("started");
+
+  // Once Lean is off, the run acquires the issue claim and blocks Lean from turning back on.
+  leanOn = false;
+  const startedRun = await first.service.startRun({ ...START, runKey: "issue-7", workItem: issue });
+  if (startedRun.kind !== "started") throw new Error(startedRun.kind);
+  await started(first, "Build");
+  const blockedLean = await first.service.guardLeanTurnOn("Owner/Repository", async () => {
+    leanOn = true;
+  });
+  expect(blockedLean.kind).toBe("refused");
+  expect(leanOn).toBe(false);
+
+  // Stop releases the claim cleanly, after which Lean can turn on again.
+  expect(await first.service.stopRun(startedRun.runId, { kind: "owner" })).toEqual({
+    kind: "stopping",
+  });
+  await expect
+    .poll(async () => (await first.service.viewRun(startedRun.runId, STARTER))?.ended)
+    .toBe("Stopped");
+  await expect.poll(() => state.held.size).toBe(0);
+  expect(state.released).toEqual([workItemKey(issue)]);
+
+  const allowedLean = await first.service.guardLeanTurnOn("Owner/Repository", async () => {
+    leanOn = true;
+    return "on";
+  });
+  expect(allowedLean).toEqual({ kind: "allowed", value: "on" });
+  await first.service.close();
+
+  // Start a fresh issue run, shut down without releasing, then turn Lean on before restart:
+  // recovery sees Lean is on, ends the run with "Lost the claim", and releases its claim.
+  leanOn = false;
+  const issue8: WorkItem = { kind: "issue", repository: "owner/repository", number: 8 };
+  const second = boot(claims, () => leanOn);
+  const run8 = await second.service.startRun({ ...START, runKey: "issue-8", workItem: issue8 });
+  if (run8.kind !== "started") throw new Error(run8.kind);
+  await started(second, "Build");
+  await second.service.close();
+  expect(state.held.has(workItemKey(issue8))).toBe(true);
+
+  // Even before recover() runs after restart, recorded unended runs keep Lean from turning on.
+  const third = boot(claims, () => leanOn);
+  const blockedBeforeRecover = await third.service.guardLeanTurnOn("owner/repository", async () => {
+    leanOn = true;
+  });
+  expect(blockedBeforeRecover.kind).toBe("refused");
+
+  // If Lean was turned on offline before recover(), recover() yields and releases the claim.
+  leanOn = true;
+  await third.service.recover();
+  await expect
+    .poll(async () => (await third.service.viewRun(run8.runId, STARTER))?.ended)
+    .toBe("Lost the claim");
+  await expect.poll(() => state.held.has(workItemKey(issue8))).toBe(false);
+  await third.service.close();
+});
+
+it("starts service-owned threadless runs with explicit authority and strict control boundaries", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const workDir = path.join(home, "work");
+  await mkdir(workDir, { recursive: true });
+
+  // Command authority is explicit and defaults to false.
+  const withoutCmdAuth = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Issue #10",
+    runKey: "issue-10-denied",
+    directory: workDir,
+  });
+  expect(withoutCmdAuth.kind).toBe("refused");
+
+  // Borrowed-thread graphs are refused for threadless service runs.
+  await daemon.service.saveGraph({
+    ...DRAFT,
+    id: "borrowed-only",
+    items: [
+      {
+        kind: "step",
+        name: "Install",
+        doer: { by: "existing-thread", thread: "installer-thread" },
+      },
+    ],
+  });
+  const borrowedRefused = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: "borrowed-only",
+    graphVersion: 1,
+    request: "Install",
+    runKey: "borrowed-denied",
+    directory: workDir,
+    runsCommandsFreely: true,
+  });
+  expect(borrowedRefused.kind).toBe("refused");
+
+  // Allowed root directory check refuses paths outside the root.
+  const outsideRoot = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Issue #10",
+    runKey: "outside-root",
+    directory: home,
+    allowedRootDirectory: workDir,
+    runsCommandsFreely: true,
+  });
+  expect(outsideRoot.kind).toBe("refused");
+
+  // With explicit runsCommandsFreely: true, the service run starts cleanly and is idempotent.
+  const startedRun = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Issue #10",
+    runKey: "issue-10",
+    directory: workDir,
+    allowedRootDirectory: workDir,
+    runsCommandsFreely: true,
+  });
+  if (startedRun.kind !== "started") throw new Error(startedRun.kind);
+  expect(
+    await daemon.service.startServiceRun({
+      service: "lean-factory",
+      graphId: DRAFT.id,
+      graphVersion: 1,
+      request: "Issue #10",
+      runKey: "issue-10",
+      directory: workDir,
+      allowedRootDirectory: workDir,
+      runsCommandsFreely: true,
+    }),
+  ).toEqual({ kind: "already", runId: startedRun.runId });
+
+  await expect.poll(() => daemon.starts.map((start) => start.step.name)).toContain("Build");
+  const build = daemon.starts.findLast((candidate) => candidate.step.name === "Build")!;
+  await expect
+    .poll(
+      async () => (await daemon.service.viewRun(startedRun.runId, threadOf(build)))?.atWork.length,
+    )
+    .toBe(1);
+
+  // Chat threads that do not run a step cannot view or control a service-owned run;
+  // another service cannot control it either.
+  expect(await daemon.service.viewRun(startedRun.runId, STARTER)).toBeNull();
+  expect(await daemon.service.viewRun(startedRun.runId, threadOf(build))).not.toBeNull();
+  expect(
+    (await daemon.service.stopRun(startedRun.runId, { kind: "thread", agentId: STARTER.agentId }))
+      .kind,
+  ).toBe("refused");
+  expect(
+    (await daemon.service.pauseRun(startedRun.runId, { kind: "service", service: "other-svc" }))
+      .kind,
+  ).toBe("refused");
+
+  // Summary and detail omit startedByAgentId for threadless runs.
+  const summary = await daemon.service.summarizeRun(startedRun.runId);
+  expect(summary?.startedByAgentId).toBeUndefined();
+  const detail = await daemon.service.showRun(startedRun.runId);
+  expect(detail?.startedByAgentId).toBeUndefined();
+
+  // Owning service and owner can pause, resume, and stop.
+  expect(
+    await daemon.service.pauseRun(startedRun.runId, { kind: "service", service: "lean-factory" }),
+  ).toEqual({ kind: "done" });
+  expect(await daemon.service.resumeRun(startedRun.runId, { kind: "owner" })).toEqual({
+    kind: "done",
+  });
+  expect(
+    await daemon.service.stopRun(startedRun.runId, { kind: "service", service: "lean-factory" }),
+  ).toEqual({ kind: "stopping" });
+  await expect
+    .poll(async () => (await daemon.service.summarizeRun(startedRun.runId))?.state)
+    .toBe("ended");
+  expect((await daemon.service.summarizeRun(startedRun.runId))?.stoppedBy).toBe("service");
+  await daemon.service.close();
+});
+
+it("serializes concurrent claimed and unclaimed starts with the same runKey so no claim is stranded", async () => {
+  const { claims: baseClaims, state } = sharedClaims();
+  const takeStarted = Promise.withResolvers<void>();
+  const finishTake = Promise.withResolvers<void>();
+  const claims: WorkClaims = {
+    ...baseClaims,
+    async take(item, generation) {
+      takeStarted.resolve();
+      await finishTake.promise;
+      return baseClaims.take(item, generation);
+    },
+  };
+  const issue: WorkItem = { kind: "issue", repository: "owner/repository", number: 42 };
+  const daemon = boot(claims, () => false);
+  await daemon.service.saveGraph(DRAFT);
+
+  const claimedStart = daemon.service.startRun({
+    ...START,
+    runKey: "same-key-race",
+    workItem: issue,
+  });
+  await takeStarted.promise;
+  const unclaimedStart = daemon.service.startRun({
+    ...START,
+    runKey: "same-key-race",
+  });
+  // Give an unserialized unclaimed start time to write run.json before take() resolves.
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  finishTake.resolve();
+
+  const [firstVerdict, secondVerdict] = await Promise.all([claimedStart, unclaimedStart]);
+  expect([firstVerdict.kind, secondVerdict.kind].toSorted()).toEqual(["already", "started"]);
+  const runId = firstVerdict.kind === "refused" ? "" : firstVerdict.runId;
+  expect(runId).toBeTruthy();
+
+  expect(await daemon.service.stopRun(runId, { kind: "owner" })).toEqual({ kind: "stopping" });
+  await expect.poll(async () => (await daemon.service.summarizeRun(runId))?.state).toBe("ended");
+  await expect.poll(() => state.held.size).toBe(0);
+
+  const leanVerdict = await daemon.service.guardLeanTurnOn("owner/repository", async () => "on");
+  expect(leanVerdict).toEqual({ kind: "allowed", value: "on" });
+  await daemon.service.close();
+});
+
+it("refuses empty allowedRootDirectory and permits valid descendants under root '/'", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const workDir = path.join(home, "work-root-check");
+  await mkdir(workDir, { recursive: true });
+
+  const emptyRoot = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Empty root check",
+    runKey: "empty-root",
+    directory: workDir,
+    allowedRootDirectory: "",
+    runsCommandsFreely: true,
+  });
+  expect(emptyRoot.kind).toBe("refused");
+
+  const slashRoot = await daemon.service.startServiceRun({
+    service: "lean-factory",
+    graphId: DRAFT.id,
+    graphVersion: 1,
+    request: "Slash root check",
+    runKey: "slash-root",
+    directory: workDir,
+    allowedRootDirectory: "/",
+    runsCommandsFreely: true,
+  });
+  expect(slashRoot.kind).toBe("started");
+  if (slashRoot.kind === "started") {
+    await daemon.service.stopRun(slashRoot.runId, { kind: "owner" });
+    await expect
+      .poll(async () => (await daemon.service.summarizeRun(slashRoot.runId))?.state)
+      .toBe("ended");
+  }
+  await daemon.service.close();
 });

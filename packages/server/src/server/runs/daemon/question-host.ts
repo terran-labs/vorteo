@@ -7,6 +7,7 @@ import { RUN_ASKED_BY_PREFIX, type AgentManager } from "../../agent/agent-manage
 import { QuestionError } from "../../agent/questions/model.js";
 import { isRestartHoldError } from "../../agent/restart-hold.js";
 import { OwnerUnreachableError, type QuestionHost } from "../ports/owner-questions.js";
+import { questionAgentIdOf, type RunStart } from "../record/moves.js";
 
 interface QuestionHostOptions extends EnsureAgentLoadedDeps {
   agentManager: AgentManager;
@@ -24,6 +25,12 @@ function owned(questions: AgentQuestion[], id: string, askedBy: string) {
   if (found && found.askedBy !== askedBy)
     throw new QuestionError("conflict", "Another question already uses this ID.");
   return found ?? null;
+}
+
+function requireQuestionAgentId(run: RunStart): string {
+  const agentId = questionAgentIdOf(run);
+  if (agentId) return agentId;
+  throw new OwnerUnreachableError("This service-owned run has no thread to ask its owner through.");
 }
 
 export function createQuestionHost(options: QuestionHostOptions): QuestionHost {
@@ -49,7 +56,7 @@ export function createQuestionHost(options: QuestionHostOptions): QuestionHost {
     { run, key }: Parameters<QuestionHost["ask"]>[0],
     mutation: Parameters<QuestionHost["ask"]>[1],
   ): Promise<AgentQuestion> {
-    const { agentId } = run.startedBy;
+    const agentId = requireQuestionAgentId(run);
     await ensureUnarchivedAgentLoaded(agentId, options);
     const askedBy = prefix(run.runId) + key;
     const questions = await agentManager.mutateQuestions(agentId, mutation, { askedBy });
@@ -73,19 +80,18 @@ export function createQuestionHost(options: QuestionHostOptions): QuestionHost {
 
   return {
     async read({ run, key }, id) {
-      const { agentId } = run.startedBy;
+      const agentId = requireQuestionAgentId(run);
       const questions = await withOwner(agentId, () => agentManager.readQuestions(agentId));
       const askedBy = prefix(run.runId) + key;
       if (id) return owned(questions, id, askedBy);
       return questions.findLast((q) => q.askedBy === askedBy) ?? owned(questions, key, askedBy);
     },
     async ask(target, mutation, signal) {
+      const agentId = requireQuestionAgentId(target.run);
       for (;;) {
         signal.throwIfAborted();
         try {
-          return await withOwner(target.run.startedBy.agentId, () =>
-            saveQuestion(target, mutation),
-          );
+          return await withOwner(agentId, () => saveQuestion(target, mutation));
         } catch (error) {
           if (!isRestartHoldError(error)) throw error;
         }
@@ -93,7 +99,8 @@ export function createQuestionHost(options: QuestionHostOptions): QuestionHost {
       }
     },
     async withdraw(run, key) {
-      const { agentId } = run.startedBy;
+      const agentId = questionAgentIdOf(run);
+      if (!agentId) return;
       const marker = prefix(run.runId);
       let questions;
       try {

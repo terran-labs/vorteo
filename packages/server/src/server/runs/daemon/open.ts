@@ -1,4 +1,7 @@
 import type { CreateAgentCommandDependencies } from "../../agent/create-agent/create.js";
+import type { OverlapCheck } from "../locks/overlap.js";
+import type { WorkClaims } from "../locks/work-claims.js";
+import type { WorkItem } from "../locks/work-item.js";
 import { createAgentStepPort } from "../ports/agent-step.js";
 import { createBorrowedThreadPort } from "../ports/borrowed-thread.js";
 import { createCheckRunner } from "../ports/command-check.js";
@@ -27,6 +30,15 @@ export interface GraphRunsOptions {
   adoptions: { has(agentId: string): boolean };
   /** Resolves once restart recovery has finished with that thread, so nothing prompts it early. */
   waitForResume(agentId: string, signal: AbortSignal): Promise<void>;
+  /**
+   * Host work-item claims and Lean Factory mutual exclusion. Left out, runs without a work item
+   * work as before and runs that name a work item are refused.
+   */
+  locks?: {
+    claimsFor?: (item: WorkItem) => WorkClaims | null;
+    isLeanOn?: (repository: string) => Promise<boolean> | boolean;
+    overlap?: OverlapCheck;
+  };
 }
 
 /**
@@ -42,6 +54,7 @@ export function openGraphRuns({
   create,
   adoptions,
   waitForResume,
+  locks,
 }: GraphRunsOptions): RunService | null {
   if (enabled !== true) return null;
   const { agentManager, agentStorage, logger } = create;
@@ -50,9 +63,9 @@ export function openGraphRuns({
     home: paseoHome,
     now: () => new Date(),
     actions: new Set(actions),
-    // Lean Factory builds its claim stores for itself and shares none yet, so a run that names
-    // a work item is refused.
-    claimsFor: () => null,
+    claimsFor: locks?.claimsFor ?? (() => null),
+    isLeanOn: locks?.isLeanOn,
+    overlap: locks?.overlap,
     onProblem(problem) {
       if (problem.kind === "run-damaged") {
         logger.error(

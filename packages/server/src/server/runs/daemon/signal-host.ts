@@ -7,7 +7,7 @@ import {
   type FactoryGitHub,
   type GitHubResponse,
 } from "../../factory/project/claims.js";
-import type { GitHubSignal } from "../graph/signal.js";
+import { isValidCommitSha, isValidGitHubRepository, type GitHubSignal } from "../graph/signal.js";
 import type { SignalHost, SignalLook } from "../ports/signal-wait.js";
 
 /** Reads a wait step's signal from GitHub, with the sign-in the daemon's `gh` already has. */
@@ -162,11 +162,23 @@ export function createSignalHost({
 
     async look(signal, { repository, commit }) {
       if (!repository) return failed("The run's directory is not a clone of a GitHub repository.");
+      if (!isValidGitHubRepository(repository)) {
+        return failed(`"${repository}" is not a valid GitHub repository.`);
+      }
       if (signal.kind === "pull-request") return lookAtPullRequest(signal, repository);
-      if (!commit) return failed("The run's directory stands at no commit.");
+      if (signal.commit && commit && signal.commit.toLowerCase() !== commit.toLowerCase()) {
+        return failed(
+          `Wait target pins commit ${signal.commit}, which conflicts with commit ${commit}.`,
+        );
+      }
+      const targetCommit = commit ?? signal.commit ?? null;
+      if (!targetCommit) return failed("The run's directory stands at no commit.");
+      if (!isValidCommitSha(targetCommit)) {
+        return failed(`"${targetCommit}" is not a valid commit id.`);
+      }
       return signal.kind === "workflow-run"
-        ? lookAtWorkflow(signal.workflow, repository, commit)
-        : lookAtChecks(signal.names, repository, commit);
+        ? lookAtWorkflow(signal.workflow, repository, targetCommit.toLowerCase())
+        : lookAtChecks(signal.names, repository, targetCommit.toLowerCase());
     },
   };
 }

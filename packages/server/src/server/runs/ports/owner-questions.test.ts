@@ -4,7 +4,7 @@ import { mutateQuestions, answerQuestion } from "../../agent/questions/model.js"
 import type { QuestionToAsk, StepToStart } from "../engine/driver.js";
 import type { FinishCall } from "../engine/decide.js";
 import { graphSchema } from "../graph/schema.js";
-import type { RunStart, TroubleAnswer } from "../record/moves.js";
+import { questionAgentIdOf, type RunStart, type TroubleAnswer } from "../record/moves.js";
 import {
   createOwnerQuestions,
   OwnerUnreachableError,
@@ -57,7 +57,7 @@ const trouble: QuestionToAsk = {
 
 type Port = ReturnType<typeof createOwnerQuestions>;
 
-function setup(refusal?: string) {
+function setup(refusal?: string, expectedAgentId = "starter") {
   let questions: AgentQuestion[] = [];
   let changed: Parameters<QuestionHost["onChange"]>[0] | undefined;
   const answers: TroubleAnswer[] = [];
@@ -68,7 +68,7 @@ function setup(refusal?: string) {
   const beforeFinish = { wait: Promise.resolve() };
   const host: QuestionHost = {
     async read(target, id) {
-      expect(target.run.startedBy.agentId).toBe("starter");
+      expect(questionAgentIdOf(target.run)).toBe(expectedAgentId);
       if (!id) return questions.findLast((q) => q.askedBy === target.key) ?? null;
       return questions.find((q) => q.id === id) ?? null;
     },
@@ -140,7 +140,7 @@ function setup(refusal?: string) {
       optionIds: byLabel ? undefined : [id],
       note: "Looks good.",
     }).questions;
-    await changed?.("starter", q.id);
+    await changed?.(expectedAgentId, q.id);
   }
   async function write(answer: string) {
     const q = current();
@@ -150,12 +150,12 @@ function setup(refusal?: string) {
       now,
       answeredBy: "owner",
     }).questions;
-    await changed?.("starter", q.id);
+    await changed?.(expectedAgentId, q.id);
   }
   async function dismiss() {
     const q = current();
     withdraw(q);
-    await changed?.("starter", q.id);
+    await changed?.(expectedAgentId, q.id);
   }
   return {
     port,
@@ -327,4 +327,32 @@ it("stops the run once the owner has dismissed the question every time", async (
   for (let asked = 1; asked <= 6; asked++) await env.dismiss();
   expect(env.list()).toHaveLength(6);
   expect(env.stops).toEqual([run.runId]);
+});
+
+it("stops a threadless service-owned run cleanly when no question thread is configured, and routes when one is", async () => {
+  const threadlessRun: RunStart = {
+    ...run,
+    runId: "run-service-no-thread",
+    startedBy: { kind: "service", service: "lean-factory" },
+  };
+  const noThread = setup();
+  const port = noThread.port();
+  await port.askYou({ ...trouble, run: threadlessRun });
+  expect(noThread.list()).toEqual([]);
+  expect(noThread.stops).toEqual([threadlessRun.runId]);
+  expect(noThread.problems[0]).toBeInstanceOf(OwnerUnreachableError);
+  await port.runEnded(threadlessRun);
+
+  // When an explicit questionAgentId is configured, questions route to that thread.
+  const routedRun: RunStart = {
+    ...run,
+    runId: "run-service-routed",
+    startedBy: { kind: "service", service: "lean-factory", questionAgentId: "agent-1" },
+  };
+  const routed = setup(undefined, "agent-1");
+  const routedPort = routed.port();
+  await routedPort.start({ ...start, run: routedRun });
+  expect(routed.list()).toHaveLength(1);
+  await routed.choose("outcome-0");
+  expect(routed.finishes.map((call) => call.outcome)).toEqual(["Approve"]);
 });
