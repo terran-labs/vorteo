@@ -716,6 +716,7 @@ export const en = {
     },
   },
   agentControls: {
+    offline: "Reconnect to this environment to select a profile",
     provider: {
       fallback: "Provider",
       select: "Select agent provider",

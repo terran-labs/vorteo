@@ -387,6 +387,7 @@ export const es: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Vuelve a conectarte a este entorno para seleccionar un perfil",
     provider: {
       fallback: "Proveedor",
       select: "Seleccionar proveedor de agente",

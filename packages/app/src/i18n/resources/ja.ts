@@ -276,6 +276,7 @@ export const ja: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "プロファイルを選ぶには、この環境に再接続してください",
     provider: {
       fallback: "プロバイダー",
       select: "エージェントプロバイダーを選択",

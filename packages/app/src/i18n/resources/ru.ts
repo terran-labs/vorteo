@@ -276,6 +276,7 @@ export const ru: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Чтобы выбрать профиль, подключитесь к этой среде снова",
     provider: {
       fallback: "Провайдер",
       select: "Выбрать провайдера агента",

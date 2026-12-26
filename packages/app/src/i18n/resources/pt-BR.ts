@@ -303,6 +303,7 @@ export const ptBR: TranslationResources = {
     },
   },
   agentControls: {
+    offline: "Reconecte-se a este ambiente para selecionar um perfil",
     provider: {
       fallback: "Provedor",
       select: "Selecionar provedor do agente",

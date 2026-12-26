@@ -10,6 +10,7 @@ import {
 } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useCallback, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useAgentProfiles } from "./internal/use-agent-profiles";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
@@ -59,6 +60,7 @@ function supportsEnvironmentSelection(profiles: AgentProfilePicker): boolean {
 }
 
 export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
+  const { t } = useTranslation();
   const libraryStart = useLibraryStart();
   const [inspectedServerId, setServerId] = useState(props.serverId);
   const serverId = props.profiles.selectEnvironment ? props.serverId : inspectedServerId;
@@ -402,7 +404,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
     [view, props.now, serverId],
   );
   let availabilityError = error;
-  if (!connected) availabilityError = "Reconnect to this environment to select a profile";
+  if (!connected) availabilityError = t("agentControls.offline");
   else if (!isSupported && !isLoading)
     availabilityError = "This environment does not support profiles";
   return (
