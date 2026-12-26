@@ -112,9 +112,12 @@ it("keeps a Project that has no Space, as the sidebar before folders listed it",
     projectDisplayName: "Birch",
     projectRootPath: "/birch",
   };
-  const daemons = [{ serverId: host, projects: [empty, project], workspaces: [space("Kitchen")] }];
-  const { projects } = setupInputForDaemon({ serverId: host, daemons })!;
-  expect(projects.map(({ key, directory }) => [key, directory])).toEqual([
+  // An empty Vorteo System project has no sidebar row, so it gets no folder either.
+  const system = { ...empty, projectId: "system", projectKey: `system:${host}` };
+  const projects = [system, empty, project];
+  const daemons = [{ serverId: host, projects, workspaces: [space("Kitchen")] }];
+  const input = setupInputForDaemon({ serverId: host, daemons })!;
+  expect(input.projects.map(({ key, directory }) => [key, directory])).toEqual([
     ["redwood", "/redwood"],
     ["birch", "/birch"],
   ]);
