@@ -17,6 +17,7 @@ import { openGraphRuns } from "./open.js";
 
 const logger = createTestLogger();
 const WAIT = { kind: "wait", signal: "time", target: "60" };
+const STARTER = { agentId: "starter", labels: {} };
 
 let home: string;
 let agentManager: AgentManager;
@@ -68,7 +69,7 @@ function graphWith(command: object) {
 /** A thread that may do everything a thread can be allowed to. */
 function start(runs: RunService, graphId: string) {
   return runs.startRun({
-    callerAgentId: "starter",
+    callerAgentId: STARTER.agentId,
     graphId,
     graphVersion: 1,
     request: "Fix the login page",
@@ -107,8 +108,13 @@ it("starts no run of Factory's whole path, for the sake of each of its actions",
 it("starts the same run when its step is one that it can do", async () => {
   const runs = opened();
   await runs.saveGraph(graphWith(WAIT));
-  expect(await start(runs, "one-step")).toMatchObject({ kind: "started" });
+  const verdict = await start(runs, "one-step");
+  if (verdict.kind !== "started") throw new Error(verdict.kind);
   expect((await runs.listRuns(10)).runs).toHaveLength(1);
+  // A run is on record before its step begins. The step's tie is written down once it has.
+  await expect
+    .poll(async () => (await runs.viewRun(verdict.runId, STARTER))?.atWork, { timeout: 10_000 })
+    .toMatchObject([{ step: "The step", link: { kind: "command" } }]);
 });
 
 it.each([false, undefined])("opens nothing while graph runs are %s", (enabled) => {
