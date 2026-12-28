@@ -501,8 +501,9 @@ export function ThreadOutlineRow({
           rowStyle,
           disclosure !== null && styles.leadingHoverGroup,
           ...outlineRowSurface({ docked, lit, trailing: trailing !== undefined }),
-          // The rail column adds the row inset where a theme draws its line.
-          (rail || indentLevel > 0) && sidebarIndentStyle(indentLevel, 0),
+          // The rail column adds the row inset where a theme draws its line; folder root threads
+          // (`!outlines`, `rail === false`) still need their level offset without double-indenting StockThreadLines.
+          (rail || (!outlines && indentLevel > 0)) && sidebarIndentStyle(indentLevel, 0),
         ]}
       >
         {rail ? <ThreadRail agentId={agentId} lit={lit} /> : null}

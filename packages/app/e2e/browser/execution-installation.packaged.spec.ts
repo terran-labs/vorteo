@@ -1382,6 +1382,10 @@ test("one System notice links pending requests to reviews and queued work stays 
         await page.goto(origin);
         if (testInfo.project.name === "phone")
           await page.getByRole("button", { name: "Open menu", exact: true }).click();
+        await page
+          .getByTestId("global-open-questions-card-grid-row")
+          .or(page.getByTestId("global-open-questions-card-open-all"))
+          .click();
         const notice = systemQuestion(page, "restart request");
         await expect(notice).toHaveCount(1);
         await expect(notice).toHaveAccessibleName("1 restart request: 1 waiting for approval");

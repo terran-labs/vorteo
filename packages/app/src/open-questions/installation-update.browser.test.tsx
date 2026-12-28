@@ -1,7 +1,8 @@
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { useCollapsedGridCards } from "@/components/sidebar/global-card-shell";
 import { SidebarStatusRows } from "@/components/sidebar/status-rows";
 import { registerSettingsJump } from "@/screens/settings/settings-jump";
 
@@ -118,9 +119,28 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => ({
   useInstallationUpgradeActions: () => ({ decide: { mutate: mocks.decide } }),
 }));
 
-/** The sidebar shows the update as one row; its controls are in the full view the row opens. */
-async function openUpdate(kind: "question" | "progress" | "notice") {
-  await page.getByTestId(`global-installation-update-row-${kind}`).click();
+function CollapsedQuestionsTile() {
+  const entry = useCollapsedGridCards((state) => state.entries.globalQuestions);
+  if (!entry) return null;
+  return (
+    <button type="button" data-testid={`${entry.testID}-grid-row`} onClick={entry.onPress}>
+      {entry.title}
+    </button>
+  );
+}
+
+function SidebarWithQuestionsTile(props: ComponentProps<typeof SidebarStatusRows>) {
+  return (
+    <>
+      <CollapsedQuestionsTile />
+      <SidebarStatusRows {...props} />
+    </>
+  );
+}
+
+/** On standard themes, the sidebar Questions tile opens the full view directly. */
+async function openUpdate() {
+  await page.getByTestId("global-open-questions-card-grid-row").click();
 }
 
 beforeEach(() => {
@@ -150,11 +170,11 @@ it("lists a running install as one row with no questions, and opens status and d
   const jump = vi.fn();
   const unregister = registerSettingsJump(jump);
   try {
-    act(() => root.render(<SidebarStatusRows />));
-    // Installing restarts the Host, so nothing in the sidebar row itself decides anything.
+    act(() => root.render(<SidebarWithQuestionsTile />));
+    // Installing restarts the Host, so nothing in the sidebar itself decides anything.
     await expect.element(page.getByRole("button", { name: "View status" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Install now" })).not.toBeInTheDocument();
-    await openUpdate("progress");
+    await openUpdate();
     expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(
       node.querySelector('[data-testid="global-installation-update-progress"]'),
@@ -163,7 +183,7 @@ it("lists a running install as one row with no questions, and opens status and d
 
     const status = page.getByRole("button", { name: "View status" });
     await expect.element(status).toBeVisible();
-    act(() => root.render(<SidebarStatusRows surface="phone-settings" />));
+    act(() => root.render(<SidebarWithQuestionsTile surface="phone-settings" />));
     await status.click();
     expect(jump).toHaveBeenCalledWith({
       pane: "system.overview",
@@ -171,12 +191,12 @@ it("lists a running install as one row with no questions, and opens status and d
       focus: true,
     });
     unregister();
-    // Going to Settings closes the full view, so each further press opens it from the row again.
-    await openUpdate("progress");
+    // Going to Settings closes the full view, so each further press opens it from the Questions tile again.
+    await openUpdate();
     await status.click();
     expect(mocks.push).toHaveBeenCalledWith("/settings/system?setting=maintenance.updates.status");
     expect(mocks.confirm).not.toHaveBeenCalled();
-    await openUpdate("progress");
+    await openUpdate();
     await page.getByRole("button", { name: "Install now" }).click();
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.decide).not.toHaveBeenCalled();
@@ -206,8 +226,8 @@ it("keeps View status and Dismiss usable without a spinner on failed automatic u
   const jump = vi.fn();
   const unregister = registerSettingsJump(jump);
   try {
-    act(() => root.render(<SidebarStatusRows />));
-    await openUpdate("notice");
+    act(() => root.render(<SidebarWithQuestionsTile />));
+    await openUpdate();
     expect(node.querySelector('[data-testid="global-installation-update-notice"]')).not.toBeNull();
     expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(node.querySelector('[data-testid="global-installation-update-spinner"]')).toBeNull();
@@ -225,7 +245,7 @@ it("keeps View status and Dismiss usable without a spinner on failed automatic u
     });
 
     // Going to Settings closed the full view; the notice is still listed, so open it again.
-    await openUpdate("notice");
+    await openUpdate();
     await dismiss.click();
     expect(mocks.decide).toHaveBeenCalledWith({
       upgrade: mocks.upgrade,
@@ -256,8 +276,8 @@ it("keeps View status and all pending upgrade decisions accessible in a narrow s
   document.body.append(node);
   const root = createRoot(node);
   try {
-    act(() => root.render(<SidebarStatusRows />));
-    await openUpdate("question");
+    act(() => root.render(<SidebarWithQuestionsTile />));
+    await openUpdate();
     const card = node.querySelector<HTMLElement>(
       '[data-testid="global-installation-update-question"]',
     );
@@ -290,8 +310,8 @@ it("confirms cancellation and legacy container deferral separately in a narrow s
   document.body.append(node);
   const root = createRoot(node);
   try {
-    act(() => root.render(<SidebarStatusRows />));
-    await openUpdate("progress");
+    act(() => root.render(<SidebarWithQuestionsTile />));
+    await openUpdate();
     const cancel = page.getByRole("button", { name: "Cancel remaining steps" });
     const defer = page.getByRole("button", { name: "Defer legacy container update" });
     await cancel.click();
@@ -323,8 +343,8 @@ it("offers Cancel install on a running install only when the coordinator support
   const root = createRoot(node);
   const cancel = page.getByRole("button", { name: "Cancel install" });
   try {
-    act(() => root.render(<SidebarStatusRows />));
-    await openUpdate("progress");
+    act(() => root.render(<SidebarWithQuestionsTile />));
+    await openUpdate();
     await expect.element(page.getByRole("button", { name: "View status" })).toBeVisible();
     await expect.element(cancel).not.toBeInTheDocument();
     await expect
@@ -332,7 +352,7 @@ it("offers Cancel install on a running install only when the coordinator support
       .not.toBeInTheDocument();
 
     mocks.cancelsRunning = true;
-    act(() => root.render(<SidebarStatusRows surface="phone-settings" />));
+    act(() => root.render(<SidebarWithQuestionsTile surface="phone-settings" />));
     await cancel.click();
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.decide).not.toHaveBeenCalled();
