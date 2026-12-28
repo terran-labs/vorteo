@@ -1,5 +1,47 @@
 # Vorteo changelog
 
+## 26.12.2701 - 2026-12-27
+
+### Maintenance
+
+- Browser tests that start a thread from a project's row open the row's menu first on touch screens and in narrow windows, where New thread now lives.
+- The browser test of a phone's workspace menu confirms a rename with the Host, because the standard themes' phone header no longer shows the workspace's name.
+- The test that reads every app source file for unsafe style code gets 30 seconds instead of five, so it no longer fails on a busy computer.
+- The terminal drawing test that compares hundreds of frames gets 90 seconds instead of 30, because it takes longer beside other test jobs.
+- The test of the Factory board waits until the board has its layout instead of a fixed 60 ms, so it no longer fails on a busy computer.
+
+### Fixes
+
+- `live-dev sync` records where the live work went before it rebuilds anything, so an interrupted rebuild cannot leave the published page stuck.
+- An interface published from the live branch can still be replaced after `live-dev sync` moves that branch onto main. Before, the publisher refused every later page because the published commit was no longer in the branch's history.
+- A button's label appears again when you point at it after pressing it. On buttons that change their icon while they work, such as **Refresh** in Usage, it could stay away once.
+
+### Live tweaks
+
+- In web conversations whose loaded messages are shorter than the viewport, inline thread cards, the Queue card, and permission cards now stay anchored directly above the message box instead of floating mid-screen. Applies across all themes including Strata.
+- On standard themes, the Questions modal now shows a compact rounded Filters search field right beside the header icons on both desktop and mobile instead of a separate toggleable search bar. Pressing Escape clears a non-empty filter before closing the modal; Strata themes keep their existing search header.
+- On standard-theme touch layouts, sidebar rows now show only the far-right menu button while placing New thread and Focus at the top of each row's menu (keeping inline Focus on running graph runs whose menu only offers Stop). ThreadSectionHeading hides Threads and centers Active/All when narrow without flickering on sticky mount, SidebarStickyShortcuts appears as soon as scrolling reaches Active/All, and the sticky shortcut bar stays strictly single-row prioritizing Dashboard, Graphs, Pinned, and Questions.
+- Global Questions left rail now hides the Postponed section (and hides the empty rail on All caught up) while Postponed is closed, showing it in the rail only once opened and keeping both toggles in sync.
+- Global Questions now stays single-column on phones, tablets, and unfolded foldables (rail requires >=1080px window and >=800px workspace), folds the /questions filter input into the single top header row (responsively dropping subtitle counters and preserving filter text across fold/unfold), and replaces the thread card's postponed link with a full-width inline Postponed accordion matching Answered. Applies to Strata as well.
+- Overlaps the mobile dictation top fade gradient by 2px onto the solid blue bar so fractional-DPR displays no longer show a 1px dark seam, rounds the full-bleed edge offsets outward, and syncs the document backdrop to the accent color while an active mobile panel is dictating (restoring surface0 when hidden or finished) so Android's edge-to-edge bottom gesture inset fills seamlessly in blue across all themes.
+- Wraps the composer attachment remove button in an absolute-positioned corner slot with VORTON_INLINE_PILL so touch screens keep a 24px corner badge (44px touch target) instead of burying image thumbnails, and decodes base64 screenshots directly into a typed array in web attachment storage and queue uploads instead of calling fetch(dataUrl) or Uint8Array.from across all themes.
+- The full-screen Questions modal and /questions screen now automatically eliminate the 300px left-hand outline rail whenever the workspace container is narrower than 800px (such as mobile-class screens above 500px like a Galaxy Fold cover screen, or /questions beside an open sidebar), letting the user scroll through all questions in one full-width column with the compact 1/N pager pill and concise header subtitle. Applies to all themes including Strata below 800px; Strata and desktop layouts at 800px and up stay unchanged. Reviewed READY by 58a7abfe with both follow-ups applied (container-width header measurement in QuestionsScreen and explicit headerShowsFilters rounding guard).
+- On standard themes, the mobile workspace header now renders a single row showing only the active thread or tab title (without the workspace, project, or host subtitle row) and removes the mobile tools icon button from the top toolbar. On phones, Files and Changes remain reachable through a thread's inline tiles or sidebar Search, while Terminal and Scripts remain in the tab switcher and overflow menu. Docked themes (Strata) keep their two-row mobile header and tools button unchanged.
+- Scale modal close X icons on standard themes to 28px at strokeWidth 1.45 inside a margin -4 glyph frame so Lucide's 12/24 X matches neighboring 20px icons in both visual span and stroke weight without changing button sizes or header heights (covers AdaptiveModalSheet, ToolCallSheet, PreviewWindow, ZoomableViewport lightbox/mermaid viewers, and native Mermaid modal; drawers and Strata themes unchanged).
+- Make mobile and touch global Questions modal-only on standard themes (Strata unchanged), show the thread name in thread Questions modals and a non-shrinking All questions title on compact global modals, and keep Postponed sections collapsed by default unless clicked, searched, or deep-linked (modal titles and folded Postponed apply across all themes including Strata).
+- Open Questions in the modal from every entry point across all themes (including Strata): the collapsed sidebar rail opens the modal directly, the modal header removes the Full page switch button, and direct /questions visits redirect back and open the modal. Note for Builds: update the 'Open questions as a full page' inventory entry in docs/vorteo-customizations.md.
+- On standard themes, reserve at least 50% of the Questions modal viewport above Postponed/Answered when All caught up is shown and center the illustration symmetrically with roomier minimum vertical padding (48px mobile / 80px desktop) so shorter windows never cramp (Strata themes unchanged).
+- Enlarge compact modal header X, Search, Full-page, Back, and leading Questions icons on standard themes (also enlarging shared sheet close icons on standard themes; Strata themes unchanged).
+- Raise compact phone breakpoint and md responsive breakpoint to 640px (and keep composer compact whenever the phone shell is active) so the Galaxy Fold 8 cover screen (~582px) gets the full-width phone header and full-screen sidebar drawer while the unfolded screen (933px) keeps the desktop sidebar. Applies across all themes including Strata for 500-639px viewports.
+- Removed the orientation: portrait lock from all built-in install manifests (regenerating content-hashed manifest pairs while keeping older published manifest URLs intact) so unfolded foldables and tablets are not forced into portrait compatibility, updated index.html and apply-shell.web.ts to emit concrete opaque hex #rrggbb across explicit light, dark, and fallback theme-color meta tags, extended the Android root viewport anchor in vorton-web.web.ts to cover window-controls-overlay display mode, and added manifest/themeColor/display-mode fields to web-viewport diagnostics. Reviewed READY by 58a7abfe (with alpha<1 guard and consolidated browser test applied). Note: ordinary Android phones with auto-rotate on can now rotate sideways too, and existing installed Android PWAs need Chrome to refresh the manifest or a reinstall to pick up the new manifest.
+- Remove the mobile-only ThreadsStrip shortcut bar above the composer across all themes (including Strata; tapping the sidebar open reaches sub-threads; the floating composer's working sub-agent count remains intact) and update compact-workspace-sheet.spec.ts and agent-lifecycle.md. Note for Builds: update docs/vorteo-customizations.md line 6022 to drop the phone threads-strip line.
+
+### Documentation
+
+- The feature list now says that Questions always opens as one window, that the standard themes use a one-line phone header without the tools button, that a phone conversation has no line for its started threads, and that the phone layout applies below 640 points.
+- The feature list describes the single-column Questions page, the Postponed part inside a thread's card, the one-button touch rows, the one-line shortcut row and the Android app that turns with the device.
+- The feature list says correctly where postponed questions wait, where Terminal and Scripts are on a phone, how a phone conversation shows sub-threads at work, when the Filters field appears, and how tall the dictation bar's fade is.
+
 ## 26.12.2700 - 2026-12-27
 
 ### Maintenance

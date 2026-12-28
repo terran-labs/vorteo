@@ -1,5 +1,63 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-27): Scope: preparation of the beta after 26.12.2700 from the batch this Lab installs first. It carries Questions as one window in one column, with its Filters field, thread names and folded Postponed part; the phone layout up to 640 points for a foldable's front screen; the one-line phone header of the standard themes; one menu button on touch sidebar rows and the one-line shortcut row; cards kept above the message box; the dictation and attachment repairs; the Android install manifests without a portrait lock; the repair of button labels after a press; and page publishing that survives a live sync. The preparation itself changes only versions, the changelog and this inventory.
+
+Maintenance review (2026-12-27): Scope: one shared browser test helper. The app is unchanged; the menu change that made the old lookup fail is in this same release.
+
+Maintenance review (2026-12-27): Scope: one browser test. The app is unchanged; the header change that made the old lookup fail is in this same release.
+
+Maintenance review (2026-12-27): Moves one step of `live-dev sync` ahead of the reset, after the independent read of the publisher change. Scripts and docs only.
+
+Maintenance review (2026-12-27): Time limit of two existing app tests; what they check is unchanged. No product change.
+
+Maintenance review (2026-12-27): `live-dev sync` records which main commit took over a replaced live commit, and the page builder and publisher accept that record as lineage. Source that never took the live changes is still refused. Scripts and one existing test; no app, daemon, protocol or storage change. Inventory: the Live dev mode entry stays accurate.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-anchor-bottom-cards: In web conversations whose loaded messages are shorter than the viewport, inline thread cards, the Queue card, and permission cards now stay anchored directly above the message box instead of floating mid-screen. Applies across all themes including Strata.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-questions-rounded-filter: On standard themes, the Questions modal now shows a compact rounded Filters search field right beside the header icons on both desktop and mobile instead of a separate toggleable search bar. Pressing Escape clears a non-empty filter before closing the modal; Strata themes keep their existing search header.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-sidebar-touch-sticky: On standard-theme touch layouts, sidebar rows now show only the far-right menu button while placing New thread and Focus at the top of each row's menu (keeping inline Focus on running graph runs whose menu only offers Stop). ThreadSectionHeading hides Threads and centers Active/All when narrow without flickering on sticky mount, SidebarStickyShortcuts appears as soon as scrolling reaches Active/All, and the sticky shortcut bar stays strictly single-row prioritizing Dashboard, Graphs, Pinned, and Questions.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-hide-closed-postponed-rail: Global Questions left rail now hides the Postponed section (and hides the empty rail on All caught up) while Postponed is closed, showing it in the rail only once opened and keeping both toggles in sync.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-questions-laptop-header-postponed: Global Questions now stays single-column on phones, tablets, and unfolded foldables (rail requires >=1080px window and >=800px workspace), folds the /questions filter input into the single top header row (responsively dropping subtitle counters and preserving filter text across fold/unfold), and replaces the thread card's postponed link with a full-width inline Postponed accordion matching Answered. Applies to Strata as well.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-mobile-dictation-seam-and-bottom: Overlaps the mobile dictation top fade gradient by 2px onto the solid blue bar so fractional-DPR displays no longer show a 1px dark seam, rounds the full-bleed edge offsets outward, and syncs the document backdrop to the accent color while an active mobile panel is dictating (restoring surface0 when hidden or finished) so Android's edge-to-edge bottom gesture inset fills seamlessly in blue across all themes.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-mobile-attachments-and-idb-hardening: Wraps the composer attachment remove button in an absolute-positioned corner slot with VORTON_INLINE_PILL so touch screens keep a 24px corner badge (44px touch target) instead of burying image thumbnails, and decodes base64 screenshots directly into a typed array in web attachment storage and queue uploads instead of calling fetch(dataUrl) or Uint8Array.from across all themes.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-questions-mobile-single-col: The full-screen Questions modal and /questions screen now automatically eliminate the 300px left-hand outline rail whenever the workspace container is narrower than 800px (such as mobile-class screens above 500px like a Galaxy Fold cover screen, or /questions beside an open sidebar), letting the user scroll through all questions in one full-width column with the compact 1/N pager pill and concise header subtitle. Applies to all themes including Strata below 800px; Strata and desktop layouts at 800px and up stay unchanged. Reviewed READY by 58a7abfe with both follow-ups applied (container-width header measurement in QuestionsScreen and explicit headerShowsFilters rounding guard).
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-mobile-header-and-no-tools-btn: On standard themes, the mobile workspace header now renders a single row showing only the active thread or tab title (without the workspace, project, or host subtitle row) and removes the mobile tools icon button from the top toolbar. On phones, Files and Changes remain reachable through a thread's inline tiles or sidebar Search, while Terminal and Scripts remain in the tab switcher and overflow menu. Docked themes (Strata) keep their two-row mobile header and tools button unchanged.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-larger-modal-x: Scale modal close X icons on standard themes to 28px at strokeWidth 1.45 inside a margin -4 glyph frame so Lucide's 12/24 X matches neighboring 20px icons in both visual span and stroke weight without changing button sizes or header heights (covers AdaptiveModalSheet, ToolCallSheet, PreviewWindow, ZoomableViewport lightbox/mermaid viewers, and native Mermaid modal; drawers and Strata themes unchanged).
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-questions-modal-title-and-postponed: Make mobile and touch global Questions modal-only on standard themes (Strata unchanged), show the thread name in thread Questions modals and a non-shrinking All questions title on compact global modals, and keep Postponed sections collapsed by default unless clicked, searched, or deep-linked (modal titles and folded Postponed apply across all themes including Strata).
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-questions-always-modal: Open Questions in the modal from every entry point across all themes (including Strata): the collapsed sidebar rail opens the modal directly, the modal header removes the Full page switch button, and direct /questions visits redirect back and open the modal. Note for Builds: update the 'Open questions as a full page' inventory entry in docs/vorteo-customizations.md.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-postponed-half-height: On standard themes, reserve at least 50% of the Questions modal viewport above Postponed/Answered when All caught up is shown and center the illustration symmetrically with roomier minimum vertical padding (48px mobile / 80px desktop) so shorter windows never cramp (Strata themes unchanged).
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-larger-modal-icons: Enlarge compact modal header X, Search, Full-page, Back, and leading Questions icons on standard themes (also enlarging shared sheet close icons on standard themes; Strata themes unchanged).
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-raise-phone-breakpoint-to-640: Raise compact phone breakpoint and md responsive breakpoint to 640px (and keep composer compact whenever the phone shell is active) so the Galaxy Fold 8 cover screen (~582px) gets the full-width phone header and full-screen sidebar drawer while the unfolded screen (933px) keeps the desktop sidebar. Applies across all themes including Strata for 500-639px viewports.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-fold-standalone-fixes: Removed the orientation: portrait lock from all built-in install manifests (regenerating content-hashed manifest pairs while keeping older published manifest URLs intact) so unfolded foldables and tablets are not forced into portrait compatibility, updated index.html and apply-shell.web.ts to emit concrete opaque hex #rrggbb across explicit light, dark, and fallback theme-color meta tags, extended the Android root viewport anchor in vorton-web.web.ts to cover window-controls-overlay display mode, and added manifest/themeColor/display-mode fields to web-viewport diagnostics. Reviewed READY by 58a7abfe (with alpha<1 guard and consolidated browser test applied). Note: ordinary Android phones with auto-rotate on can now rotate sideways too, and existing installed Android PWAs need Chrome to refresh the manifest or a reinstall to pick up the new manifest.
+
+Maintenance review (2026-12-27): Live tweak by 007c3dd3-remove-mobile-threads-strip: Remove the mobile-only ThreadsStrip shortcut bar above the composer across all themes (including Strata; tapping the sidebar open reaches sub-threads; the floating composer's working sub-agent count remains intact) and update compact-workspace-sheet.spec.ts and agent-lifecycle.md. Note for Builds: update docs/vorteo-customizations.md line 6022 to drop the phone threads-strip line.
+
+Maintenance review (2026-12-27): App only (`components/ui/tooltip.tsx`), a repair of a change in 26.12.2700. Since then a press put the label away until the button heard that the mouse had left. When the icon under the mouse is replaced just before the mouse moves off, the browser may report no leaving, so the next hover showed nothing. A mouse move anywhere outside the button now ends it too. The listener exists only between the press and that move. Escape in Find still closes it the first time. No wire or stored data change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-27): Scope: one test's time limit. The terminal is unchanged.
+
+Maintenance review (2026-12-27): Scope: documentation only. Six entries follow the day's last twelve interface changes: Open questions in one window (before: as a full page), Questions rows, Threads nest under their starter, Phone header, Workspace tools on phones, and Phone and tablet refinements.
+
+Maintenance review (2026-12-27): Documentation only: four feature entries brought in line with the live changes of December 27.
+
+Maintenance review (2026-12-27): Scope: documentation only. Five statements in the feature list corrected after an independent read against the code.
+
+Maintenance review (2026-12-27): Waiting rule of one existing app test; what it checks is unchanged. No product change.
+
 Maintenance review (2026-12-27): Scope: preparation of the beta after 26.12.2603 from the batch this Lab installs first. It carries the Questions card that opens in place, dragging a thread to the top slot of the Threads list, one reconnecting notice when a chat is opened again, "thread" for "workspace" in the other eight languages, small repairs in Settings, Find and the Reconnect window, a command that publishes a release page for a tag already on GitHub, the removal of the unused filter row code and of repeated inventory entries, and test repairs. The preparation itself changes only versions, the changelog and this inventory.
 
 Maintenance review (2026-12-27): Playwright keeps the streaming test switch while stripping Host settings and agent identity from the test environment. This changes test tooling only. The app, themes and onboarding are unchanged.
