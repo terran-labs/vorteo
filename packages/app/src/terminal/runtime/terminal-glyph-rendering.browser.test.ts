@@ -199,4 +199,5 @@ it("preserves both headers while ordinary output grows the shared glyph atlas", 
       label: `sibling frame ${batch}`,
     });
   }
-}, 30000);
+  // Hundreds of drawn frames: 18 seconds on an idle Mac, past 30 beside other test jobs.
+}, 90000);
