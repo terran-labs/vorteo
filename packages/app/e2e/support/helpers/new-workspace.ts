@@ -189,7 +189,15 @@ export async function openNewWorkspaceComposer(
   await expect(projectRow).toBeVisible({ timeout: 30_000 });
   await projectRow.hover();
 
-  const button = page.getByTestId(`sidebar-project-new-worktree-${projectViewKey}`).first();
+  // Touch screens and narrow windows keep only the menu on a project row; New thread is in it.
+  const inMenu = await page.evaluate(
+    () => window.matchMedia("(any-pointer: coarse)").matches || window.innerWidth < 640,
+  );
+  if (inMenu) {
+    await page.getByTestId(`sidebar-project-kebab-${projectViewKey}`).first().click();
+  }
+  const newThread = inMenu ? "menu-new-thread" : "new-worktree";
+  const button = page.getByTestId(`sidebar-project-${newThread}-${projectViewKey}`).first();
   await expect(button).toBeVisible({ timeout: 30_000 });
   await button.click();
 
