@@ -3233,6 +3233,8 @@ class ClaudeAgentSession implements AgentSession {
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
   private compacting = false;
+  /** Claude reported the compaction finished; `compacting` stays set until its summary arrives. */
+  private compactionFinished = false;
   private compactionMarkerOpen = false;
   private readonly pendingCompactionInspections = new Map<
     string,
@@ -3541,7 +3543,7 @@ class ClaudeAgentSession implements AgentSession {
       return { status: "unavailable" };
     }
     const activeTurnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
-    if (this.compacting || activeTurnId !== options.expectedTurnId) {
+    if ((this.compacting && !this.compactionFinished) || activeTurnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
 
@@ -6444,6 +6446,7 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     if (message.subtype === "compact_boundary") {
+      this.compactionFinished = true;
       this.compactionMarkerOpen = false;
       const compactMetadata = readCompactionMetadata(message);
       events.push({
@@ -6500,6 +6503,7 @@ class ClaudeAgentSession implements AgentSession {
     const status = toObjectRecord(message)?.status;
     if (status === "compacting") {
       this.compacting = true;
+      this.compactionFinished = false;
       // Claude Code repeats this status every 30 seconds until the compaction
       // finishes. Each repeat used to open its own marker, and the app only ever
       // resolves one of them, so the rest stayed on "Compacting..." forever.

@@ -324,6 +324,7 @@ async function startSteeredTurn(sessionId: string): Promise<{
   session: AgentSession;
   query: () => ScriptedQuery | null;
   turn: AsyncGenerator<AgentStreamEvent>;
+  turnId: string;
   /** What the adapter reported about the steered message, as outcomes in order. */
   settled: string[];
 }> {
@@ -363,7 +364,7 @@ async function startSteeredTurn(sessionId: string): Promise<{
     providerMessageId: query?.prompts[1]?.uuid,
   });
 
-  return { session, query: () => query, turn, settled };
+  return { session, query: () => query, turn, turnId: start.value.turnId, settled };
 }
 
 test("interrupt discards a queued steer so it cannot resume the stopped turn", async () => {
@@ -386,6 +387,27 @@ test("interrupt discards a queued steer so it cannot resume the stopped turn", a
   await session.interrupt();
   await waitFor(() => query()?.interrupt.mock.calls.length === 2);
   expect(query()?.cancelAsyncMessage).not.toHaveBeenCalled();
+
+  await session.close();
+});
+
+test("a steer is refused while Claude compacts and accepted once it reports the end", async () => {
+  const { session, query, turnId } = await startSteeredTurn("steer-after-compaction-session");
+  const compactions: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "timeline" && event.item.type === "compaction")
+      compactions.push(event.item.status);
+  });
+  const steer = () => session.steerActiveTurn!("later steer", { expectedTurnId: turnId });
+
+  query()?.emit({ type: "system", subtype: "status", status: "compacting" });
+  await waitFor(() => compactions.length === 1);
+  expect(await steer()).toEqual({ status: "unavailable" });
+  // The summary message that follows the boundary has not arrived yet.
+  query()?.emit({ type: "system", subtype: "compact_boundary", uuid: "boundary-1" });
+  await waitFor(() => compactions.length === 2);
+  expect(compactions).toEqual(["loading", "completed"]);
+  expect(await steer()).toMatchObject({ status: "accepted" });
 
   await session.close();
 });

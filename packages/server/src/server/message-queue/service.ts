@@ -270,6 +270,11 @@ export class MessageQueueService {
     void this.delivery?.joinRunningTurn(agentId, messageId);
   }
 
+  /** The running turn can take messages again, so an answer still waiting may join it. */
+  joinWaitingAnswer(agentId: string): void {
+    if (this.queuedAnswersSync(agentId)) void this.delivery?.joinWaitingAnswer(agentId);
+  }
+
   /** The provider's report on a message that was handed to a running turn. */
   async steerSettled(
     agentId: string,

@@ -3735,6 +3735,7 @@ export class AgentManager {
             | "read"
             | "hasPendingItems"
             | "steerSettled"
+            | "joinWaitingAnswer"
             | "mutate"
             | "messageState"
             | "subscribe"
@@ -4215,6 +4216,7 @@ export class AgentManager {
           | "read"
           | "hasPendingItems"
           | "steerSettled"
+          | "joinWaitingAnswer"
           | "mutate"
           | "messageState"
           | "subscribe"
@@ -18596,6 +18598,13 @@ export class AgentManager {
       if (!this.agents.get(agentId)?.steersNotTaken?.has(event.clientMessageId)) return;
     }
     this.orderSessionEvent(agentId, event);
+    // A steer is refused while the provider compacts, so an answer given meanwhile is still queued.
+    if (
+      event.type === "timeline" &&
+      event.item.type === "compaction" &&
+      event.item.status === "completed"
+    )
+      this.messageQueueControl?.joinWaitingAnswer?.(agentId);
   }
 
   /** Handles an event after every earlier one of its session, also when some are being held. */
