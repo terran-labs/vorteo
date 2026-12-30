@@ -848,4 +848,107 @@ describe("DirectorySync synchronous hot-start seeding and live-data-wins precede
 
     directory.dispose();
   });
+
+  it("clears a host snapshot when all lists become empty while preserving other hosts", () => {
+    const storage = new MemoryWebStorage();
+    const cache = new HotStartCache({ storage: () => storage, debounceMs: 1_500 });
+    cache.writeHostSync("host-a", {
+      workspaces: new Map([["ws-a", makeWorkspace("ws-a")]]),
+      projects: new Map(),
+      agents: new Map([["agent-a", makeAgent("agent-a")]]),
+      activeTimeline: null,
+    });
+    cache.writeHostSync("host-b", {
+      workspaces: new Map([["ws-b", makeWorkspace("ws-b")]]),
+      projects: new Map(),
+      agents: new Map(),
+      activeTimeline: null,
+    });
+
+    // Empty capture for host-a deletes host-a but preserves host-b.
+    cache.scheduleWrite("host-a", () => ({
+      workspaces: new Map(),
+      projects: new Map(),
+      agents: new Map(),
+      activeTimeline: null,
+    }));
+    expect(cache.flushNow()).toBe(true);
+    expect(cache.readHostSync("host-a")).toBeNull();
+    expect(cache.readHostSync("host-b")?.workspaces.has("ws-b")).toBe(true);
+
+    // Clearing the final remaining host removes the storage key altogether.
+    cache.scheduleWrite("host-b", () => ({
+      workspaces: new Map(),
+      projects: new Map(),
+      agents: new Map(),
+      activeTimeline: null,
+    }));
+    expect(cache.flushNow()).toBe(true);
+    expect(storage.getItem(HOT_START_SNAPSHOT_STORAGE_KEY)).toBeNull();
+    cache.reset();
+  });
+
+  it("flushes pending debounced writes immediately on pagehide and hidden visibilitychange", () => {
+    vi.useFakeTimers();
+    const winListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    let visibilityState: "visible" | "hidden" = "visible";
+    vi.stubGlobal("window", {
+      addEventListener: (event: string, fn: () => void) => {
+        const set = winListeners.get(event) ?? new Set();
+        set.add(fn);
+        winListeners.set(event, set);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        winListeners.get(event)?.delete(fn);
+      },
+    });
+    vi.stubGlobal("document", {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener: (event: string, fn: () => void) => {
+        const set = docListeners.get(event) ?? new Set();
+        set.add(fn);
+        docListeners.set(event, set);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        docListeners.get(event)?.delete(fn);
+      },
+    });
+
+    try {
+      const storage = new MemoryWebStorage();
+      const cache = new HotStartCache({ storage: () => storage, debounceMs: 1_500 });
+
+      cache.scheduleWrite("host-1", () => ({
+        workspaces: new Map([["ws-1", makeWorkspace("ws-1", { name: "On Pagehide" })]]),
+        projects: new Map(),
+        agents: new Map(),
+        activeTimeline: null,
+      }));
+      expect(cache.readHostSync("host-1")).toBeNull();
+      for (const listener of winListeners.get("pagehide") ?? []) listener();
+      expect(cache.readHostSync("host-1")?.workspaces.get("ws-1")?.name).toBe("On Pagehide");
+
+      cache.scheduleWrite("host-1", () => ({
+        workspaces: new Map([["ws-2", makeWorkspace("ws-2", { name: "On Hidden" })]]),
+        projects: new Map(),
+        agents: new Map(),
+        activeTimeline: null,
+      }));
+      visibilityState = "visible";
+      for (const listener of docListeners.get("visibilitychange") ?? []) listener();
+      expect(cache.readHostSync("host-1")?.workspaces.has("ws-2")).toBe(false);
+
+      visibilityState = "hidden";
+      for (const listener of docListeners.get("visibilitychange") ?? []) listener();
+      expect(cache.readHostSync("host-1")?.workspaces.get("ws-2")?.name).toBe("On Hidden");
+
+      cache.reset();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });

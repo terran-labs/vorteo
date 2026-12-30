@@ -1,5 +1,33 @@
 # Vorteo changelog
 
+## 26.12.3000 - 2026-12-30
+
+### Improvements
+
+- The Host now limits how many messages of closed Claude and Codex threads it keeps in memory: up to 32 threads and 100,000 messages. The threads closed longest ago are released first and are read from disk when you open them again, which can take a few seconds for a very large thread.
+- The Host log no longer counts reopened threads as closed when it reports memory use.
+
+### Maintenance
+
+- The Mac install tests now also upgrade from 26.12.2900, the current stable release.
+- The test for removing old Lab releases gives its folders distinct ages, so it no longer fails when a fast machine creates them in the same instant.
+- The test of the profile page address follows the Settings screen, which now loads on demand.
+
+### Fixes
+
+- The startup copy is saved at once when you leave or hide the app, so a reload right after archiving or editing no longer shows an older list.
+- A Host with no threads left no longer shows its last archived thread for a moment when the app starts.
+- Reloading or reopening the address of an archived thread shows "Thread archived" with Restore again. The saved startup copy could still list the thread, and the app then moved to New thread as if it had just been archived.
+- After a reload on a slower device, a finished turn folds again when chats are set to collapse turns. The app had taken the saved startup messages for live ones and left the last reply marked as still being written.
+- A thread loaded in the background opens with a full first page of messages instead of half of one.
+- Reloading right after the last thread in a project is archived no longer leaves the archived thread in the sidebar. The startup copy could be a moment older than the saved list, and the app then asked the Host only for newer changes, so nothing removed the row.
+
+### Changed
+
+- Added a smooth 180 ms opacity fade-in and fade-out for the scrolled Scroll to top and Questions buttons in the sidebar top toolbar instead of snapping them in instantly, while continuing to drop them cleanly when space runs out.
+- Merged the focus breadcrumb directly into the `Threads` heading on standard themes (`Threads > Ancestor > Focused`), removing the separate `Top` breadcrumb row and allowing `Active / All` to wrap to the end of the trail across up to two lines.
+- Hover-revealed the focused folder's `⋮` menu at the right edge of the merged `Threads` heading on desktop with `TrailingActionScrim` fading out the right edge of the `All` button, and placed `⋮` immediately to the left of `Active / All` on touch so `Active / All` stays anchored at the right edge with clean tap targets.
+
 ## 26.12.2900 - 2026-12-29
 
 ### Maintenance

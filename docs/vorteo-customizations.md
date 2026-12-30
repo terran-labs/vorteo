@@ -1,5 +1,21 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-30): Scope: `AgentManager` now tracks genuinely closed passive-history (`claude` and `codex` family) native threads in an LRU set evicted only after real closes, pins retained timelines across reload, profile switch, and resume awaits so concurrent closes or low limits never wipe active or resuming threads, exempts non-passive and non-native threads, and clears `completeRetainedTimelines` when a thread resumes. No protocol, stored format, or UI change.
+
+Maintenance review (2026-12-30): Scope: the Mac upgrade list in the install tests workflow, its argument test and the release guide. The Linux list is unchanged because it covers installations with a Dev, which new installations don't have. The installer and the app are unchanged.
+
+Maintenance review (2026-12-30): Scope: `packages/app/src/runtime/hot-start-cache.ts`, `packages/app/src/runtime/directory-sync/index.ts`, and `packages/app/src/runtime/hot-start-cache.test.ts`. Verified with `hot-start-cache.test.ts`, `directory-sync/index.test.ts`, `oxfmt`, `oxlint`, and full monorepo `typecheck`. README unchanged.
+
+Maintenance review (2026-12-29): Checked all mounts of `SidebarFocusBreadcrumb` (`FolderSidebarList`, `FolderActiveFocusScope`, `FolderActiveFocusScopeForDemo`, `SidebarWorkspaceList`) and `ThreadSectionHeading` (desktop inline, mobile inline, and mobile sticky), plus `e2e/browser/demo-workspace.spec.ts` selectors (`sidebar-focus-breadcrumb`, `sidebar-focus-crumb-all`, `sidebar-focus-current`). Updated `docs/vorteo-customizations.md`, `packages/app/vitest.config.ts` (`use-sync-external-store/shim/with-selector`), and Chromium browser tests covering toolbar fade-in, desktop merged breadcrumb hover scrim, and touch left-of-toggle `⋮` placement.
+
+Maintenance review (2026-12-29): Scope: one server test. No product code changed. README unchanged.
+
+Maintenance review (2026-12-29): Scope: a test's stand-in modules in `packages/app`. No product code changed. README unchanged.
+
+Maintenance review (2026-12-29): Scope: the archive redirect hook now remembers only rows the Host has confirmed, idle prefetch uses the shared timeline page size, the fuller saved copy of a thread no longer counts startup-copy messages as live, the Settings test helpers wait for the on-demand Settings screen before deciding where they are, and the packaged System notice test opens the Questions window, where those items now live. No setting, stored format or Host change.
+
+Maintenance review (2026-12-29): Scope: when only the startup copy still lists a thread, space or project, the app drops that list's saved sync cursor and asks the Host for the full list once. No setting, stored format or Host change.
+
 Maintenance review (2026-12-29): Scope: a test's fake session store in `packages/app`. No product code changed. README unchanged.
 
 Maintenance review (2026-12-29): Scope: `packages/app/public/push-worker-1ad68553ff0e1489.js` (replacing `push-worker-e3cc1acd83f85f93.js`), `packages/app/src/web-push/browser.ts`, `packages/app/src/web-push/app-shell-worker.upgrade.test.ts`, `packages/app/src/app/_layout.tsx`, `packages/app/src/execution-installation/stale-interface-notice.web.tsx`, and `docs/development.md`. Addresses all seven upgrade cases raised during Builds review (Host install deleting prior release scripts, `200 text/html` SPA fallback responses under `/_expo/static/`, user reload serving stale shell, Live Dev eviction with coordinator `Accept: text/html` gating, 302 redirects including `/moved`, `?interface=safe`, and `?interface=live`, lazy chunk retention across refreshes, and single-shot cooldown-guarded recovery when an uncached lazy chunk is removed by an install) plus cache-eviction self-healing and localhost bypass. Verified in real Chromium with `packages/app/src/web-push/app-shell-worker.upgrade.test.ts` and `packages/app/src/web-push/browser.test.ts`, plus `oxlint`, `oxfmt`, and `typecheck`. Not verified: live M2 static web publish until Builds integrates this branch. README unchanged.
