@@ -1575,3 +1575,121 @@ it("does not enqueue a graph brief when the run signal aborts during the unloade
   await expect(queued).rejects.toThrow("run paused");
   expect((await queue.read(agentId)).items).toEqual([]);
 });
+
+it("falls back to loading the thread if a retained closed timeline is evicted during readSavedTimelineRows", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-eviction-fallback-"));
+  const agentStorage = new AgentStorage(join(root, "agents"), logger);
+  await agentStorage.initialize();
+  const message = {
+    agentId: "",
+    fromAgentId: "parent",
+    messageId: "graph-run:run-1/0/1/1:stopped",
+    text: "The step is no longer needed.",
+  };
+  let sessionCounter = 0;
+  let resumedReads = 0;
+  const baseClient = createTestAgentClient("codex");
+  const client: AgentClient = {
+    provider: baseClient.provider,
+    capabilities: baseClient.capabilities,
+    createSession: async (config, launchContext) => {
+      const session = await baseClient.createSession(config, launchContext);
+      sessionCounter += 1;
+      const handle = {
+        provider: "codex" as const,
+        sessionId: `native-codex-${sessionCounter}`,
+        nativeHandle: `native-codex-${sessionCounter}`,
+      };
+      session.describePersistence = () => handle;
+      return session;
+    },
+    resumeSession: async (handle, overrides, launchContext, resumeOptions) => {
+      const session = await baseClient.resumeSession(
+        handle,
+        overrides,
+        launchContext,
+        resumeOptions,
+      );
+      session.describePersistence = () => handle;
+      session.streamHistory = async function* (): AsyncGenerator<AgentStreamEvent> {
+        resumedReads += 1;
+        yield {
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "user_message",
+            text: message.text,
+            clientMessageId: message.messageId,
+          },
+        };
+      };
+      return session;
+    },
+    fetchCatalog: (opts) => baseClient.fetchCatalog(opts),
+    isAvailable: () => baseClient.isAvailable(),
+  };
+
+  const agentManager = new AgentManager({
+    clients: { codex: client },
+    registry: agentStorage,
+    logger,
+    maxClosedRetainedTimelineAgents: 1,
+    maxClosedRetainedTimelineRows: 1000,
+  });
+  const attachments = new QueueAttachmentStore(root);
+  const store = new MessageQueueStore(join(root, "queues"));
+  const queue = new MessageQueueService(store, attachments);
+  agentManager.setMessageQueueControl(queue);
+  const threads = createThreadHost({
+    create: {
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    },
+    pendingAdoption: () => false,
+    waitForResume: () => Promise.resolve(),
+  });
+  const borrowed = createBorrowedThreadHost({
+    threads,
+    agentManager,
+    agentStorage,
+    logger,
+    serverId: "server",
+  });
+  onTestFinished(async () => {
+    queue.close();
+    for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+    await agentManager.flushForShutdown();
+    await agentStorage.flush();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const agentA = await agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
+  const agentB = await agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
+  message.agentId = agentA.id;
+  await agentManager.closeAgent(agentA.id);
+  expect(agentManager.hasCompleteRetainedTimeline(agentA.id)).toBe(true);
+
+  const realGet = agentStorage.get.bind(agentStorage);
+  let evicted = false;
+  agentStorage.get = async (id) => {
+    if (!evicted && id === agentA.id) {
+      evicted = true;
+      // Closing B under maxClosedRetainedTimelineAgents=1 evicts A's retained timeline
+      // right inside readSavedTimelineRows' registry lookup await.
+      await agentManager.closeAgent(agentB.id);
+    }
+    return realGet(id);
+  };
+
+  await expect(borrowed.tell(message)).resolves.toBeUndefined();
+  expect(evicted).toBe(true);
+  expect(resumedReads).toBe(1);
+  expect((await queue.read(agentA.id)).items).toEqual([]);
+});
