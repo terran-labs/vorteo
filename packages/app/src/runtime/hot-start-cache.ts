@@ -509,6 +509,7 @@ export class HotStartCache {
   private readonly hostCaptures = new Map<string, () => HotStartCaptureInput | null>();
   private readonly pendingCaptures = new Map<string, () => HotStartCaptureInput | null>();
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
+  private unbindLifecycleFlush: (() => void) | null = null;
 
   constructor(options: HotStartCacheOptions = {}) {
     this.resolveStorage = options.storage ?? resolveDefaultWebStorage;
@@ -550,12 +551,40 @@ export class HotStartCache {
     const resolvedCapture = capture ?? this.hostCaptures.get(serverId);
     if (!resolvedCapture) return;
     if (!this.resolveStorage()) return;
+    this.ensureLifecycleFlushBound();
     this.pendingCaptures.set(serverId, resolvedCapture);
     if (this.writeTimer !== null) return;
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null;
       this.flushNow();
     }, this.debounceMs);
+  }
+
+  private ensureLifecycleFlushBound(): void {
+    if (this.unbindLifecycleFlush) return;
+    const win =
+      typeof window !== "undefined" && typeof window.addEventListener === "function"
+        ? window
+        : null;
+    const doc =
+      typeof document !== "undefined" && typeof document.addEventListener === "function"
+        ? document
+        : null;
+    if (!win && !doc) return;
+    const onPageHide = () => {
+      this.flushNow();
+    };
+    const onVisibilityChange = () => {
+      if (doc?.visibilityState === "hidden") {
+        this.flushNow();
+      }
+    };
+    win?.addEventListener("pagehide", onPageHide);
+    doc?.addEventListener("visibilitychange", onVisibilityChange);
+    this.unbindLifecycleFlush = () => {
+      win?.removeEventListener("pagehide", onPageHide);
+      doc?.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }
 
   /** Immediately persists a single host snapshot (mainly for tests or explicit flush). */
@@ -599,6 +628,10 @@ export class HotStartCache {
         input.agents.size === 0 &&
         !input.activeTimeline
       ) {
+        if (Object.hasOwn(envelope.servers, serverId)) {
+          delete envelope.servers[serverId];
+          updated = true;
+        }
         continue;
       }
       envelope.servers[serverId] = buildStoredHostSnapshot(input);
@@ -606,6 +639,14 @@ export class HotStartCache {
       updated = true;
     }
     if (!updated) return false;
+    if (Object.keys(envelope.servers).length === 0) {
+      try {
+        storage.removeItem(HOT_START_SNAPSHOT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+      return true;
+    }
     return this.persistEnvelope(storage, envelope, lastServerId);
   }
 
@@ -672,6 +713,8 @@ export class HotStartCache {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
     }
+    this.unbindLifecycleFlush?.();
+    this.unbindLifecycleFlush = null;
     this.pendingCaptures.clear();
     this.hostCaptures.clear();
   }

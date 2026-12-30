@@ -532,40 +532,47 @@ export class DirectorySync {
     }
   }
 
+  private selectHotStartActiveTimeline(
+    session: NonNullable<ReturnType<typeof useSessionStore.getState>["sessions"][string]>,
+  ): HotStartCaptureInput["activeTimeline"] {
+    const readCombined = (agentId: string) => {
+      const tail = session.agentStreamTail.get(agentId) ?? [];
+      const head = session.agentStreamHead.get(agentId) ?? [];
+      return head.length > 0 ? [...tail, ...head] : tail;
+    };
+    const focusedId = session.focusedAgentId;
+    const focused = focusedId ? session.agents.get(focusedId) : undefined;
+    if (focusedId && focused && !focused.archivedAt) {
+      const items = readCombined(focusedId);
+      if (items.length > 0) return { agentId: focusedId, items };
+    }
+    let bestAgentId: string | null = null;
+    let bestActivity = -1;
+    for (const [agentId, tail] of session.agentStreamTail) {
+      if (tail.length === 0) continue;
+      const agent = session.agents.get(agentId);
+      if (!agent || agent.archivedAt) continue;
+      const activity = agent.lastActivityAt.getTime();
+      if (activity >= bestActivity) {
+        bestActivity = activity;
+        bestAgentId = agentId;
+      }
+    }
+    return bestAgentId ? { agentId: bestAgentId, items: readCombined(bestAgentId) } : null;
+  }
+
   private captureHotStartInput(): HotStartCaptureInput | null {
     const session = useSessionStore.getState().sessions[this.serverId];
     if (!session) return null;
-    let activeTimeline: HotStartCaptureInput["activeTimeline"] = null;
-    const candidateAgentId = session.focusedAgentId;
-    if (candidateAgentId) {
-      const tail = session.agentStreamTail.get(candidateAgentId) ?? [];
-      const head = session.agentStreamHead.get(candidateAgentId) ?? [];
-      const combined = head.length > 0 ? [...tail, ...head] : tail;
-      if (combined.length > 0) {
-        activeTimeline = { agentId: candidateAgentId, items: combined };
-      }
-    }
-    if (!activeTimeline && session.agentStreamTail.size > 0) {
-      let bestAgentId: string | null = null;
-      let bestActivity = -1;
-      for (const [agentId, tail] of session.agentStreamTail) {
-        if (tail.length === 0) continue;
-        const agent = session.agents.get(agentId);
-        if (agent?.archivedAt) continue;
-        const activity = agent?.lastActivityAt.getTime() ?? 0;
-        if (activity >= bestActivity) {
-          bestActivity = activity;
-          bestAgentId = agentId;
-        }
-      }
-      if (bestAgentId) {
-        const tail = session.agentStreamTail.get(bestAgentId) ?? [];
-        const head = session.agentStreamHead.get(bestAgentId) ?? [];
-        activeTimeline = {
-          agentId: bestAgentId,
-          items: head.length > 0 ? [...tail, ...head] : tail,
-        };
-      }
+    const activeTimeline = this.selectHotStartActiveTimeline(session);
+    const isEmpty =
+      session.workspaces.size === 0 &&
+      session.projects.size === 0 &&
+      session.agents.size === 0 &&
+      !activeTimeline;
+    // Never wipe a saved startup copy before the Host has confirmed an empty directory.
+    if (isEmpty && !session.hasHydratedWorkspaces && !session.hasHydratedAgents) {
+      return null;
     }
     return {
       workspaces: session.workspaces,
