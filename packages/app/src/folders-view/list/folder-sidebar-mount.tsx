@@ -454,6 +454,12 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
     }),
     [placeNames, sidebar.marks, sidebar.rollups, sidebar.tree.folders, workspaceEntries],
   );
+  const showThreadsInSidebar = useCallback(() => {
+    if (!canExpand) return;
+    useSidebarFocusStore.getState().setFocus(null);
+    if (viewMode !== "folders") setSidebarViewMode("folders");
+    onExpand();
+  }, [canExpand, onExpand, viewMode]);
   return (
     <FolderRail
       header={header}
@@ -461,6 +467,8 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
       entries={entries}
       placeNames={placeNames}
       onSelectFolder={onSelectFolder}
+      onExpand={showThreadsInSidebar}
+      roots={sidebar.tree.children}
       previewData={previewData}
     />
   );

@@ -103,7 +103,15 @@ import { isPostponedRequest } from "./postponed-store";
 import { PostponeButton } from "./postponed-ui";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
-import { deleteQuestion, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
+import { OfflineQuestionOutboxBanner } from "@/offline-outbox/outbox-banner";
+import { useOfflineOutboxStore } from "@/offline-outbox/store";
+import { markQuestionsRead, questionReadKey, questionReadStamp } from "./read-store";
+import {
+  deleteQuestion,
+  queueOfflineQuestionAnswer,
+  sendQuestionAnswer,
+  type AnswerTarget,
+} from "./send-answer";
 import { collapseThreadOpenQuestions } from "./single-slot";
 import type { SubThreadQuestions, ThreadApproval } from "./global-model";
 import {
@@ -118,6 +126,9 @@ import {
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
+const flushServerOfflineOutbox = (targetServerId: string) => {
+  getHostRuntimeStore().flushOfflineOutbox(targetServerId);
+};
 const HEADING_ICON = <TaskCardIcon kind="question" />;
 /** Shown once every question on the thread has its answer. */
 const ANSWERED_ICON = <TaskCardIcon kind="questionsAnswered" />;
@@ -264,10 +275,33 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
     setExpanded,
     supported,
   ]);
+  const isHostOnline = useHostRuntimeIsConnected(serverId);
+  const offlineQuestionCount = useOfflineOutboxStore(
+    (state) =>
+      state.entries.filter(
+        (entry) =>
+          entry.kind === "question_answer" &&
+          entry.serverId === serverId &&
+          entry.agentId === agentId,
+      ).length,
+  );
   const ownCount = groups.open.length + visibleTriage.length + groups.answered.length;
   const totalCount = ownCount + subThreads.length + subApprovals.length;
-  if ((!supported && subApprovals.length === 0) || totalCount === 0) {
+  if (
+    (!supported && subApprovals.length === 0 && offlineQuestionCount === 0) ||
+    (totalCount === 0 && offlineQuestionCount === 0)
+  ) {
     return null;
+  }
+  if (totalCount === 0 && offlineQuestionCount > 0) {
+    return (
+      <OfflineQuestionOutboxBanner
+        serverId={serverId}
+        agentId={agentId}
+        isOnline={isHostOnline}
+        onRetry={flushServerOfflineOutbox}
+      />
+    );
   }
   const hiddenInline =
     visibleTriage.length < triageQuestions.length || open.length < waiting.length;
@@ -717,6 +751,16 @@ function OpenQuestionsContent({
   const hasBodyContent = hasUnanswered || postponedCount > 0 || allAnswered.length > 0;
   const isExpanded = hiddenInlineOnly ? openedWhileHiddenInline : expanded;
   const bodyVisible = isExpanded && hasBodyContent;
+  // Seeing a thread's open questions inline marks them read in the global unread tracker.
+  useEffect(() => {
+    if (!bodyVisible || !serverId || !agentId || open.length === 0) return;
+    markQuestionsRead(
+      open.map((question) => ({
+        key: questionReadKey(serverId, agentId, question.id),
+        stamp: questionReadStamp(question),
+      })),
+    );
+  }, [agentId, bodyVisible, open, serverId]);
   const toggle = useCallback(() => {
     if (hiddenInlineOnly) setOpenedWhileHiddenInline((value) => !value);
     else setExpanded(!expanded);
@@ -758,6 +802,12 @@ function OpenQuestionsContent({
             />
             {headingAction ? <TaskCardActions>{headingAction}</TaskCardActions> : null}
           </TaskCardHeader>
+          <OfflineQuestionOutboxBanner
+            serverId={serverId}
+            agentId={agentId}
+            isOnline={canAnswer}
+            onRetry={flushServerOfflineOutbox}
+          />
           {bodyVisible ? (
             <View>
               {open.map((question, index) => (
@@ -901,18 +951,24 @@ function clearAnsweredMarks(serverId: string, agentId: string, questionId: strin
  */
 export function useQuestionAnswer(serverId: string, agentId: string, readOnly: boolean) {
   const { target, reportError } = useAnswerTarget(serverId, agentId, readOnly);
+  const canQueueOffline = !readOnly && serverId.length > 0 && agentId.length > 0;
   const answer = useCallback(
     (input: AnswerInput) => {
       if (!target) {
+        if (canQueueOffline && !input.attachments?.length) {
+          clearAnsweredMarks(serverId, agentId, input.questionId);
+          void queueOfflineQuestionAnswer({ serverId, agentId, onFailed: reportError }, input);
+          return;
+        }
         reportError(new Error("Reconnect to an active thread before answering."));
         return;
       }
       clearAnsweredMarks(serverId, agentId, input.questionId);
       void sendQuestionAnswer(target, input);
     },
-    [agentId, reportError, serverId, target],
+    [agentId, canQueueOffline, reportError, serverId, target],
   );
-  return { canAnswer: target !== null, answer };
+  return { canAnswer: target !== null || canQueueOffline, answer };
 }
 
 /**

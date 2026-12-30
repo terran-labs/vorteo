@@ -29,6 +29,7 @@ import {
   removeSessionHost,
   renderPlannedPlist,
   restartSessionHost,
+  sessionHostExecutorEnabled,
   sessionHostLabel,
   type SessionHostPorts,
 } from "./session-host-job.js";
@@ -453,11 +454,13 @@ test("remove boots out an idle host, waits for it to exit and deletes the plist"
   });
   expect(result).toEqual({ detail: "The session host job is removed.", forced: false });
   expect(progress.reported).toEqual(["applying", "verifying"]);
-  // The restart marker is removed too, so a leftover never makes workers wait for a removed host.
+  // The restart marker and release receipt are removed too, so neither a leftover restart wait nor
+  // a stale retention receipt outlives a verified removal.
   expect(fake.state.calls).toEqual([
     `launchctl bootout gui/${UID}/${LABEL}`,
     `remove ${PLIST}`,
     `remove ${HOME}/session-host/restarting`,
+    `remove ${HOME}/session-host/release.json`,
   ]);
 });
 
@@ -682,6 +685,7 @@ test("a job whose host is gone is removed at once, even when launchd no longer l
     `launchctl bootout gui/${UID}/${LABEL}`,
     `remove ${PLIST}`,
     `remove ${HOME}/session-host/restarting`,
+    `remove ${HOME}/session-host/release.json`,
   ]);
 });
 
@@ -700,6 +704,7 @@ test("a host that survives bootout is killed only after its command is verified"
     "kill 4242 SIGKILL",
     `remove ${PLIST}`,
     `remove ${HOME}/session-host/restarting`,
+    `remove ${HOME}/session-host/release.json`,
   ]);
 });
 
@@ -974,4 +979,15 @@ test("derives and inspects session host plans on installer-layout Hosts via depl
     detail: false,
   });
   expect(status.supported).toBe(true);
+  expect(sessionHostExecutorEnabled(installerConfig, "darwin")).toBe(true);
+  expect(sessionHostExecutorEnabled(installerConfig, "linux")).toBe(false);
+  expect(sessionHostExecutorEnabled(testConfig({ sourceUpdates: undefined }), "darwin")).toBe(
+    false,
+  );
+  expect(
+    sessionHostExecutorEnabled(
+      { ...installerConfig, host: { ...installerConfig.host, startupValidation: undefined } },
+      "darwin",
+    ),
+  ).toBe(false);
 });

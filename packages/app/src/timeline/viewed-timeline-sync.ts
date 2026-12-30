@@ -3,6 +3,7 @@ import {
   planTimelineResumeFetch,
   type ProjectedTimelineForwardFetchPlan,
 } from "./timeline-sync-plan";
+import { isHotStartTimelineItem } from "@/runtime/hot-start-cache";
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import {
   selectAgentTimelineState,
@@ -59,9 +60,14 @@ async function prepareCachedTimeline(input: {
     }
     if (currentTimeline.status !== "cold") return undefined;
   }
+  // The startup copy may already have painted its last few messages. They are saved history, and
+  // counting them as live would leave a finished reply looking like it is still being written.
   const liveItems =
     currentTimeline.status === "painted"
-      ? [...currentTimeline.items, ...(currentHead ?? [])]
+      ? [
+          ...currentTimeline.items.filter((item) => !isHotStartTimelineItem(item)),
+          ...(currentHead ?? []),
+        ]
       : (currentHead ?? []);
   const replacement = replaceWithCanonicalStream({
     canonical: stored.items,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -57,14 +58,43 @@ test("main takes pull requests only, even from Builds; release tags need Builds"
   assert.equal(refusePush("refs/heads/a 1 refs/heads/feat/a 2\n", {}), null);
 });
 
-test("the installation client refuses request commands outside Builds before reading config", async () => {
+test("only Host instruction proposals pass the installation request guard outside Builds", async (t) => {
   const client = path.resolve("scripts/installation-agent.mjs");
-  await assert.rejects(
-    run(process.execPath, [client, "--config", "/nonexistent/config.json", "request-restart"], {
-      env: withoutBuilds,
-    }),
-    (error) => /reserved for the Vorteo :: Builds thread/.test(String(error.stderr)),
-  );
+  const dir = mkdtempSync(path.join(os.tmpdir(), "instruction-proposal-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, "client.json");
+  const file = path.join(dir, "proposal.txt");
+  const invoke = (...args) =>
+    run(process.execPath, [client, "--config", config, ...args], { env: withoutBuilds });
+  const reserved = (error) => /reserved for the Vorteo :: Builds thread/.test(error.stderr);
+  await assert.rejects(invoke("request-restart"), reserved);
+  await assert.rejects(invoke("management-cancel"), reserved);
+
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    res.end(JSON.stringify({ id: "proposal", status: "pending" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const propose = () =>
+    invoke(
+      "request-instructions",
+      "--instructions-file",
+      file,
+      "--base-revision",
+      "1",
+      "--reason",
+      "Clarify the rules",
+    );
+  writeFileSync(file, "Proposed text");
+  writeFileSync(config, JSON.stringify({ origin, kind: "container-agent" }));
+  await assert.rejects(propose(), reserved);
+  writeFileSync(config, JSON.stringify({ origin, kind: "host-agent" }));
+  const { stdout } = await propose();
+  assert.deepEqual(requests, [["POST", "/api/installation/instruction-requests"]]);
+  assert.equal(JSON.parse(stdout).status, "pending");
 });
 
 test("the pre-push hook refuses main for everyone and allows task branches", async () => {

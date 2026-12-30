@@ -8,7 +8,18 @@ import {
   type SupervisorWorkerLaunchState,
 } from "./supervisor-worker-launch.js";
 import { fork, spawn, type ChildProcess, type StdioOptions } from "child_process";
-import { fstatSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  ftruncateSync,
+  openSync,
+  readSync,
+  renameSync,
+  statSync,
+  truncateSync,
+  writeSync,
+} from "node:fs";
 import path from "node:path";
 import {
   createStream as createRotatingFileStream,
@@ -22,6 +33,203 @@ const WORKER_TERMINATION_GRACE_MS = 10_000;
 // daemon.log at supervisor exit, wait this long for the worker's pipes to close so that output,
 // often a crash's stack trace, is recorded. A descendant holding the pipes can keep them open.
 const WORKER_OUTPUT_DRAIN_MS = 1_000;
+// launchd StandardOutPath / systemd StandardOutput=append redirects stdout/stderr into an
+// unrotated host.log. Cap and copy-rotate it so it cannot grow to multi-GB on long-lived Hosts.
+const DEFAULT_STDIO_LOG_MAX_BYTES = 50 * 1024 * 1024;
+const DEFAULT_STDIO_LOG_MAX_BACKUPS = 2;
+const STDIO_COPY_CHUNK_BYTES = 256 * 1024;
+
+function parsePositiveIntegerEnv(value: string | undefined): number | null {
+  if (!value) return null;
+  const parsed = Number.parseInt(value.trim(), 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function copyFileTailSync(
+  sourceFd: number,
+  sourceSize: number,
+  destinationPath: string,
+  maxBytes: number,
+): void {
+  const bytesToCopy = Math.min(sourceSize, maxBytes);
+  const startOffset = Math.max(0, sourceSize - bytesToCopy);
+  const destinationFd = openSync(destinationPath, "w", 0o600);
+  try {
+    const buffer = Buffer.allocUnsafe(Math.min(STDIO_COPY_CHUNK_BYTES, Math.max(1, bytesToCopy)));
+    let remaining = bytesToCopy;
+    let offset = startOffset;
+    while (remaining > 0) {
+      const toRead = Math.min(buffer.length, remaining);
+      const bytesRead = readSync(sourceFd, buffer, 0, toRead, offset);
+      if (bytesRead <= 0) break;
+      writeSync(destinationFd, buffer, 0, bytesRead);
+      offset += bytesRead;
+      remaining -= bytesRead;
+    }
+  } finally {
+    closeSync(destinationFd);
+  }
+}
+
+function resolveMatchingLogPath(
+  fdStat: { dev: bigint; ino: bigint },
+  candidates: readonly string[],
+): string | null {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      const candidateStat = statSync(candidate, { bigint: true });
+      if (candidateStat.dev === fdStat.dev && candidateStat.ino === fdStat.ino) {
+        return candidate;
+      }
+    } catch {
+      // Candidate path does not exist or cannot be inspected.
+    }
+  }
+  return null;
+}
+
+function defaultTruncateMatchedLogFile(
+  fd: number,
+  matchedPath: string,
+  info: { dev: bigint; ino: bigint },
+): void {
+  try {
+    ftruncateSync(fd, 0);
+  } catch (fdError) {
+    // On Windows, O_APPEND descriptors lack FILE_WRITE_DATA for ftruncate; fall back to
+    // path truncation only after confirming the path still points to the same file.
+    const current = statSync(matchedPath, { bigint: true });
+    if (current.dev !== info.dev || current.ino !== info.ino) {
+      throw fdError;
+    }
+    truncateSync(matchedPath, 0);
+  }
+}
+
+function rotateBackupFiles(logPath: string, maxBackups: number): void {
+  for (let index = maxBackups; index >= 2; index -= 1) {
+    const from = `${logPath}.${index - 1}`;
+    const to = `${logPath}.${index}`;
+    if (existsSync(from)) {
+      renameSync(from, to);
+    }
+  }
+}
+
+function rotateMatchedLogFile(
+  matchedPath: string,
+  fileSize: number,
+  maxBytes: number,
+  maxBackups: number,
+): boolean {
+  try {
+    rotateBackupFiles(matchedPath, maxBackups);
+    const readFd = openSync(matchedPath, "r");
+    try {
+      copyFileTailSync(readFd, fileSize, `${matchedPath}.1`, maxBytes);
+    } finally {
+      closeSync(readFd);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Enforces a size cap and safe copy-truncate rotation on regular-file stdout/stderr
+ * targets (such as launchd/systemd `host.log`) without breaking O_APPEND file descriptors.
+ * Never truncates unless the descriptor matches a known log path and its tail backup succeeds.
+ */
+export function createStdioLogRotator(options: {
+  logFile?: SupervisorLogFileOptions;
+  env?: NodeJS.ProcessEnv;
+  fds?: readonly number[];
+  maxBytes?: number;
+  maxBackups?: number;
+  onWarning?: (message: string) => void;
+  truncateFile?: (fd: number, matchedPath: string, info: { dev: bigint; ino: bigint }) => void;
+}): { observeBytes: (count: number) => void; checkNow: () => void } {
+  const env = options.env ?? process.env;
+  const maxBytes =
+    options.maxBytes ??
+    parsePositiveIntegerEnv(env.PASEO_HOST_LOG_MAX_BYTES) ??
+    DEFAULT_STDIO_LOG_MAX_BYTES;
+  const maxBackups = options.maxBackups ?? DEFAULT_STDIO_LOG_MAX_BACKUPS;
+  if (maxBytes <= 0) {
+    return { observeBytes: () => {}, checkNow: () => {} };
+  }
+  const fds = options.fds ?? [1, 2];
+  const onWarning =
+    options.onWarning ??
+    ((message: string) => {
+      process.stderr.write(`${message}\n`);
+    });
+  const truncateFile = options.truncateFile ?? defaultTruncateMatchedLogFile;
+  const candidatePaths: string[] = [];
+  if (env.VORTEO_HOST_LOG_PATH?.trim()) candidatePaths.push(env.VORTEO_HOST_LOG_PATH.trim());
+  if (options.logFile?.path) {
+    const logDir = path.dirname(options.logFile.path);
+    // Installed Hosts place daemon.log in <root>/state/host/daemon.log and launchd's
+    // host.log in <root>/logs/host.log (two levels up from state/host).
+    candidatePaths.push(
+      path.resolve(logDir, "../../logs/host.log"),
+      path.resolve(logDir, "../logs/host.log"),
+      path.resolve(logDir, "host.log"),
+    );
+  }
+  const checkThreshold = Math.min(1024 * 1024, Math.max(1024, Math.floor(maxBytes / 4)));
+  let bytesSinceCheck = 0;
+  let disabled = false;
+
+  const checkNow = (): void => {
+    if (disabled) return;
+    bytesSinceCheck = 0;
+    const seen = new Set<string>();
+    for (const fd of fds) {
+      let info: { dev: bigint; ino: bigint; size: bigint; isFile: () => boolean };
+      try {
+        info = fstatSync(fd, { bigint: true });
+      } catch {
+        // Ignore closed or non-stat-able descriptors (pipes, sockets, /dev/null).
+        continue;
+      }
+      if (!info.isFile()) continue;
+      const identity = `${info.dev}:${info.ino}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      const fileSize = Number(info.size);
+      if (fileSize < maxBytes) continue;
+      const matchedPath = resolveMatchingLogPath(info, candidatePaths);
+      if (!matchedPath) continue;
+      if (maxBackups > 0 && !rotateMatchedLogFile(matchedPath, fileSize, maxBytes, maxBackups)) {
+        continue;
+      }
+      try {
+        truncateFile(fd, matchedPath, info);
+      } catch (error) {
+        // Never keep copying up to maxBytes on every future check if truncation fails.
+        disabled = true;
+        const detail = error instanceof Error ? error.message : String(error);
+        onWarning(
+          `Disabling host.log rotation for this process after truncating ${matchedPath} failed: ${detail}`,
+        );
+        return;
+      }
+    }
+  };
+
+  const observeBytes = (count: number): void => {
+    if (disabled) return;
+    bytesSinceCheck += count;
+    if (bytesSinceCheck >= checkThreshold) {
+      checkNow();
+    }
+  };
+
+  return { observeBytes, checkNow };
+}
 
 interface SupervisorLogFileOptions {
   path: string;
@@ -323,6 +531,16 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     writeLifecycleLog(message);
   };
 
+  const stdioLogRotator = createStdioLogRotator({
+    logFile: options.logFile,
+    env: workerEnv,
+    onWarning: (message) => {
+      process.stderr.write(`[${options.name}] ${message}\n`);
+      writeLifecycleLog(message, { level: "warn" });
+    },
+  });
+  stdioLogRotator.checkNow();
+
   // Resolves once the most recent worker's stdout and stderr have closed.
   let workerOutputClosed: Promise<void> = Promise.resolve();
   const drainWorkerOutput = async (): Promise<void> => {
@@ -520,11 +738,13 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
     child.stdout?.on("data", (chunk: Buffer) => {
       process.stdout.write(chunk);
+      stdioLogRotator.observeBytes(chunk.length);
       writeDurableChunk(chunk);
     });
 
     child.stderr?.on("data", (chunk: Buffer) => {
       process.stderr.write(chunk);
+      stdioLogRotator.observeBytes(chunk.length);
       writeDurableChunk(chunk);
     });
 

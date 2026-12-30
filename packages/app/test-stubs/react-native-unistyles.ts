@@ -182,7 +182,18 @@ function resolveStyles<T>(styles: T): T {
   ) as T;
 }
 
+const ABSOLUTE_FILL = {
+  position: "absolute" as const,
+  left: 0,
+  right: 0,
+  top: 0,
+  bottom: 0,
+};
+
 export const StyleSheet = {
+  absoluteFill: ABSOLUTE_FILL,
+  absoluteFillObject: ABSOLUTE_FILL,
+  hairlineWidth: 1,
   addChangeListener: () => () => undefined,
   create: <T>(styles: T | StyleFactory<T>): T =>
     resolveStyles(isStyleFactory(styles) ? styles(testTheme) : styles),

@@ -10,6 +10,8 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
+  ArrowDownUp,
+  CalendarClock,
   Captions,
   Hash,
   Circle,
@@ -17,14 +19,20 @@ import {
   CircleDashed,
   Clock,
   Diff,
+  Eye,
   EyeOff,
   Folder,
   GitBranch,
   GitPullRequest,
   Globe,
+  GripVertical,
+  Layers,
+  MessageSquare,
   Server,
+  Settings,
   Tag,
   Type,
+  X,
 } from "lucide-react-native";
 import {
   MenuItem,
@@ -63,9 +71,42 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircle = withUnistyles(Circle);
+const ThemedLayers = withUnistyles(Layers);
+const ThemedArrowDownUp = withUnistyles(ArrowDownUp);
+const ThemedType = withUnistyles(Type);
+const ThemedEye = withUnistyles(Eye);
+const ThemedServer = withUnistyles(Server);
+const ThemedFolder = withUnistyles(Folder);
+const ThemedTag = withUnistyles(Tag);
+const ThemedGripVertical = withUnistyles(GripVertical);
+const ThemedCalendarClock = withUnistyles(CalendarClock);
+const ThemedMessageSquare = withUnistyles(MessageSquare);
+const ThemedX = withUnistyles(X);
+const ThemedSettings = withUnistyles(Settings);
 
 /** Fits the item's 16pt leading slot with a hair of room, matching the trailing check. */
 const OPTION_ICON_SIZE = 14;
+
+const ROOT_LEADING_ICONS = {
+  grouping: <ThemedLayers size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  sort: <ThemedArrowDownUp size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  titleSource: <ThemedType size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  show: <ThemedEye size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  hostFilter: <ThemedServer size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  projectFilter: <ThemedFolder size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  labelFilter: <ThemedTag size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+};
+
+const SORT_OPTION_ICONS = {
+  manual: <ThemedGripVertical size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  created: <ThemedCalendarClock size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+  lastPrompt: <ThemedMessageSquare size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+};
+
+const CLEAR_FILTER_ICON = <ThemedX size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />;
+const MANAGE_LABELS_ICON = <ThemedSettings size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />;
+const ALL_PROJECTS_ICON = <ThemedFolder size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />;
+const ALL_HOSTS_ICON = <ThemedServer size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />;
 
 /**
  * Unlabelled's stand-in for a color dot: the same circle at the same size, hollow.
@@ -315,6 +356,7 @@ export function useSidebarDisplayPreferenceSection(): {
       {offersGrouping ? (
         <MenuSubTrigger
           id="grouping"
+          leading={ROOT_LEADING_ICONS.grouping}
           value={
             groupingLabels?.[preferences.grouping] ?? t(GROUPING_LABEL_KEYS[preferences.grouping])
           }
@@ -326,6 +368,7 @@ export function useSidebarDisplayPreferenceSection(): {
       {preferences.grouping === "project" ? (
         <MenuSubTrigger
           id="sort"
+          leading={ROOT_LEADING_ICONS.sort}
           value={t(
             `sidebar.display.sort.${workspaceSortSupported ? preferences.workspaceSort : "manual"}`,
           )}
@@ -336,12 +379,13 @@ export function useSidebarDisplayPreferenceSection(): {
       <ThreadOrderToggle grouping={preferences.grouping} />
       <MenuSubTrigger
         id="titleSource"
+        leading={ROOT_LEADING_ICONS.titleSource}
         value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
         testID="sidebar-display-title-source"
       >
         {t("sidebar.display.titleSource.label")}
       </MenuSubTrigger>
-      <MenuSubTrigger id="show" testID="sidebar-display-show">
+      <MenuSubTrigger id="show" leading={ROOT_LEADING_ICONS.show} testID="sidebar-display-show">
         {t("sidebar.display.show.label")}
       </MenuSubTrigger>
       {showHostFilter ? (
@@ -351,6 +395,7 @@ export function useSidebarDisplayPreferenceSection(): {
           from the root rather than making you open it to find out. */}
           <MenuSubTrigger
             id="hostFilter"
+            leading={ROOT_LEADING_ICONS.hostFilter}
             indicator={preferences.hostFilters.length > 0}
             testID="sidebar-display-host-filter"
           >
@@ -366,6 +411,7 @@ export function useSidebarDisplayPreferenceSection(): {
           {showHostFilter ? null : <MenuSeparator />}
           <MenuSubTrigger
             id="projectFilter"
+            leading={ROOT_LEADING_ICONS.projectFilter}
             indicator={resolvedProjectFilters.length > 0}
             testID="sidebar-display-project-filter"
           >
@@ -378,6 +424,7 @@ export function useSidebarDisplayPreferenceSection(): {
           <MenuSeparator />
           <MenuSubTrigger
             id="labelFilter"
+            leading={ROOT_LEADING_ICONS.labelFilter}
             indicator={hasActiveSidebarLabelFilter(preferences.labelFilter)}
             testID="sidebar-display-label-filter"
           >
@@ -409,6 +456,7 @@ function SortPage({
   return (
     <>
       <MenuItem
+        leading={SORT_OPTION_ICONS.manual}
         closeOnSelect={false}
         selected={!automaticSortSupported || preferences.workspaceSort === "manual"}
         onSelect={selectManual}
@@ -418,6 +466,7 @@ function SortPage({
       {automaticSortSupported ? (
         <>
           <MenuItem
+            leading={SORT_OPTION_ICONS.created}
             closeOnSelect={false}
             selected={preferences.workspaceSort === "created"}
             onSelect={selectCreated}
@@ -425,6 +474,7 @@ function SortPage({
             {t("sidebar.display.sort.created")}
           </MenuItem>
           <MenuItem
+            leading={SORT_OPTION_ICONS.lastPrompt}
             closeOnSelect={false}
             selected={preferences.workspaceSort === "lastPrompt"}
             onSelect={selectLastPrompt}
@@ -482,6 +532,7 @@ function LabelFilterPage({
         <>
           <MenuSeparator />
           <MenuItem
+            leading={CLEAR_FILTER_ICON}
             closeOnSelect={false}
             onSelect={preferences.clearLabelFilter}
             testID="sidebar-label-filter-clear"
@@ -491,7 +542,7 @@ function LabelFilterPage({
         </>
       ) : null}
       <MenuSeparator />
-      <MenuItem onSelect={onManage} testID="sidebar-label-manage">
+      <MenuItem leading={MANAGE_LABELS_ICON} onSelect={onManage} testID="sidebar-label-manage">
         {t("workspaceLabels.manage.open")}
       </MenuItem>
     </>
@@ -702,6 +753,7 @@ function ProjectFilterPage({
   return (
     <>
       <MenuItem
+        leading={ALL_PROJECTS_ICON}
         selected={resolvedProjectFilters.length === 0}
         closeOnSelect={false}
         onSelect={preferences.clearProjectFilters}
@@ -774,6 +826,7 @@ function HostFilterPage({
   return (
     <>
       <MenuItem
+        leading={ALL_HOSTS_ICON}
         selected={preferences.hostFilters.length === 0}
         closeOnSelect={false}
         onSelect={preferences.clearHostFilters}

@@ -539,7 +539,9 @@ export function createRunService(options: RunServiceOptions): RunService {
   const recordStore = createRunRecordStore({ home, now });
   const queue = createStepQueue({
     places: placesInQueue,
-    onProblem: (error) => onProblem({ kind: "run-failed", runId: "", error }),
+    onProblem: (error) => {
+      if (!closed) onProblem({ kind: "run-failed", runId: "", error });
+    },
   });
   /** Every move goes through here, so whoever shows a run or waits for a turn hears of each one. */
   const records: RunRecordStore = {
@@ -551,7 +553,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     async append(runId, body) {
       const move = await recordStore.append(runId, body);
       changed(runId);
-      if (move.move === "finished" || move.move === "stop-made") queue.recheck();
+      if (!closed && (move.move === "finished" || move.move === "stop-made")) queue.recheck();
       return move;
     },
   };
@@ -566,6 +568,16 @@ export function createRunService(options: RunServiceOptions): RunService {
   const begunBefore = new Map<string, Promise<boolean>>();
   const clock = createRunClock({ schedule });
   let closed = false;
+  const activeStorage = new Set<Promise<unknown>>();
+
+  async function trackStorage<T>(work: Promise<T>): Promise<T> {
+    activeStorage.add(work);
+    try {
+      return await work;
+    } finally {
+      activeStorage.delete(work);
+    }
+  }
 
   // The ports report to the driver, and the driver is built from the ports.
   let driver: RunDriver | null = null;
@@ -655,6 +667,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     isLeanOn: options.isLeanOn ?? (() => false),
     now,
     recordedIssueItems,
+    isClosing: () => closed,
   });
   const locks = createRunLocks({
     claimsFor: hostClaims.claimsFor,
@@ -702,6 +715,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
     onError: (runId, error) => failed(runId, error),
     mayWork(run) {
+      if (closed) return false;
       if (options.mayWork && !options.mayWork(run)) return false;
       const claim = claimOf(run);
       return !claim || (holding.has(run.runId) && locks.isSure(claim));
@@ -709,7 +723,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     onPauseChange(runId, paused) {
       clock.setPaused(runId, paused);
       // Others may go before a run that is paused, and one that goes on may have its turn.
-      queue.recheck();
+      if (!closed) queue.recheck();
     },
   });
   const runs = driver;
@@ -720,9 +734,10 @@ export function createRunService(options: RunServiceOptions): RunService {
    * sit waiting for an answer nobody was asked for.
    */
   function failed(runId: string, error: unknown): void {
+    if (closed) return;
     onProblem({ kind: "run-failed", runId, error });
     const tried = tries.get(runId) ?? 0;
-    if (closed || !runId || waiting.has(runId) || tried >= TRY_AGAIN_AFTER_MS.length) return;
+    if (!runId || waiting.has(runId) || tried >= TRY_AGAIN_AFTER_MS.length) return;
     tries.set(runId, tried + 1);
     waiting.set(
       runId,
@@ -740,8 +755,11 @@ export function createRunService(options: RunServiceOptions): RunService {
    * by `failed` first, and then the count is left alone.
    */
   async function tryAgain(runId: string, tried: number): Promise<void> {
+    if (closed) return;
     await recoverRun(runId);
+    if (closed) return;
     await runs.settled(runId);
+    if (closed) return;
     if (tries.get(runId) === tried && !waiting.has(runId)) tries.delete(runId);
   }
 
@@ -756,7 +774,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       }
       const verdict = await locks.take(claim);
       if (verdict.kind === "taken") {
-        holding.add(claim.runId);
+        if (!closed) holding.add(claim.runId);
         return null;
       }
       if (verdict.kind === "refused") return verdict.reason;
@@ -769,26 +787,35 @@ export function createRunService(options: RunServiceOptions): RunService {
 
   /** Every open start of every run on this Host that needs a turn, as the records have it now. */
   async function placesInQueue(): Promise<PlaceInQueue[]> {
-    const { runs: known } = await records.list();
+    if (closed) return [];
+    const { runs: known } = await trackStorage(records.list());
+    if (closed) return [];
     const places = await Promise.all(known.filter((runId) => !over.has(runId)).map(placesOf));
+    if (closed) return [];
     return places.flat();
   }
 
   /** Null for a run that can never carry on. It is reported when the daemon starts. */
   async function readKnown(runId: string): Promise<{ graph: SavedGraph; moves: Move[] } | null> {
+    if (closed) return null;
     try {
-      const { start, moves } = await records.read(runId);
-      return { graph: await graphs.load(start.graph.id, start.graph.version), moves };
+      const { start, moves } = await trackStorage(records.read(runId));
+      if (closed) return null;
+      return {
+        graph: await trackStorage(graphs.load(start.graph.id, start.graph.version)),
+        moves,
+      };
     } catch (error) {
-      if (CANNOT_CARRY_ON.some((kind) => error instanceof kind)) return null;
+      if (closed || CANNOT_CARRY_ON.some((kind) => error instanceof kind)) return null;
       throw error;
     }
   }
 
   async function placesOf(runId: string): Promise<PlaceInQueue[]> {
+    if (closed) return [];
     const found = await readKnown(runId);
     // A turn that such a run kept would never be free again.
-    if (!found) return [];
+    if (closed || !found) return [];
     const { graph, moves } = found;
     const { open, ended } = decide(graph, moves);
     // A thread whose stop is not made yet may still be at work.
@@ -872,18 +899,24 @@ export function createRunService(options: RunServiceOptions): RunService {
   async function recoverRunsList(runIds: readonly string[]): Promise<void> {
     await Promise.all(
       runIds.map(async (runId) => {
+        if (closed) return;
         try {
           await recoverRun(runId);
         } catch (error) {
-          failed(runId, error);
+          if (!closed) failed(runId, error);
         }
       }),
     );
   }
 
   async function recoverRun(runId: string): Promise<void> {
-    const record = await records.read(runId);
-    const graph = await graphs.load(record.start.graph.id, record.start.graph.version);
+    if (closed) return;
+    const record = await trackStorage(records.read(runId));
+    if (closed) return;
+    const graph = await trackStorage(
+      graphs.load(record.start.graph.id, record.start.graph.version),
+    );
+    if (closed) return;
     const { ended } = decide(graph, record.moves);
     if (ended !== null) {
       const endedAt = record.moves.findLast((move) => move.move === "ended")?.at;
@@ -893,8 +926,12 @@ export function createRunService(options: RunServiceOptions): RunService {
     } else {
       const claim = claimOf(record.start);
       const lost = record.moves.some((move) => move.move === "claim-lost");
-      if (claim && !lost) await confirmClaim(claim);
+      if (claim && !lost) {
+        await confirmClaim(claim);
+        if (closed) return;
+      }
     }
+    if (closed) return;
     await runs.recover(runId);
   }
 
@@ -941,6 +978,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       await runs.start(start);
     } catch (error) {
       if (error instanceof RunAlreadyExistsError) return { kind: "already", runId: start.runId };
+      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
       throw error;
     }
     return { kind: "started", runId: start.runId, graphVersion: start.graph.version };
@@ -951,18 +989,28 @@ export function createRunService(options: RunServiceOptions): RunService {
     if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
     // Before the lock is asked for: a repeated call must not take a lock for a run that ended.
     if (await runExists(runId)) return { kind: "already", runId };
+    if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
     const refusal = await takeClaim(claim, start.expectedFiles ?? []);
     if (refusal) return { kind: "refused", reason: refusal };
+    if (closed) {
+      // Shutdown gives nothing back so a replacement service retrying this runKey retains the claim.
+      holding.delete(runId);
+      return { kind: "refused", reason: SHUTTING_DOWN };
+    }
     try {
       await runs.start(start);
     } catch (error) {
+      if (closed) {
+        holding.delete(runId);
+        return { kind: "refused", reason: SHUTTING_DOWN };
+      }
       // Only keep the claim if the existing live run actually owns this exact work item.
       const live =
         error instanceof RunAlreadyExistsError && (await isLiveWithClaim(runId, claim.item));
       if (!live) {
         holding.delete(runId);
         await locks.release(claim).catch((problem: unknown) => {
-          onProblem({ kind: "claim-problem", runId, error: problem });
+          if (!closed) onProblem({ kind: "claim-problem", runId, error: problem });
         });
       }
       if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
@@ -1314,13 +1362,17 @@ export function createRunService(options: RunServiceOptions): RunService {
     heldWorkItems: hostClaims.heldWorkItems,
 
     async recover() {
+      if (closed) return;
       try {
-        const { runs: runIds, damaged } = await records.list();
-        for (const { runId, problem } of damaged)
+        const { runs: runIds, damaged } = await trackStorage(records.list());
+        if (closed) return;
+        for (const { runId, problem } of damaged) {
+          if (closed) return;
           onProblem({ kind: "run-damaged", runId, problem });
+        }
         await recoverRunsList(runIds);
       } catch (error) {
-        onProblem({ kind: "run-failed", runId: "", error });
+        if (!closed) onProblem({ kind: "run-failed", runId: "", error });
       }
     },
 
@@ -1331,6 +1383,13 @@ export function createRunService(options: RunServiceOptions): RunService {
       waiting.clear();
       unsure.clear();
       await outside.close();
+      // Stop further background advance rounds and drain in-flight store/graph reads and turns
+      // without waiting on hung external ports.
+      await runs.close();
+      for (let pending = [...activeStorage]; pending.length > 0; pending = [...activeStorage]) {
+        await Promise.allSettled(pending);
+      }
+      await runs.close();
       // Stops renewing and gives nothing back, so the next daemon finds the locks still held.
       // It waits for calls under way, and a remote that never answers must not hold up a shutdown.
       await Promise.race([locks.close(), shutdownLimit()]);

@@ -1,4 +1,5 @@
 import {
+  clearCachedMedia,
   clearQuestionNotifications,
   disableWebPush,
   readWebPushStatus,
@@ -30,6 +31,8 @@ export function startPushNotifications(input: StartPushNotificationsInput): () =
 }
 
 export async function revokePushNotifications(input: RevokePushNotificationsInput): Promise<void> {
+  // Removing a Host clears cached preview/question media even if Web Push was never enabled.
+  await clearCachedMedia().catch(() => {});
   const hostPublicKey = input.client?.webPushPublicKey() ?? null;
   // Only the Host being removed loses its subscription; another Host's stays.
   if (!input.client || !hostPublicKey) return;

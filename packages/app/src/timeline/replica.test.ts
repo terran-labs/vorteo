@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { HotStartCache } from "@/runtime/hot-start-cache";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
   createSqliteReplicaRowStore,
@@ -383,6 +384,58 @@ describe("viewed timeline persistence", () => {
     const session = useSessionStore.getState().sessions[SERVER_ID]!;
     expect(session.agentStreamHead.get(AGENT_ID) ?? []).toEqual([]);
     expect(session.agentStreamTail.get(AGENT_ID)).toBe(painted);
+  });
+
+  it("replaces the startup copy's messages with the fuller saved copy and keeps live ones", async () => {
+    const data = new Map<string, string>();
+    const startup = new HotStartCache({
+      storage: () => ({
+        getItem: (key: string) => data.get(key) ?? null,
+        setItem: (key: string, value: string) => void data.set(key, value),
+        removeItem: (key: string) => void data.delete(key),
+      }),
+    });
+    const saved = [item("first", "First reply", 2), item("last", "Last reply", 4)];
+    startup.writeHostSync(SERVER_ID, {
+      workspaces: new Map(),
+      projects: new Map(),
+      agents: new Map(),
+      activeTimeline: { agentId: AGENT_ID, items: [saved[1]!] },
+    });
+    const painted = startup.readHostSync(SERVER_ID)!.activeTimeline!.items;
+    const prepareWith = async (live: StreamItem[]) => {
+      const store = useSessionStore.getState();
+      store.clearSession(SERVER_ID);
+      store.initializeSession(SERVER_ID, null);
+      store.applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
+        items: [...painted, ...live],
+        head: [],
+        range: null,
+        older: "none",
+        newer: false,
+        synchronized: false,
+        acknowledgedClientMessageIds: [],
+      });
+      await createTimelineReplica({
+        serverId: SERVER_ID,
+        storage: {
+          readTimeline: async () => ({ ...cachedTimeline(), items: saved }),
+          commitTimeline: () => undefined,
+        },
+        prepareAgent: async () => undefined,
+      }).prepare(AGENT_ID);
+      const session = useSessionStore.getState().sessions[SERVER_ID];
+      return {
+        tail: session?.agentStreamTail.get(AGENT_ID)?.map((entry) => entry.id),
+        head: session?.agentStreamHead.get(AGENT_ID)?.map((entry) => entry.id),
+      };
+    };
+
+    expect(await prepareWith([])).toEqual({ tail: ["first", "last"], head: undefined });
+    expect(await prepareWith([item("live", "New reply", 6)])).toEqual({
+      tail: ["first", "last"],
+      head: ["live"],
+    });
   });
 
   it("reconciles a live head that overlaps the cached canonical timeline", async () => {

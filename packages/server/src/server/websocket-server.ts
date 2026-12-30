@@ -115,6 +115,16 @@ import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import type { HostnamesConfig } from "./hostnames.js";
 import { isHostnameAllowed } from "./hostnames.js";
+import { isSharingRestrictedPrincipal } from "./authorization/service-restrictions.js";
+import {
+  PERSON_LIMITS,
+  personIdOfPrincipal,
+  SharingBudgets,
+  SharingState,
+  type SharingPrincipalBudget,
+} from "./sharing/person-session-wiring.js";
+import type { SharingConfig } from "./sharing/sharing-config.js";
+import { createSharingRuntime, type SharingRuntime } from "./sharing/sharing-runtime.js";
 import {
   Session,
   type SessionLifecycleIntent,
@@ -247,6 +257,8 @@ export interface SessionAdmission {
   principalLabel?: string;
   /** When a service principal's token expires; its sessions end then. */
   expiresAt?: string | null;
+  /** When a `person:` principal signed in. Without it the session can do nothing. */
+  signedInAt?: Date;
   hubExecutionAgents?: HubExecutionAgents;
 }
 
@@ -293,6 +305,8 @@ interface FactoryWithPractice {
 }
 
 interface WebSocketServerConfig {
+  /** From `loadSharingConfig` at daemon start. Absent or null: sharing is off. */
+  sharing?: SharingConfig | null;
   /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
   ownerCommandLedger?: OwnerCommandLedger;
   workspaceLock?: WorkspaceLifecycleLock;
@@ -597,7 +611,29 @@ function areServerCapabilitiesEqual(
   return JSON.stringify(current ?? null) === JSON.stringify(next ?? null);
 }
 
-function bufferFromWsData(data: Buffer | ArrayBuffer | Buffer[] | string): Buffer {
+type InboundFrameData = Buffer | ArrayBuffer | Buffer[] | string;
+
+// The first byte of a chunked transport frame (OPCODE in the protocol package's
+// chunked-transport.ts, which does not export it).
+const CHUNK_FRAME_OPCODE = 0x31;
+
+/** A frame's size without copying it. */
+function inboundFrameBytes(data: InboundFrameData): number {
+  if (typeof data === "string") return Buffer.byteLength(data, "utf8");
+  if (Array.isArray(data)) return data.reduce((total, part) => total + part.byteLength, 0);
+  return data.byteLength;
+}
+
+/** True for a chunked transport frame, read from the first byte the way the transport does. */
+function isChunkFrame(data: InboundFrameData): boolean {
+  if (typeof data === "string") return false;
+  const first = Array.isArray(data) ? data.find((part) => part.byteLength > 0) : data;
+  if (!first) return false;
+  const bytes = Buffer.isBuffer(first) ? first : new Uint8Array(first);
+  return bytes[0] === CHUNK_FRAME_OPCODE;
+}
+
+function bufferFromWsData(data: InboundFrameData): Buffer {
   if (typeof data === "string") return Buffer.from(data, "utf8");
   if (Array.isArray(data)) {
     return Buffer.concat(
@@ -629,6 +665,7 @@ interface SessionConnectionBase {
   principalId: string;
   sessionKey: string;
   clientId: string;
+  clientType?: WSHelloMessage["clientType"];
   appVersion: string | null;
   clientCapabilities: Record<string, unknown> | null;
   connectionLogger: pino.Logger;
@@ -649,6 +686,7 @@ type SessionConnection = ReconnectableSessionConnection | PluginSessionConnectio
 
 interface SocketSessionOptions {
   principalId?: string | null;
+  signedInAt?: Date;
   clientType?: WSHelloMessage["clientType"];
   sourceId?: string;
   clientId: string;
@@ -676,7 +714,25 @@ interface ClosePhysicalSocketParams {
 }
 
 const SLOW_REQUEST_THRESHOLD_MS = 500;
-const EXTERNAL_SESSION_DISCONNECT_GRACE_MS = 90_000;
+export const EXTERNAL_SESSION_DISCONNECT_GRACE_MS = 90_000;
+// Owner interactive app sessions (mobile PWA / browser) stay resumable across typical 10-30
+// minute pocket or lid-close absences so returns land as `resumed: true` instead of rebuilding
+// session state from scratch.
+export const OWNER_INTERACTIVE_DISCONNECT_GRACE_MS = 30 * 60_000;
+
+export function resolveDisconnectGraceMs(params: {
+  principalId: string;
+  clientType?: WSHelloMessage["clientType"];
+}): number {
+  if (
+    !isSharingRestrictedPrincipal(params.principalId) &&
+    !params.principalId.startsWith("service:") &&
+    (params.clientType === "mobile" || params.clientType === "browser")
+  ) {
+    return OWNER_INTERACTIVE_DISCONNECT_GRACE_MS;
+  }
+  return EXTERNAL_SESSION_DISCONNECT_GRACE_MS;
+}
 const HELLO_TIMEOUT_MS = 15_000;
 const WS_CLOSE_HELLO_TIMEOUT = 4001;
 const WS_CLOSE_INVALID_HELLO = 4002;
@@ -858,6 +914,21 @@ export class VoiceAssistantWebSocketServer {
   private readonly connectedHosts: ConnectedHosts;
   readonly executionNodes: ExecutionNodeRegistry;
   private readonly servicePrincipals: ServicePrincipalStore;
+  /**
+   * The daemon's one sharing state and store. Whatever admits people must use this
+   * store and no other. Created with this server, which the daemon builds once, after
+   * its supervisor took the process lock; it reads nothing until a person session exists.
+   */
+  readonly sharing: SharingState;
+  // Null unless the owner switched sharing on (sharing/sharing-config.ts).
+  private readonly sharingRuntime: SharingRuntime | null;
+  // The purpose-built server_info written to a sharing principal's socket at hello.
+  private readonly sharingHandshakes = new WeakSet<object>();
+  private readonly sharingBudgets = new SharingBudgets();
+  // Present only for a sharing principal's socket, from the moment it is attached, and
+  // shared by all of that principal's sockets; absent means unlimited.
+  private readonly sharingSocketBudgets = new WeakMap<WebSocketLike, SharingPrincipalBudget>();
+  private readonly personSessionReleases = new WeakMap<SessionConnection, () => void>();
   private readonly servicePrincipalManagement: ServicePrincipalManagement;
 
   toolHosts() {
@@ -1225,6 +1296,27 @@ export class VoiceAssistantWebSocketServer {
     );
     this.executionNodes.startHeartbeat();
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
+    this.sharing = new SharingState({
+      paseoHome,
+      threads: {
+        live: (threadId) => agentManager.getAgent(threadId),
+        // Storage refuses lookups until it has loaded; an unknown thread is nobody's.
+        stored: (threadId) => {
+          try {
+            return agentStorage.getLoadedRecord(threadId);
+          } catch {
+            return null;
+          }
+        },
+      },
+      onError: (err) => this.logger.warn({ err }, "Sharing state check failed"),
+    });
+    this.sharingRuntime = createSharingRuntime(wsConfig.sharing, {
+      paseoHome,
+      state: this.sharing,
+      attach: (ws, metadata, admission) => this.attachExternalSocket(ws, metadata, admission),
+      logger: this.logger,
+    });
     this.servicePrincipalManagement = {
       list: () => this.servicePrincipals.list(),
       create: async (input) => {
@@ -1385,6 +1477,7 @@ export class VoiceAssistantWebSocketServer {
     this.startQuestionReminderInterval();
 
     this.logger.info("WebSocket server initialized on /ws");
+    this.openSharingLink();
   }
 
   private assignOptionalServices(params: {
@@ -1829,6 +1922,9 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     msg: SessionOutboundMessage,
   ): SessionOutboundMessage | null {
+    // A sharing principal receives exactly what its guard projected, or nothing.
+    if (isSharingRestrictedPrincipal(connection.principalId))
+      return connection.session.personDelivery(msg);
     if (!connection.principalId.startsWith("service:")) return msg;
     // The handshake server_info is written directly to the socket, not through here.
     // Directory projection happens in session delivery, before delivery proofs attach.
@@ -1929,7 +2025,17 @@ export class VoiceAssistantWebSocketServer {
   public beginAcceptingConnections(): void {
     if (this.connectionLifecycle === "starting") {
       this.connectionLifecycle = "accepting";
+      this.openSharingLink();
     }
+  }
+
+  /**
+   * Opens the gateway link once connections are accepted, and not before: a channel
+   * attached while the server is starting would be closed as a shutdown. Does nothing
+   * with sharing off.
+   */
+  private openSharingLink(): void {
+    if (this.connectionLifecycle === "accepting") void this.sharingRuntime?.start();
   }
 
   /** Owner commands stop first, so none finishes into a delivery queue that is closing. */
@@ -1942,7 +2048,11 @@ export class VoiceAssistantWebSocketServer {
   public async close(): Promise<void> {
     // Before anything else closes: no stored-thread refresh reads storage or sends from here on.
     this.storedAgentAvailability.close();
+    // The gateway link ends first, so no channel outlives the state it is decided against.
+    const sharingLinkClosed = this.sharingRuntime?.close();
+    this.sharing.close();
     this.prepareForShutdown();
+    await sharingLinkClosed;
     await this.closeAgentDeliveries();
     await this.connectedHosts.close();
     this.executionNodes.close();
@@ -2054,6 +2164,8 @@ export class VoiceAssistantWebSocketServer {
     const candidates = [...sockets];
     this.runtimeMetrics.traffic.publication(candidates.length);
     const writableSockets = candidates.filter((ws) => {
+      // Every JSON write passes here, including broadcasts that skip serviceDelivery.
+      if (!this.sharingSocketPermits(ws, message)) return false;
       if (
         message.type === "session" &&
         this.sessions.get(ws)?.session.delivery.permits(ws, message.message) !== true
@@ -2092,10 +2204,57 @@ export class VoiceAssistantWebSocketServer {
     return { sockets: writableSockets, payload, bytes: outboundFrameByteLength(payload) };
   }
 
-  private sendHelloResponse(ws: WebSocketLike, session: Session, hello: WSHelloMessage): void {
+  /**
+   * The last check before a JSON frame is written. A sharing principal's socket gets
+   * transport frames, its handshake, and session messages its guard produced.
+   */
+  private sharingSocketPermits(ws: WebSocketLike, message: WSOutboundMessage): boolean {
+    const connection = this.sessions.get(ws);
+    if (!connection || !isSharingRestrictedPrincipal(connection.principalId)) return true;
+    if (message.type !== "session") return true;
+    return (
+      this.sharingHandshakes.has(message.message) ||
+      connection.session.personDelivery(message.message) !== null
+    );
+  }
+
+  /**
+   * server_info for a sharing principal: enough to speak the protocol and nothing about
+   * the Host. No hostname, version, build, paths, account or permission list, and only
+   * the transport features its hello was required to support. `features.sharing` is
+   * not advertised until the sharing client ships.
+   */
+  private createSharingServerInfoMessage(): WSOutboundMessage {
+    const message: SessionOutboundMessage = {
+      type: "status",
+      payload: {
+        status: "server_info",
+        protocolVersion: WS_PROTOCOL_VERSION,
+        serverId: this.serverId,
+        permissions: [],
+        features: { ownedSubscriptions: true, binaryChunkingV1: true },
+      },
+    };
+    this.sharingHandshakes.add(message);
+    return wrapSessionMessage(message);
+  }
+
+  private sendHelloResponse(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    hello: WSHelloMessage,
+  ): void {
+    const { session } = connection;
+    const sharing = isSharingRestrictedPrincipal(connection.principalId);
     // The peer learns our support from this ordinary response before receiving chunks.
-    this.sendToClient(ws, this.createServerInfoMessage(session, ws));
-    this.chunkedSocket(ws).enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
+    this.sendToClient(
+      ws,
+      sharing ? this.createSharingServerInfoMessage() : this.createServerInfoMessage(session, ws),
+    );
+    // A sharing socket is a text-only link channel: chunked frames are binary, so the
+    // transport stays off whatever its hello claims.
+    this.chunkedSocket(ws).enabled =
+      !sharing && hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
   }
 
   private readonly chunkedSockets = new WeakMap<WebSocketLike, ChunkedTransport>();
@@ -2236,6 +2395,7 @@ export class VoiceAssistantWebSocketServer {
 
   private sendBinaryToClient(ws: WebSocketLike, frame: Uint8Array, reportRejection = true): void {
     if (reportRejection) this.runtimeMetrics.traffic.publication(1);
+    if (this.isSharingSocket(ws)) return;
     if (!this.sessions.get(ws)?.session.delivery.permitsBinary(ws, frame)) {
       this.incrementRuntimeCounter("applicationBinaryRejected");
       this.runtimeMetrics.traffic.rejectBeforeSerialization();
@@ -2248,8 +2408,14 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  /** A sharing principal's socket carries no application binary frame in either direction. */
+  private isSharingSocket(ws: WebSocketLike): boolean {
+    return isSharingRestrictedPrincipal(this.sessions.get(ws)?.principalId);
+  }
+
   private async sendBinaryToClientAndWait(ws: WebSocketLike, frame: Uint8Array): Promise<void> {
     this.runtimeMetrics.traffic.publication(1);
+    if (this.isSharingSocket(ws)) return;
     if (!this.sessions.get(ws)?.session.delivery.permitsBinary(ws, frame)) {
       this.incrementRuntimeCounter("applicationBinaryRejected");
       this.runtimeMetrics.traffic.rejectBeforeSerialization();
@@ -2415,6 +2581,7 @@ export class VoiceAssistantWebSocketServer {
       browserOrigin: identity.browserOrigin,
     });
     if (ws.readyState !== 1) this.runtimeMetrics.traffic.close(identity.connectionId);
+    if (!this.limitSharingSocket(ws, admission)) return;
 
     try {
       pending.connectionLogger.info(
@@ -2451,6 +2618,7 @@ export class VoiceAssistantWebSocketServer {
       clientId,
       clientType: params.clientType,
       principalId: lifecycle.kind === "reconnectable" ? admission.principalId : null,
+      signedInAt: admission.signedInAt,
       appVersion,
       clientCapabilities,
       permissions: admission.permissions,
@@ -2525,6 +2693,7 @@ export class VoiceAssistantWebSocketServer {
       hubExecutionAgents: admission.hubExecutionAgents,
       sessionKey: params.sessionKey,
       clientId,
+      clientType: params.clientType,
       appVersion,
       clientCapabilities,
       connectionLogger,
@@ -2535,7 +2704,103 @@ export class VoiceAssistantWebSocketServer {
         ? { ...base, lifecycle: "ephemeral-plugin", pluginId: lifecycle.pluginId }
         : { ...base, lifecycle: "reconnectable", externalDisconnectCleanupTimeout: null };
     session.updateClientCapabilities(clientCapabilities, ws, appVersion);
+    this.registerSharingConnection(connection, admission);
     return connection;
+  }
+
+  /**
+   * Registers a person's session so that it is closed the moment that person is
+   * disabled, removed or signed out.
+   */
+  private registerSharingConnection(
+    connection: SessionConnection,
+    admission: SessionAdmission,
+  ): void {
+    if (!isSharingRestrictedPrincipal(connection.principalId)) return;
+    const personId = personIdOfPrincipal(connection.principalId);
+    if (!personId || !admission.signedInAt) return;
+    const release = this.sharing.attach({
+      personId,
+      signedInAt: admission.signedInAt,
+      // The same close as a revoked service principal's, for this one session.
+      close: () => {
+        for (const ws of connection.sockets) {
+          this.closePhysicalSocket({ ws, logMessage: "Closed socket of signed-out person" });
+        }
+      },
+      changed: (before, after) => connection.session.personVisibilityChanged(before, after),
+    });
+    this.personSessionReleases.set(connection, release);
+  }
+
+  private releaseSharingConnection(connection: SessionConnection): void {
+    this.personSessionReleases.get(connection)?.();
+    this.personSessionReleases.delete(connection);
+  }
+
+  /**
+   * Puts a sharing principal's socket on that principal's budget: at attach when the
+   * admission is known by then, so before its first frame, and otherwise at its hello.
+   * False when the principal, or all sharing principals
+   * together, already hold as many sockets as allowed; the socket is then closed. Every
+   * other socket gets no budget and is never limited here.
+   */
+  private limitSharingSocket(ws: WebSocketLike, admission: SessionAdmission | null): boolean {
+    const principalId = admission?.principalId;
+    if (!principalId || !isSharingRestrictedPrincipal(principalId)) return true;
+    if (this.sharingSocketBudgets.has(ws)) return true;
+    const budget = this.sharingBudgets.openSocket(principalId);
+    if (!budget) {
+      this.closePhysicalSocket({ ws, logMessage: "Refused sharing socket over the socket limit" });
+      return false;
+    }
+    this.sharingSocketBudgets.set(ws, budget);
+    return true;
+  }
+
+  /** Gives back the socket counted by `limitSharingSocket`. Safe to call twice. */
+  private releaseSharingSocket(ws: WebSocketLike): void {
+    const budget = this.sharingSocketBudgets.get(ws);
+    if (!budget) return;
+    this.sharingSocketBudgets.delete(ws);
+    this.sharingBudgets.closeSocket(budget);
+  }
+
+  /**
+   * The size and frame budget, asked before a frame is unchunked or parsed. A socket
+   * without a budget, which is every owner, plugin, Hub and service socket, is always
+   * served. An oversized frame or a chunk closes a sharing socket: no enabled request
+   * comes near the size limit, and reassembly would let small frames build a large one.
+   * The transport has already buffered the frame by now, so the size limit bounds what
+   * is copied and parsed on the event loop, not what one frame can make the daemon hold.
+   */
+  private admitsSharingFrame(ws: WebSocketLike, data: InboundFrameData): boolean {
+    const budget = this.sharingSocketBudgets.get(ws);
+    if (!budget) return true;
+    if (inboundFrameBytes(data) > PERSON_LIMITS.frameBytes || isChunkFrame(data)) {
+      this.closePhysicalSocket({ ws, logMessage: "Closed sharing socket over its frame limit" });
+      return false;
+    }
+    const verdict = budget.admitFrame();
+    if (verdict === "close") {
+      this.closePhysicalSocket({ ws, logMessage: "Closed sharing socket over its rate limit" });
+    }
+    return verdict === "serve";
+  }
+
+  /** A sharing principal's request, within that principal's budget or dropped unanswered. */
+  private async serveSharingRequest(
+    budget: SharingPrincipalBudget,
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    message: Extract<WSInboundMessage, { type: "session" }>,
+  ): Promise<void> {
+    if (!budget.begin(message.message.type)) return;
+    try {
+      await connection.session.handleMessage(message.message, ws);
+    } finally {
+      budget.end();
+    }
   }
 
   private filesThreadsInFolders(): boolean {
@@ -2622,6 +2887,9 @@ export class VoiceAssistantWebSocketServer {
       clientId: options.clientId,
       clientType: options.clientType,
       principalId: options.principalId,
+      personSessions: this.sharing,
+      ...(this.sharingRuntime ? { sharingManagement: this.sharingRuntime } : {}),
+      signedInAt: options.signedInAt,
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
       permissions: options.permissions,
@@ -2814,6 +3082,7 @@ export class VoiceAssistantWebSocketServer {
       admitted.principalId,
       clientId,
       message.sessionPermissions,
+      admitted.signedInAt,
     );
     const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
     this.runtimeMetrics.traffic.hello({
@@ -2825,6 +3094,28 @@ export class VoiceAssistantWebSocketServer {
     });
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
+      return;
+    }
+
+    this.openNewSession({ ws, message, pending, admitted, clientId, sessionKey, pluginId });
+  }
+
+  /** The rest of a hello that resumes nothing: a new session, unless the principal is full. */
+  private openNewSession(params: {
+    ws: WebSocketLike;
+    message: WSHelloMessage;
+    pending: PendingConnection;
+    admitted: SessionAdmission;
+    clientId: string;
+    sessionKey: string;
+    pluginId: string | undefined;
+  }): void {
+    const { ws, message, pending, admitted, clientId, sessionKey, pluginId } = params;
+    if (this.sharingSessionsFull(admitted.principalId)) {
+      this.closePhysicalSocket({
+        ws,
+        logMessage: "Refused sharing session over the session limit",
+      });
       return;
     }
 
@@ -2852,7 +3143,7 @@ export class VoiceAssistantWebSocketServer {
       this.externalSessionsByKey.set(sessionKey, connection);
     }
     pending.identity.sessionId = connection.session.getSessionId();
-    this.sendHelloResponse(ws, connection.session, message);
+    this.sendHelloResponse(ws, connection, message);
     connection.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -2861,6 +3152,21 @@ export class VoiceAssistantWebSocketServer {
       },
       "Client connected via hello",
     );
+  }
+
+  /**
+   * True when a sharing principal already holds as many sessions as allowed, counting
+   * those waiting out their reconnect grace. The session key includes the client ID,
+   * which the guest chooses, so a new ID per hello would otherwise leave a session
+   * behind each time. A hello that resumes an existing session is never refused.
+   */
+  private sharingSessionsFull(principalId: string): boolean {
+    if (!isSharingRestrictedPrincipal(principalId)) return false;
+    let held = 0;
+    for (const connection of this.externalSessionsByKey.values()) {
+      if (connection.principalId === principalId) held += 1;
+    }
+    return held >= PERSON_LIMITS.sessions;
   }
 
   private handleHelloSafely(params: {
@@ -2916,7 +3222,9 @@ export class VoiceAssistantWebSocketServer {
       }
       pending.admission = resolved.admission;
       this.scheduleAdmissionExpiry(resolved.admission);
-      return true;
+      // An admission that arrives with the hello is counted here; one known at attach
+      // was counted there. A refused socket is closed, which ends this hello.
+      return this.limitSharingSocket(ws, resolved.admission);
     } catch (error) {
       pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
       if (this.pendingConnections.get(ws) === pending) {
@@ -2986,6 +3294,7 @@ export class VoiceAssistantWebSocketServer {
     existing.session.setSourceCredential(ws, pending.admission!.credential ?? null);
     existing.session.setSourceDirectLocal(ws, pending.identity.directLocal);
     // The resuming socket's own declared type, not the type of the socket that opened the session.
+    existing.clientType = message.clientType;
     existing.session.setSourceClientType(ws, message.clientType);
     existing.session.setSourceRouted(ws, message.routed === true);
     existing.session.setSourceHostLink(ws, hostLinkOf(ws, message));
@@ -3009,7 +3318,7 @@ export class VoiceAssistantWebSocketServer {
     existing.sockets.add(ws);
     this.sessions.set(ws, existing);
     pending.identity.sessionId = existing.session.getSessionId();
-    this.sendHelloResponse(ws, existing.session, message);
+    this.sendHelloResponse(ws, existing, message);
     pending.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -3072,6 +3381,10 @@ export class VoiceAssistantWebSocketServer {
     return this.webPush && session.canManageWebPush(socket)
       ? { webPush: true, webPushPublicKey: this.webPush.publicKey }
       : {};
+  }
+
+  private sharingFeatures(): { sharing?: true } {
+    return this.sharingRuntime ? { sharing: true } : {};
   }
 
   private buildExecutionNodeFeatures(session: Session, socket: WebSocketLike) {
@@ -3150,6 +3463,9 @@ export class VoiceAssistantWebSocketServer {
         hostMultiplexing: true,
         ...this.buildExecutionNodeFeatures(session, socket),
         ...this.webPushFeatures(session, socket),
+        // COMPAT(sharing): added in 26.12.2401, remove gate after 2027-06-24 once daemon floor >= 26.12.2401.
+        // Advertised only when the owner switched sharing on.
+        ...this.sharingFeatures(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -3686,7 +4002,8 @@ export class VoiceAssistantWebSocketServer {
 
   private bindSocketHandlers(ws: WebSocketLike): void {
     ws.on("message", (...args: unknown[]) => {
-      const data = args[0] as Buffer | ArrayBuffer | Buffer[] | string;
+      const data = args[0] as InboundFrameData;
+      if (!this.admitsSharingFrame(ws, data)) return;
       try {
         this.chunkedSocket(ws).receive(typeof data === "string" ? data : bufferFromWsData(data));
       } catch (error) {
@@ -3736,6 +4053,7 @@ export class VoiceAssistantWebSocketServer {
     this.outboundQueues?.get(ws)?.dispose();
     this.hostLinks.get(ws)?.close();
     this.hostLinks.delete(ws);
+    this.releaseSharingSocket(ws);
 
     this.applicationSocketLease.release(ws);
     const identity = this.socketIdentities.get(ws);
@@ -3794,13 +4112,17 @@ export class VoiceAssistantWebSocketServer {
       if (connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
       }
+      const reconnectGraceMs = resolveDisconnectGraceMs({
+        principalId: connection.principalId,
+        clientType: connection.clientType,
+      });
       const timeout = setTimeout(() => {
         if (connection.externalDisconnectCleanupTimeout !== timeout) {
           return;
         }
         connection.externalDisconnectCleanupTimeout = null;
         void this.cleanupConnection(connection, "Client disconnected (grace timeout)");
-      }, EXTERNAL_SESSION_DISCONNECT_GRACE_MS);
+      }, reconnectGraceMs);
       connection.externalDisconnectCleanupTimeout = timeout;
 
       connection.connectionLogger.info(
@@ -3808,7 +4130,7 @@ export class VoiceAssistantWebSocketServer {
           ...identityFields,
           code: details.code,
           reason: stringifyCloseReason(details.reason),
-          reconnectGraceMs: EXTERNAL_SESSION_DISCONNECT_GRACE_MS,
+          reconnectGraceMs,
         },
         "Client disconnected; waiting for reconnect",
       );
@@ -3870,6 +4192,7 @@ export class VoiceAssistantWebSocketServer {
     // A CLI's own login dies with the connection that started it, after the reconnect grace.
     // Stopping it never holds up the session's own cleanup; shutdown disposes any still running.
     void this.providerLoginService.disconnect(connection.session).catch(() => undefined);
+    this.releaseSharingConnection(connection);
     await connection.session.cleanup();
   }
 
@@ -3956,6 +4279,8 @@ export class VoiceAssistantWebSocketServer {
       }
       return true;
     }
+    // Dropped, not answered: a binary frame names no request to refuse.
+    if (isSharingRestrictedPrincipal(activeConnection.principalId)) return true;
     void Promise.resolve(activeConnection.session.handleBinaryFrame(decodedFrame, ws)).catch(
       (error: unknown) => {
         this.handleRawMessageError({
@@ -4125,9 +4450,17 @@ export class VoiceAssistantWebSocketServer {
     activeConnection: SessionConnection,
     message: Extract<WSInboundMessage, { type: "session" }>,
   ): Promise<void> {
-    const link = this.hostLink(ws, activeConnection);
+    const budget = this.sharingSocketBudgets.get(ws);
+    if (budget) return this.serveSharingRequest(budget, ws, activeConnection, message);
+    // A sharing socket always holds a budget; one without is served nothing.
+    if (isSharingRestrictedPrincipal(activeConnection.principalId)) return;
+    // A sharing principal opens no host link: its link frames reach the session, whose
+    // guard refuses them like any other operation.
+    const link = isSharingRestrictedPrincipal(activeConnection.principalId)
+      ? null
+      : this.hostLink(ws, activeConnection);
     // Unauthorized link frames fall through so the session answers with its rpc_error.
-    if (link.handles(message.message) && activeConnection.session.allowsInbound(message.message)) {
+    if (link?.handles(message.message) && activeConnection.session.allowsInbound(message.message)) {
       await activeConnection.session.delivery.request(ws, message.message, () =>
         link.dispatch(message.message),
       );
@@ -4773,7 +5106,11 @@ function servicesHelloIsCompatible(
   admission: SessionAdmission | null | undefined,
   hello: WSHelloMessage,
 ): boolean {
-  if (!admission?.principalId.startsWith("service:")) return true;
+  if (
+    !admission?.principalId.startsWith("service:") &&
+    !isSharingRestrictedPrincipal(admission?.principalId)
+  )
+    return true;
   return (
     hello.capabilities?.[CLIENT_CAPS.ownedSubscriptions] === true &&
     hello.capabilities?.[CLIENT_CAPS.selectiveAgentTimeline] === true
@@ -4784,7 +5121,10 @@ function sessionConnectionKey(
   principalId: string,
   clientId: string,
   ceiling: readonly DaemonPermission[] | undefined,
+  signedInAt?: Date,
 ): string {
+  // A later sign-in never resumes an earlier one's session, whose sign-in time is fixed.
+  if (signedInAt) return JSON.stringify([principalId, clientId, signedInAt.toISOString()]);
   // Authorization covers the whole session, including request and response delivery.
   // Only resume an owner session with the same permission ceiling as the original hello.
   if (principalId === "owner" && ceiling) {

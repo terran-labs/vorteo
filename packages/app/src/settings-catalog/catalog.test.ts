@@ -1,4 +1,4 @@
-import { isAvailable, getPane } from "./catalog";
+import { isAvailable, getPane, panesForSection } from "./catalog";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -239,15 +239,22 @@ it("offers keyboard shortcuts for hardware keyboards independently of Electron",
   const development = { requiresInstallation: true, labOnly: true };
   expect(isAvailable(development, { ...context, hasInstallation: true })).toBe(false);
   expect(isAvailable(development, { ...context, hasInstallation: true, isLab: true })).toBe(true);
+  // Sharing is listed only while a connected host advertises it; otherwise nothing new shows.
+  const sharing = getPane("sharing.people")!;
+  expect(panesForSection("sharing", { ...context, hasHosts: true })).toEqual([]);
+  expect(panesForSection("sharing", { ...context, hasHosts: true, sharing: true })).toEqual([
+    sharing,
+  ]);
 });
 
-it("groups the 12 sections across 4 plain-English groups and preserves legacy links", () => {
+it("groups the 13 sections across 4 plain-English groups and preserves legacy links", () => {
   expect(SETTINGS_SECTIONS.map(({ label, group }) => [group, label])).toEqual([
     ["AI", "Profiles"],
     ["AI", "Accounts"],
     ["AI", "Voice"],
     ["Work", "Nodes"],
     ["Work", "Threads"],
+    ["Work", "Sharing"],
     ["Work", "Tools & Skills"],
     ["This Device", "Appearance"],
     ["This Device", "Chat & Input"],

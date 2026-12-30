@@ -18,7 +18,7 @@ export const restartReplyCapabilities = Object.freeze({
 });
 
 // Same check as scripts/lib/builds-guard.mjs, kept inline because this client is copied and run
-// on its own (Dev guest, standalone coordinator CLI). Only Vorteo :: Builds submits requests.
+// on its own (Dev guest, standalone coordinator CLI).
 function assertBuildsCoordinator(action) {
   if (process.env.VORTEO_BUILDS === "1") return;
   throw new Error(
@@ -164,8 +164,10 @@ if (
       commit: { type: "string" },
     },
   });
-  // Vorteo :: Builds is the only writer of shared state (AGENTS.md, "Builds coordinator").
-  if (positionals[0]?.startsWith("request-") || positionals[0] === "management-cancel")
+  // Host threads can propose text. Only an owner decision can apply it.
+  const instructionProposal = positionals[0] === "request-instructions";
+  const guardedRequest = positionals[0]?.startsWith("request-") && !instructionProposal;
+  if (guardedRequest || positionals[0] === "management-cancel")
     assertBuildsCoordinator(`installation-agent ${positionals[0]}`);
   if (
     values["supervisor-plan"] &&
@@ -176,6 +178,8 @@ if (
   if (values["factory-runtime-recovery-of"] && !values["factory-runtime-plan"])
     throw new Error("Factory recovery requires --factory-runtime-plan");
   const config = JSON.parse(readFileSync(values.config, "utf8"));
+  if (instructionProposal && config.kind !== "host-agent")
+    assertBuildsCoordinator("installation-agent request-instructions");
   const base = new URL(config.origin);
   if (base.protocol !== "https:" && !(base.protocol === "http:" && plainHttpAllowed(base.hostname)))
     throw new Error("TLS is required");

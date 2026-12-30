@@ -11,9 +11,35 @@ export interface HostFeatureSessionState {
     string,
     | {
         serverInfo: DaemonServerInfo | null;
+        cachedServerFeatures?: DaemonServerInfo["features"] | null;
       }
     | undefined
   >;
+}
+
+export function effectiveHostFeatures(
+  session:
+    | {
+        serverInfo?: DaemonServerInfo | null;
+        cachedServerFeatures?: DaemonServerInfo["features"] | null;
+      }
+    | null
+    | undefined,
+): DaemonServerInfo["features"] | undefined {
+  return session?.serverInfo?.features ?? session?.cachedServerFeatures ?? undefined;
+}
+
+export function hostSupportsEffectiveFeature(
+  session:
+    | {
+        serverInfo?: DaemonServerInfo | null;
+        cachedServerFeatures?: DaemonServerInfo["features"] | null;
+      }
+    | null
+    | undefined,
+  feature: HostFeatureName,
+): boolean {
+  return effectiveHostFeatures(session)?.[feature] === true;
 }
 
 export function hostSupportsFeature(
@@ -31,6 +57,14 @@ export function selectHostFeature(
   return hostSupportsFeature(state.sessions[serverId]?.serverInfo, feature);
 }
 
+export function selectEffectiveHostFeature(
+  state: HostFeatureSessionState,
+  serverId: string,
+  feature: HostFeatureName,
+): boolean {
+  return hostSupportsEffectiveFeature(state.sessions[serverId], feature);
+}
+
 export function useHostFeature(
   serverId: string | null | undefined,
   feature: HostFeatureName,
@@ -45,6 +79,26 @@ export function useHostFeatureMap(
 ): ReadonlyMap<string, boolean> {
   const flags = useSessionStore(
     useShallow((state) => serverIds.map((serverId) => selectHostFeature(state, serverId, feature))),
+  );
+
+  return useMemo(
+    () => new Map(serverIds.map((serverId, index) => [serverId, flags[index] === true] as const)),
+    [flags, serverIds],
+  );
+}
+
+/**
+ * Like `useHostFeatureMap`, but falls back to the host's last persisted `serverInfo.features`
+ * so read-only cached views (sorting, badges, questions, folder tree) render before WS hello.
+ */
+export function useEffectiveHostFeatureMap(
+  serverIds: readonly string[],
+  feature: HostFeatureName,
+): ReadonlyMap<string, boolean> {
+  const flags = useSessionStore(
+    useShallow((state) =>
+      serverIds.map((serverId) => selectEffectiveHostFeature(state, serverId, feature)),
+    ),
   );
 
   return useMemo(

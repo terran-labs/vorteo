@@ -57,6 +57,9 @@ import {
   writeTerminalCleanupRecord,
 } from "../terminal/terminal-worker-record.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
+import { SharingPolicy } from "./sharing/policy.js";
+import { SharingState } from "./sharing/person-session-wiring.js";
+import { SharingRuntime } from "./sharing/sharing-runtime.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
 import { createGraphStore } from "./runs/graph/store.js";
@@ -213,6 +216,442 @@ test("cancel_agent_request reports refusal only through its response", async () 
       },
     },
   ]);
+});
+
+test("a person session is opened and answered by the sharing guard alone", async () => {
+  const at = "2026-12-24T00:00:00.000Z";
+  const person = {
+    id: "per_ana",
+    displayName: "Ana",
+    avatarUrl: null,
+    identities: [],
+    createdAt: at,
+    disabledAt: null,
+    signInsEndedAt: null,
+  };
+  const threads: Record<string, string> = {
+    "t-open": "open",
+    "t-stored": "open",
+    "t-hidden": "hid",
+  };
+  const snapshot = {
+    spaces: [],
+    placements: ["open", "hid"].map((workspaceId) => ({
+      workspaceId,
+      spaceId: null,
+      execution: { mode: "unset" as const },
+      updatedAt: at,
+    })),
+    privateMarks: [],
+    grants: [
+      {
+        id: "g1",
+        subject: { kind: "person" as const, id: person.id },
+        place: { kind: "workspace" as const, id: "open" },
+        capabilities: ["place.read" as const, "thread.read" as const],
+        preset: null,
+        issuerPrincipalId: "owner",
+        createdAt: at,
+        expiresAt: null,
+      },
+    ],
+    groups: [],
+    persons: [person],
+  };
+  const personSessions = {
+    refresh: vi.fn(async () => {}),
+    // No case below lists anything.
+    reachOf: (): never => {
+      throw new Error("no listing here");
+    },
+    viewFor: () => ({
+      persons: snapshot.persons,
+      policy: new SharingPolicy({
+        snapshot,
+        workspaceOfThread: (threadId) => threads[threadId] ?? null,
+        parentOfThing: () => null,
+        readySandboxTargets: new Set(),
+        now: new Date(at),
+      }),
+    }),
+  };
+  // A saved thread whose provider cannot be read passively: an owner's read resumes it.
+  const record = {
+    id: "t-stored",
+    provider: "opencode",
+    cwd: "/tmp",
+    createdAt: at,
+    updatedAt: at,
+    lastActivityAt: at,
+    lastUserMessageAt: null,
+    title: null,
+    labels: {},
+    lastStatus: "closed",
+    lastModeId: null,
+    config: {},
+    persistence: { provider: "opencode", sessionId: "saved" },
+    archivedAt: null,
+  };
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["opencode"]);
+  const attempt = async (principalId: string, request: SessionInboundMessage) => {
+    const messages: SessionOutboundMessage[] = [];
+    const agentManager = {
+      getAgent: vi.fn(() => null),
+      hasCompleteRetainedTimeline: vi.fn(() => false),
+      needsTimelineHydration: vi.fn(() => false),
+      getRetiredInternalAgent: vi.fn(() => null),
+      getRegisteredProviderIds: vi.fn(() => ["opencode"]),
+      resumeAgentFromPersistence: vi.fn(async () => {
+        throw new Error("resumed through the provider");
+      }),
+    };
+    const session = createSessionForTest({
+      messages,
+      principalId,
+      permissions: principalId === "owner" ? OWNER_PERMISSIONS : [],
+      personSessions,
+      signedInAt: new Date(at),
+      providerSnapshotManager: providers.manager,
+      agentManager,
+      agentStorage: { get: vi.fn(async () => record), list: vi.fn(async () => [record]) },
+    });
+    await session.handleMessage(request);
+    return { session, messages, agentManager };
+  };
+  const refusal = (requestId: string, requestType: string) => ({
+    type: "rpc_error",
+    payload: { requestId, requestType, error: "access_denied", code: "access_denied" },
+  });
+  const ana = "person:per_ana";
+
+  // A forbidden operation and an unreadable thread get the same answer, which names neither.
+  const forbidden = await attempt(ana, {
+    type: "delete_agent_request",
+    requestId: "r1",
+    agentId: "t-open",
+  });
+  expect(forbidden.messages).toEqual([refusal("r1", "delete_agent_request")]);
+  const hidden = await attempt(ana, {
+    type: "fetch_agent_request",
+    requestId: "r2",
+    agentId: "t-hidden",
+  });
+  expect(hidden.messages).toEqual([refusal("r2", "fetch_agent_request")]);
+
+  // The guard opens what permissions never would, and marks what it lets out.
+  const ping = await attempt(ana, { type: "ping", requestId: "r3" });
+  expect(ping.messages.map((message) => message.type)).toEqual(["pong"]);
+  expect(ping.session.personDelivery(ping.messages[0])).toBe(ping.messages[0]);
+
+  // Reading a saved thread that needs its provider is refused before any load.
+  const timeline: SessionInboundMessage = {
+    type: "fetch_agent_timeline_request",
+    requestId: "r4",
+    agentId: "t-stored",
+  };
+  const read = await attempt(ana, timeline);
+  expect(read.agentManager.hasCompleteRetainedTimeline).toHaveBeenCalled();
+  expect(read.agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(read.messages).toEqual([refusal("r4", "fetch_agent_timeline_request")]);
+  // The owner's same read goes on to the loader, which this fake cannot satisfy.
+  const ownerRead = await attempt("owner", timeline);
+  expect(ownerRead.messages.map((message) => message.type)).toEqual([
+    "fetch_agent_timeline_response",
+  ]);
+
+  // Outbound: nothing about an unreadable thread, and nothing the guard did not produce.
+  const stream = (agentId: string): SessionOutboundMessage => ({
+    type: "agent_stream",
+    payload: {
+      agentId,
+      timestamp: new Date(at),
+      event: { type: "turn_started", provider: "codex" },
+    },
+  });
+  const { session, messages } = ping;
+  messages.length = 0;
+  session.publish(stream("t-hidden"));
+  expect(messages).toEqual([]);
+  expect(session.personDelivery(stream("t-open"))).toBeNull();
+
+  // Without sharing state, or as a gateway, the session can do nothing at all.
+  const closed = createSessionForTest({ messages, principalId: ana, permissions: [] });
+  await closed.handleMessage({ type: "ping", requestId: "r5" });
+  expect(messages).toEqual([refusal("r5", "ping")]);
+  messages.length = 0;
+  const gateway = createSessionForTest({
+    messages,
+    principalId: "gateway:g1",
+    permissions: [],
+    personSessions,
+    signedInAt: new Date(at),
+  });
+  await gateway.handleMessage({ type: "ping", requestId: "r6" });
+  expect(messages).toEqual([]);
+});
+
+test("a person's listing is their own reach, and follows a revoked grant and a new thread", async () => {
+  const at = "2026-12-24T00:00:00.000Z";
+  const home = mkdtempSync(join(tmpdir(), "person-listing-"));
+  // 300 saved threads; the person reads the one workspace that holds a single thread.
+  const records = new Map(
+    Array.from({ length: 300 }, (_, index) => {
+      const id = index === 0 ? "t-open" : `t-hidden-${index}`;
+      const workspaceId = index === 0 ? "open" : "hid";
+      return [id, createStoredAgentRecord({ id, cwd: "/tmp", workspaceId, updatedAt: at })];
+    }),
+  );
+  const state = new SharingState({
+    paseoHome: home,
+    threads: { live: () => null, stored: (id) => records.get(id) ?? null },
+  });
+  try {
+    const { store } = state;
+    await store.setWorkspaceSpace("open", null, "owner");
+    await store.setWorkspaceSpace("hid", null, "owner");
+    const { token } = await store.createInvite(
+      {
+        place: { kind: "workspace", id: "open" },
+        capabilities: ["place.read", "thread.read"],
+        preset: null,
+        groupId: null,
+        emailAllowlist: null,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        maxUses: 1,
+      },
+      { principalId: "owner", canIssue: () => true },
+    );
+    const { person } = await store.redeemInvite(token, {
+      provider: "google",
+      issuer: "https://accounts.google.com",
+      subject: "ana",
+      email: "ana@example.com",
+      emailVerified: true,
+      displayName: "Ana",
+      avatarUrl: null,
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const signedInAt = new Date();
+    const observeWorkspaces = vi.fn(() => () => {});
+    const session = createSessionForTest({
+      messages,
+      principalId: `person:${person.id}`,
+      permissions: [],
+      personSessions: state,
+      signedInAt,
+      agentStorage: {
+        get: vi.fn(async (id: string) => records.get(id) ?? null),
+        list: vi.fn(async () => [...records.values()]),
+      },
+      workspaceRegistry: {
+        subscribeToMutations: observeWorkspaces,
+        get: vi.fn(async (workspaceId: string) =>
+          createPersistedWorkspaceRecord({
+            workspaceId,
+            projectId: "prj_1",
+            cwd: "/tmp",
+            kind: "directory",
+            displayName: workspaceId,
+            createdAt: at,
+            updatedAt: at,
+          }),
+        ),
+      },
+    });
+    session.projectRegistry.get = async () =>
+      createPersistedProjectRecord({
+        projectId: "prj_1",
+        rootPath: "/tmp",
+        kind: "non_git",
+        displayName: "Owner project",
+        createdAt: at,
+        updatedAt: at,
+      });
+    state.attach({
+      personId: person.id,
+      signedInAt,
+      close: () => {},
+      changed: (before, after) => session.personVisibilityChanged(before, after),
+    });
+    const listed = (type: string) =>
+      messages.flatMap((message) =>
+        message.type === type ? [message.payload as Record<string, unknown>] : [],
+      );
+    const ids = (entries: unknown) =>
+      (entries as Array<{ id?: string; agent?: { id: string } }>).map(
+        (entry) => entry.agent?.id ?? entry.id,
+      );
+
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "r1",
+      subscribe: { subscriptionId: "threads" },
+    });
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "r2",
+      subscribe: { subscriptionId: "workspaces" },
+    });
+    const [threads] = listed("fetch_agents_response");
+    const [workspaces] = listed("fetch_workspaces_response");
+    expect(ids(threads.entries)).toEqual(["t-open"]);
+    expect(ids(workspaces.entries)).toEqual(["open"]);
+    const onePage = { nextCursor: null, prevCursor: null, hasMore: false };
+    expect(threads.pageInfo).toEqual(onePage);
+    expect(workspaces.pageInfo).toEqual(onePage);
+    // The guest's feeds start none of the owner's workspace observers.
+    expect(observeWorkspaces).not.toHaveBeenCalled();
+
+    // Asking again replaces a feed: 50 subscriptions of each kind leave one of each.
+    const tab = {};
+    session.updateClientCapabilities({ [CLIENT_CAPS.ownedSubscriptions]: true }, tab);
+    for (let asked = 0; asked < 50; asked += 1) {
+      const requestId = `again-${asked}`;
+      await session.handleMessage({ type: "fetch_agents_request", requestId, subscribe: {} }, tab);
+      await session.handleMessage(
+        { type: "fetch_workspaces_request", requestId, subscribe: {} },
+        tab,
+      );
+      await session.handleMessage(
+        {
+          type: "session.events.set_subscription.request",
+          requestId,
+          events: ["agent_attention_required"],
+        },
+        tab,
+      );
+    }
+    const { delivery } = session as unknown as {
+      delivery: {
+        sourceRegistrationCount(source: object): number;
+        detach(source: object): Promise<void>;
+      };
+    };
+    expect(delivery.sourceRegistrationCount(tab)).toBe(3);
+    expect(observeWorkspaces).not.toHaveBeenCalled();
+    await delivery.detach(tab);
+    messages.length = 0;
+    await session.handleMessage({ type: "ping", requestId: "settled" });
+    messages.length = 0;
+    // A cursor, a filter or a sync counter is refused: there is only the whole list.
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "r3",
+      page: { limit: 1, cursor: "forged" },
+    });
+    expect(listed("rpc_error").map((payload) => payload.code)).toEqual(["access_denied"]);
+
+    // A thread saved into the readable workspace reaches the open list; one elsewhere does not.
+    const updates = (
+      session as unknown as {
+        agentUpdates: { emitStoredRecord(record: StoredAgentRecord): Promise<unknown> };
+      }
+    ).agentUpdates;
+    for (const [id, workspaceId] of [
+      ["t-new", "open"],
+      ["t-elsewhere", "hid"],
+    ]) {
+      const record = createStoredAgentRecord({ id, cwd: "/tmp", workspaceId, updatedAt: at });
+      records.set(id, record);
+      await updates.emitStoredRecord(record);
+    }
+    const changes = () =>
+      [...listed("agent_update"), ...listed("workspace_update")].map((payload) => [
+        payload.kind,
+        payload.agentId ?? payload.id ?? (payload.agent as { id: string }).id,
+      ]);
+    expect(changes()).toEqual([["upsert", "t-new"]]);
+
+    // Revoking the grant removes exactly what this session was shown.
+    messages.length = 0;
+    const [grant] = (await store.snapshot()).snapshot.grants;
+    await store.removeGrant(grant.id, "owner");
+    await vi.waitFor(() =>
+      expect(changes()).toEqual([
+        ["remove", "t-open"],
+        ["remove", "t-new"],
+        ["remove", "open"],
+      ]),
+    );
+  } finally {
+    state.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("sharing management answers the full owner and nobody else", async () => {
+  const home = mkdtempSync(join(tmpdir(), "sharing-management-"));
+  const state = new SharingState({
+    paseoHome: home,
+    threads: { live: () => null, stored: () => null },
+  });
+  const management = new SharingRuntime(
+    {
+      googleClientId: "client.apps.googleusercontent.com",
+      gatewayCredentialHash: "0".repeat(64),
+      linkSocketPath: join(home, "link.sock"),
+      linkSocketMode: 0o600,
+    },
+    { paseoHome: home, state, attach: async () => {}, logger: { info() {}, warn() {} } },
+  );
+  const ask = async (options: SessionForTestOptions) => {
+    const messages: SessionOutboundMessage[] = [];
+    const { credential = "password", ...rest } = options as SessionForTestOptions & {
+      credential?: "password" | "local" | "open";
+    };
+    const session = createSessionForTest({
+      messages,
+      sharingManagement: management,
+      clientType: "browser",
+      ...rest,
+    });
+    const source = {};
+    session.setSourceCredential(source, credential);
+    await session.handleMessage({ type: "sharing.get_overview.request", requestId: "r1" }, source);
+    return messages;
+  };
+  const overviewOf = (messages: SessionOutboundMessage[]) =>
+    messages.flatMap((message) =>
+      message.type === "sharing.get_overview.response" ? [message.payload] : [],
+    );
+  try {
+    const [owner] = overviewOf(await ask({ principalId: "owner" }));
+    expect(owner.error).toBeNull();
+    expect(owner.overview).toMatchObject({ people: [], grants: [] });
+
+    // An owner session whose hello narrowed its permissions, and a service that holds
+    // every permission, never reach the operation.
+    const narrowed = OWNER_PERMISSIONS.filter((permission) => permission !== "access.manage");
+    const refused = [
+      await ask({ principalId: "owner", permissions: narrowed }),
+      await ask({ principalId: "service:svc_1", permissions: OWNER_PERMISSIONS }),
+    ];
+    for (const messages of refused) {
+      expect(overviewOf(messages)).toEqual([]);
+      expect(messages.map((message) => message.type)).toEqual(["rpc_error"]);
+    }
+    // A local process admitted as the owner through the credential file is not the owner's app.
+    const local = await ask({ principalId: "owner", credential: "local" } as SessionForTestOptions);
+    expect(local).toMatchObject([{ type: "rpc_error", payload: { code: "access_denied" } }]);
+    // Nor is anything on a daemon with no password, where a client names its own type.
+    const open = await ask({ principalId: "owner", credential: "open" } as SessionForTestOptions);
+    expect(open).toMatchObject([{ type: "rpc_error", payload: { code: "access_denied" } }]);
+    // A plugin session has no principal. It gets the one refusal and no data.
+    expect(overviewOf(await ask({ principalId: null }))).toEqual([
+      {
+        requestId: "r1",
+        error: { code: "access_denied", message: "access_denied" },
+        overview: null,
+      },
+    ]);
+    // With sharing off there is nothing to ask.
+    const off = await ask({ principalId: "owner", sharingManagement: undefined });
+    expect(off).toMatchObject([{ type: "rpc_error", payload: { code: "sharing_off" } }]);
+  } finally {
+    state.close();
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("a send refused for a held native session carries the refusal; a service cannot copy", async () => {
@@ -531,6 +970,9 @@ interface SessionForTestOptions {
   clientId?: string;
   ownerCommands?: SessionOptions["ownerCommands"];
   principalId?: SessionOptions["principalId"];
+  personSessions?: SessionOptions["personSessions"];
+  sharingManagement?: SessionOptions["sharingManagement"];
+  signedInAt?: Date;
   permissions?: readonly DaemonPermission[];
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
   messageQueue?: MessageQueueService;
@@ -638,6 +1080,9 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
+    personSessions: options.personSessions,
+    sharingManagement: options.sharingManagement,
+    signedInAt: options.signedInAt,
     onMessage: (message) => messages.push(message),
     ...(options.targetedMessages
       ? {

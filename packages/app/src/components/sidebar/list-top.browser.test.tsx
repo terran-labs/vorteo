@@ -153,7 +153,41 @@ test("a finger on the grip drags it, not the row beside it", async () => {
   await render();
   await gripStandsStill();
 
+  // No visible resting grab handle pill; every child indicator starts invisible until hovered/dragged.
+  const grip = page.getByTestId("global-pinned-card-height-handle").element();
+  const visibleChildren = [...grip.children].filter(
+    (child) => Number.parseFloat(getComputedStyle(child).opacity) > 0,
+  );
+  expect(visibleChildren).toHaveLength(0);
+
   await act(async () => dragGripWithFinger(-50));
+  await expect
+    .poll(() => usePanelStore.getState().cardHeights["global-pinned-card"])
+    .toBeGreaterThan(0);
+});
+
+test("short accordion sections (two rows) are also resizable without a visible grab handle", async () => {
+  const twoFolders = FOLDER_IDS.slice(0, 2);
+  useSidebarFolderStore.setState({
+    ...EMPTY_SIDEBAR_FOLDER_STATE,
+    treeFolders: Object.fromEntries(
+      twoFolders.map((id) => [
+        id,
+        { id, name: id, parentId: null, createdAt: "2026-12-20T00:00:00.000Z" },
+      ]),
+    ),
+    treePinned: Object.fromEntries(twoFolders.map((id) => [id, true])),
+  });
+  await render();
+  await gripStandsStill();
+
+  const grip = page.getByTestId("global-pinned-card-height-handle").element();
+  const visibleChildren = [...grip.children].filter(
+    (child) => Number.parseFloat(getComputedStyle(child).opacity) > 0,
+  );
+  expect(visibleChildren).toHaveLength(0);
+
+  await act(async () => dragGripWithFinger(-30));
   await expect
     .poll(() => usePanelStore.getState().cardHeights["global-pinned-card"])
     .toBeGreaterThan(0);

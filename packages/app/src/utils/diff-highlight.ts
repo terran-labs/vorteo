@@ -1,5 +1,9 @@
-import { isLanguageSupported, type HighlightToken } from "@getpaseo/highlight";
-import { extensionFromPath, tokenizeToLines } from "@/utils/highlight-cache";
+import type { HighlightToken } from "@getpaseo/highlight";
+import {
+  extensionFromPath,
+  isHighlightLanguageSupported,
+  tokenizeToLines,
+} from "@/utils/highlight-cache";
 import type { DiffLine } from "@/utils/tool-call-parsers";
 
 // The leading diff marker glyph for a line. The code on the line is the content
@@ -45,7 +49,7 @@ export function highlightDiffLines(
   // Gate on real grammar support: an unsupported language would tokenize to a
   // single style-less token per line, which would shadow the word-level change
   // segments the diff already computes. Better to keep those.
-  if (!ext || diffLines.length === 0 || !isLanguageSupported(`x.${ext}`)) {
+  if (!ext || diffLines.length === 0 || !isHighlightLanguageSupported(`x.${ext}`)) {
     return diffLines;
   }
 

@@ -105,6 +105,7 @@ import { WorkspaceRenameModal } from "@/components/workspace-rename-modal";
 import {
   ChevronsRight,
   ExternalLink,
+  Factory,
   Settings,
   MoreVertical,
   Plus,
@@ -328,6 +329,7 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedLock = withUnistyles(LockKeyhole);
 const ThemedSettings = withUnistyles(Settings);
+const ThemedFactory = withUnistyles(Factory);
 const ThemedFolderPlus = withUnistyles(FolderPlus);
 const ThemedFolderInput = withUnistyles(FolderInput);
 
@@ -727,6 +729,7 @@ const focusLeadingIcon = <ThemedChevronsRight size={14} uniProps={foregroundMute
 const trash2LeadingIcon = <ThemedTrash2 size={14} uniProps={foregroundMutedColorMapping} />;
 const lockedLeadingIcon = <ThemedLock size={14} uniProps={foregroundMutedColorMapping} />;
 const settingsLeadingIcon = <ThemedSettings size={14} uniProps={foregroundMutedColorMapping} />;
+const factoryLeadingIcon = <ThemedFactory size={14} uniProps={foregroundMutedColorMapping} />;
 const newFolderLeadingIcon = <ThemedFolderPlus size={14} uniProps={foregroundMutedColorMapping} />;
 const moveToFolderLeadingIcon = (
   <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />
@@ -845,7 +848,7 @@ function ProjectFactoryNoticeItem({
   if (notice.kind === "none") return null;
   if (notice.kind === "loading") {
     return (
-      <ProjectMenuItem surface={surface} disabled>
+      <ProjectMenuItem surface={surface} leading={factoryLeadingIcon} disabled>
         {t("projectFactory.loading")}
       </ProjectMenuItem>
     );
@@ -862,7 +865,7 @@ function ProjectFactoryNoticeItem({
           { environments: formatEnvironmentList(notice.serverIds.map(label), t) },
         );
   return (
-    <ProjectMenuItem surface={surface} disabled>
+    <ProjectMenuItem surface={surface} leading={factoryLeadingIcon} disabled>
       {text}
     </ProjectMenuItem>
   );
@@ -990,6 +993,7 @@ function ProjectMenuItems({
           <ProjectMenuItem
             surface={surface}
             testID={`sidebar-project-menu-open-factory-${projectViewKey}`}
+            leading={factoryLeadingIcon}
             onSelect={handleOpenFactory}
           >
             {t("projectFactory.open")}
@@ -2293,25 +2297,17 @@ export function useProjectFolderMenu(project: SidebarProjectEntry): {
 }
 
 /**
- * The focused project's own actions, which its hidden row would otherwise carry: new
- * workspace and the project menu. They sit on the breadcrumb's last segment.
+ * The focused project's own ⋮ actions menu, including New thread (+) inside it so the breadcrumb
+ * keeps only a single trailing ⋮ button on the right.
  */
-/**
- * Which of the focused item's actions to render. The breadcrumb keeps "create" (the new
- * workspace plus) always visible and reveals "menu" on hover where a pointer can hover.
- */
-type FocusActionPart = "create" | "menu";
-
 function ProjectFocusActions({
   project,
   supportsMultiplicityByServerId,
   onWorkspacePress,
-  part,
 }: {
   project: SidebarProjectEntry;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   onWorkspacePress?: () => void;
-  part: FocusActionPart;
 }) {
   const { t } = useTranslation();
   const displayName = project.projectName;
@@ -2338,17 +2334,6 @@ function ProjectFocusActions({
     project,
     displayName,
   );
-  if (part === "create") {
-    return worktreeTarget ? (
-      <View style={[styles.projectTrailingActions, styles.projectTrailingActionsVorton]}>
-        <NewWorktreeButton
-          displayName={displayName}
-          onPress={handleBeginWorkspaceSetup}
-          testID={`sidebar-focus-new-worktree-${project.viewKey}`}
-        />
-      </View>
-    ) : null;
-  }
   return (
     <View style={[styles.projectTrailingActions, styles.projectTrailingActionsVorton]}>
       <ProjectKebabMenu
@@ -2357,6 +2342,7 @@ function ProjectFocusActions({
         settingsTarget={menuTarget.settingsTarget}
         factoryNotice={menuTarget.factoryNotice}
         projectPath={resolveSidebarProjectLocalPath(project, localDaemonServerId)}
+        onNewThread={worktreeTarget ? handleBeginWorkspaceSetup : undefined}
         onRemoveProject={handleRemoveProject}
         removeProjectStatus={isRemovingProject ? "pending" : "idle"}
         removeProjectBlockedReason={
@@ -2367,43 +2353,72 @@ function ProjectFocusActions({
   );
 }
 
-/** Actions of the focused item, whose own row the focused view hides. */
+function FocusedProjectFolderMenuActions({
+  folder,
+  project,
+  supportsMultiplicityByServerId,
+  onWorkspacePress,
+}: {
+  folder: SidebarFocusWorld["folders"][string];
+  project: SidebarProjectEntry;
+  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
+  onWorkspacePress?: () => void;
+}) {
+  const worktreeTarget = useMemo(() => {
+    const { trailingAction } = buildSidebarProjectRowModel({
+      project,
+      collapsed: false,
+      supportsMultiplicityByServerId,
+    });
+    return trailingAction.kind === "new_workspace" ? trailingAction.target : null;
+  }, [project, supportsMultiplicityByServerId]);
+  const handleNewThread = useSidebarNewWorkspaceRoute({
+    project,
+    displayName: project.projectName,
+    target: worktreeTarget,
+    folderId: folder.id,
+    onBeforeNavigate: onWorkspacePress,
+  });
+  return (
+    <SidebarFolderMenuButton
+      folder={folder}
+      onNewThread={worktreeTarget ? handleNewThread : undefined}
+    />
+  );
+}
+
+/** Single ⋮ actions menu of the focused item, whose own row the focused view hides. */
 function SidebarFocusActions({
   focus,
   world,
   projects,
   supportsMultiplicityByServerId,
   onWorkspacePress,
-  part,
 }: {
   focus: SidebarFocusTarget;
   world: SidebarFocusWorld;
   projects: readonly SidebarProjectEntry[];
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   onWorkspacePress?: () => void;
-  part: FocusActionPart;
 }) {
   if (focus.kind === "folder") {
     const folder = world.folders[focus.folderId];
     if (!folder) return null;
-    if (part === "menu") return <SidebarFolderMenuButton folder={folder} />;
     const scope = folder.scope;
-    if (scope.kind !== "project") return null;
-    const project = projects.find((entry) => entry.viewKey === scope.projectKey);
-    if (!project) return null;
-    const { trailingAction } = buildSidebarProjectRowModel({
-      project,
-      collapsed: false,
-      supportsMultiplicityByServerId,
-    });
-    return trailingAction.kind === "new_workspace" ? (
-      <FolderWorkspaceButton
-        project={project}
-        target={trailingAction.target}
+    const project =
+      scope.kind === "project"
+        ? projects.find((entry) => entry.viewKey === scope.projectKey)
+        : undefined;
+    return project ? (
+      <FocusedProjectFolderMenuActions
         folder={folder}
-        onBeforeNavigate={onWorkspacePress}
+        project={project}
+        supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+        onWorkspacePress={onWorkspacePress}
       />
-    ) : null;
+    ) : (
+      <SidebarFolderMenuButton folder={folder} />
+    );
   }
   if (focus.kind === "section" || focus.kind === "pinned" || focus.kind === "thread") return null;
   const project = projects.find((entry) => entry.viewKey === focus.projectKey);
@@ -2412,7 +2427,6 @@ function SidebarFocusActions({
       project={project}
       supportsMultiplicityByServerId={supportsMultiplicityByServerId}
       onWorkspacePress={onWorkspacePress}
-      part={part}
     />
   ) : null;
 }
@@ -3917,21 +3931,6 @@ function ProjectModeListContent({
           projects={projects}
           supportsMultiplicityByServerId={supportsMultiplicityByServerId}
           onWorkspacePress={onWorkspacePress}
-          part="menu"
-        />
-      ) : null,
-    [focus, focusWorld, projects, supportsMultiplicityByServerId, onWorkspacePress],
-  );
-  const focusCreateAction = useMemo(
-    () =>
-      focus ? (
-        <SidebarFocusActions
-          focus={focus}
-          world={focusWorld}
-          projects={projects}
-          supportsMultiplicityByServerId={supportsMultiplicityByServerId}
-          onWorkspacePress={onWorkspacePress}
-          part="create"
         />
       ) : null,
     [focus, focusWorld, projects, supportsMultiplicityByServerId, onWorkspacePress],
@@ -4037,13 +4036,7 @@ function ProjectModeListContent({
         Every filter that can empty this branch needs a term here; without its term the header
         would go with it, taking the only route back to the filter page. */}
       {showListHeader ? listHeaderComponent : null}
-      {focusTrail ? (
-        <SidebarFocusBreadcrumb
-          trail={focusTrail}
-          actions={focusActions}
-          persistentActions={focusCreateAction}
-        />
-      ) : null}
+      {focusTrail ? <SidebarFocusBreadcrumb trail={focusTrail} actions={focusActions} /> : null}
       {/* Folder and Show more changes alter this flat list's measured height. */}
       <SidebarDisclosureBody expanded>
         {pinnedFocused ? pinnedRows : listBody}

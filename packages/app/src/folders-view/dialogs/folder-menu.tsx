@@ -1,6 +1,22 @@
 import { router } from "expo-router";
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
-import { MoreVertical } from "lucide-react-native";
+import { Fragment, useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsRight,
+  FolderInput,
+  FolderPlus,
+  MapPin,
+  MapPinOff,
+  MoreVertical,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Settings,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { useIsDockedChrome } from "@/appearance/shape";
@@ -53,7 +69,38 @@ import {
 } from "./words";
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
+const ThemedPlus = withUnistyles(Plus);
+const ThemedFolderPlus = withUnistyles(FolderPlus);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronsRight = withUnistyles(ChevronsRight);
+const ThemedSettings = withUnistyles(Settings);
+const ThemedSlidersHorizontal = withUnistyles(SlidersHorizontal);
+const ThemedPencil = withUnistyles(Pencil);
+const ThemedFolderInput = withUnistyles(FolderInput);
+const ThemedPin = withUnistyles(Pin);
+const ThemedPinOff = withUnistyles(PinOff);
+const ThemedMapPin = withUnistyles(MapPin);
+const ThemedMapPinOff = withUnistyles(MapPinOff);
+const ThemedTrash2 = withUnistyles(Trash2);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+const FOLDER_MENU_ICONS: Record<FolderMenuItemId, ReactElement> = {
+  "new-thread": <ThemedPlus size={14} uniProps={mutedColorMapping} />,
+  "new-folder": <ThemedFolderPlus size={14} uniProps={mutedColorMapping} />,
+  expand: <ThemedChevronRight size={14} uniProps={mutedColorMapping} />,
+  collapse: <ThemedChevronDown size={14} uniProps={mutedColorMapping} />,
+  focus: <ThemedChevronsRight size={14} uniProps={mutedColorMapping} />,
+  "project-settings": <ThemedSettings size={14} uniProps={mutedColorMapping} />,
+  "folder-settings": <ThemedSlidersHorizontal size={14} uniProps={mutedColorMapping} />,
+  rename: <ThemedPencil size={14} uniProps={mutedColorMapping} />,
+  move: <ThemedFolderInput size={14} uniProps={mutedColorMapping} />,
+  pin: <ThemedPin size={14} uniProps={mutedColorMapping} />,
+  unpin: <ThemedPinOff size={14} uniProps={mutedColorMapping} />,
+  "set-place": <ThemedMapPin size={14} uniProps={mutedColorMapping} />,
+  "clear-place": <ThemedMapPinOff size={14} uniProps={mutedColorMapping} />,
+  remove: <ThemedTrash2 size={14} uniProps={mutedColorMapping} />,
+};
 
 export interface FolderMenuRequest {
   kind: "new-folder" | "rename" | "move" | "set-place";
@@ -77,8 +124,10 @@ interface FolderMenuProps {
   collapsed: boolean;
   actions: FolderSidebarActions;
   onRequest: (request: FolderMenuRequest) => void;
-  /** Creates a new thread or subfolder inside this folder (offered at top of touch menus). */
+  /** Creates a new thread or subfolder inside this folder (offered at top of touch and breadcrumb menus). */
   onNew?: (request: NewRequest) => void;
+  /** Always include New thread (+) inside this menu, e.g. on the focus breadcrumb where no standalone + button sits beside ⋮. */
+  includeNewThread?: boolean;
   onFailed?: (item: FolderMenuItemId) => void;
   /** The Project this folder stands for: its settings join the menu. */
   project?: SidebarProjectEntry;
@@ -232,6 +281,7 @@ function FolderMenuView({
   actions,
   onRequest,
   onNew,
+  includeNewThread = false,
   onFailed,
   onUnpin,
   anchorRect,
@@ -245,7 +295,7 @@ function FolderMenuView({
   const { id, name } = folder;
   const focusTarget = useMemo(() => ({ kind: "folder" as const, folderId: id }), [id]);
   const focus = useSidebarFocusAction(focusTarget);
-  const canNewThread = !docked && touch && onNew !== undefined;
+  const canNewThread = ((!docked && touch) || includeNewThread) && onNew !== undefined;
   const labels: Record<FolderMenuItemId, string> = {
     "new-thread": NEW_THREAD_TITLE,
     "new-folder": NEW_FOLDER_LABEL,
@@ -370,6 +420,7 @@ function FolderMenuRow({ kind, select, folderId, label }: FolderMenuRowProps) {
   const onSelect = useCallback(() => select(kind), [kind, select]);
   return (
     <DropdownMenuItem
+      leading={FOLDER_MENU_ICONS[kind]}
       onSelect={onSelect}
       destructive={kind === "remove"}
       testID={`folder-sidebar-menu-${folderId}-${kind}`}

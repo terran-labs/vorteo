@@ -122,10 +122,20 @@ export function createBorrowedThreadHost({
       return matches(await agentManager.getTimelineRows(agentId));
     }
     if (agentManager.hasCompleteRetainedTimeline(agentId)) {
-      const saved = await agentManager.readSavedTimelineRows(agentId, undefined, {
-        useRetainedTimeline: true,
-      });
-      return matches(saved.rows);
+      let evictedDuringRead = false;
+      const saved = await agentManager.readSavedTimelineRows(
+        agentId,
+        async () => {
+          // A concurrent close can evict the retained timeline during the registry lookup await;
+          // fall through to loading the thread below instead of throwing unavailable storage.
+          evictedDuringRead = true;
+          return [];
+        },
+        { useRetainedTimeline: true },
+      );
+      if (!evictedDuringRead) {
+        return matches(saved.rows);
+      }
     }
     const loaded = await ensureAgentLoadedForTimeline(agentId, {
       agentManager,

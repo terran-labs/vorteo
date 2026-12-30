@@ -5,29 +5,16 @@ import {
   useEffect,
   memo,
   useMemo,
-  useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
-import { createPortal } from "react-dom";
-import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
-import { Portal } from "@gorhom/portal";
+import { Text, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { ChevronsRight } from "lucide-react-native";
-import { getInterfaceWindow, useWindowDimensions } from "@/appearance/interface-geometry";
-import { getInterfaceScale } from "@/appearance/interface-zoom";
-import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
-import { SidebarFolderIcon } from "@/components/sidebar/leading-slot";
+import { getInterfaceWindow } from "@/appearance/interface-geometry";
 import { useOpenThread } from "@/components/sidebar/thread-outline";
 import { SidebarInsetContext } from "@/components/sidebar/sidebar-separator";
-import {
-  SIDEBAR_EXPAND_NEEDS_ROOM,
-  SidebarCanExpandContext,
-  SidebarWidthContext,
-} from "@/components/sidebar/sidebar-width";
-import { Button } from "@/components/ui/button";
+import { SidebarWidthContext } from "@/components/sidebar/sidebar-width";
 import {
   HoverCard,
   HoverCardContent,
@@ -35,11 +22,9 @@ import {
   useHoverCardOpen,
 } from "@/components/ui/hover-card";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { FloatingSurface } from "@/components/ui/floating";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import type { DirectoryMarks } from "@/folders-view/model/directory-mark";
-import type { FolderRailEntry } from "@/folders-view/model/rail";
 import type { FolderRollup } from "@/folders-view/model/rollup";
 import type {
   FolderTreeFolderNode,
@@ -47,14 +32,11 @@ import type {
   FolderViewRow,
 } from "@/folders-view/model/rows";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
-import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
-import { hasActiveOverlay, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { getOverlayRoot, OVERLAY_Z, OverlayLayerProvider } from "@/lib/overlay-root";
 import { LIST_ROW_HEIGHT, LIST_ROW_SPACING } from "@/styles/list-row-metrics";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
-import { FolderPlaceIcon, FolderRow } from "./folder-row";
+import { FolderRow } from "./folder-row";
 import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { FolderThreadLine } from "./folder-thread-line";
 
@@ -367,7 +349,6 @@ function FolderRailPreviewBody({
 }
 
 const ROW_PREVIEW_WIDTH = 300;
-const RAIL_PREVIEW_MAX_HEIGHT = 480;
 function ignoreSize(): void {}
 function ignoreNavigate(): void {}
 
@@ -433,306 +414,7 @@ function FolderRowPreview({ folderId, name }: { folderId: string; name: string }
   );
 }
 
-/**
- * Interactive floating flyout for a folder tile in the compact sidebar rail across classic themes.
- * Hovering reveals the folder's subfolders and clickable threads inside a borderless floating
- * panel with a cursor safe-zone bridge; clicking opens the folder in the expanded sidebar (or pins
- * the flyout when the window is too narrow to expand).
- */
-export function FolderRailPreview({
-  entry,
-  icon,
-  placeName,
-  threadCount,
-  onSelect,
-}: {
-  entry: FolderRailEntry;
-  icon: ReactElement;
-  placeName: string;
-  threadCount: number;
-  onSelect: (folderId: string) => void;
-}) {
-  const bottomSheetInternal = useBottomSheetModalInternal(true);
-  const triggerRef = useRef<View>(null);
-  const contentRef = useRef<View>(null);
-  const restoringFocus = useRef(false);
-  const pinned = useRef(false);
-  const request = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [anchor, setAnchor] = useState<{ x: number; y: number; centerY: number } | null>(null);
-  const [contentHeight, setContentHeight] = useState(0);
-  const measureContent = useCallback(
-    (_width: number, height: number) => setContentHeight(height),
-    [],
-  );
-  const touch = useVortonTouch();
-  const canExpand = useContext(SidebarCanExpandContext);
-  const { width, height } = useWindowDimensions();
-
-  const clear = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-  }, []);
-  const close = useCallback(() => {
-    clear();
-    request.current += 1;
-    pinned.current = false;
-    setAnchor(null);
-  }, [clear]);
-  const open = useCallback(() => {
-    clear();
-    const current = ++request.current;
-    triggerRef.current?.measureInWindow((x, y, w, h) => {
-      if (current === request.current) {
-        setAnchor({
-          x: (x + w) / getInterfaceScale() + 8,
-          y: y / getInterfaceScale(),
-          centerY: (y + h / 2) / getInterfaceScale(),
-        });
-      }
-    });
-  }, [clear]);
-  const leave = useCallback(() => {
-    clear();
-    timer.current = setTimeout(() => {
-      if (pinned.current || (isWeb && hasActiveOverlay())) return;
-      if (isWeb) {
-        const focused = document.activeElement;
-        if (
-          [triggerRef, contentRef].some((ref) =>
-            (ref.current as unknown as HTMLElement | null)?.contains(focused),
-          )
-        ) {
-          return;
-        }
-      }
-      close();
-    }, 250);
-  }, [clear, close]);
-  const enter = useCallback(() => {
-    if (!touch && !restoringFocus.current) open();
-  }, [touch, open]);
-
-  useHoverSafeZone({
-    enabled: Boolean(anchor) && !touch,
-    triggerRef,
-    contentRef,
-    onEnterSafeZone: clear,
-    onLeaveSafeZone: leave,
-  });
-  useEffect(() => clear, [clear]);
-  useEffect(() => close(), [width, height, close]);
-
-  const handleOverlayKey = useCallback(
-    (event: KeyboardInputEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-        restoringFocus.current = true;
-        (triggerRef.current as unknown as HTMLElement | null)
-          ?.querySelector<HTMLElement>("button")
-          ?.focus();
-        restoringFocus.current = false;
-        return true;
-      }
-      return false;
-    },
-    [close],
-  );
-  const setOverlayScope = useOverlayRegistration({
-    active: isWeb && Boolean(anchor),
-    layer: OVERLAY_Z.floating,
-    onKeyDown: handleOverlayKey,
-    focusBehavior: "none",
-    keys: ["Escape"],
-  });
-
-  useEffect(() => {
-    if (!isWeb || !anchor) return undefined;
-    const outside = (event: Event) => {
-      if (hasActiveOverlay()) return;
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      const contains = (ref: typeof triggerRef) =>
-        (ref.current as unknown as HTMLElement | null)?.contains(target);
-      if (!contains(triggerRef) && !contains(contentRef)) close();
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [anchor, close]);
-
-  const selectFolder = useCallback(() => {
-    close();
-    onSelect(entry.folderId);
-  }, [close, entry.folderId, onSelect]);
-  const handleTilePress = useCallback(() => {
-    if (!touch && canExpand) {
-      selectFolder();
-      return;
-    }
-    pinned.current = true;
-    open();
-  }, [canExpand, open, selectFolder, touch]);
-
-  const headerIcon =
-    entry.placeKey !== null && placeName.trim() !== "" ? (
-      <FolderPlaceIcon placeKey={entry.placeKey} placeName={placeName} size={16} />
-    ) : (
-      <SidebarFolderIcon />
-    );
-
-  // Header (~36), footer (~40), padding & gaps (~34) around the scrollable list.
-  const previewHeight = Math.min(
-    RAIL_PREVIEW_MAX_HEIGHT,
-    height - 24,
-    contentHeight ? contentHeight + 114 : 320,
-  );
-  const previewWidth = Math.min(360, width - 16);
-  const frame = useMemo(
-    () => ({
-      position: "absolute" as const,
-      left: Math.max(8, Math.min(anchor?.x ?? 8, width - previewWidth - 8)),
-      top: Math.max(8, Math.min(anchor?.y ?? 8, height - previewHeight - 8)),
-    }),
-    [anchor, width, height, previewWidth, previewHeight],
-  );
-  const tailStyle = {
-    top: Math.max(16, Math.min((anchor?.centerY ?? 0) - frame.top - 5, previewHeight - 26)),
-  };
-
-  const overlay = (
-    folder: FolderTreeFolderNode<FolderSidebarThread>,
-    previewData: FolderRailPreviewData,
-  ) => (
-    <View ref={setOverlayScope} style={styles.overlay}>
-      <FloatingSurface
-        ref={contentRef}
-        style={[styles.card, { width: previewWidth, height: previewHeight }]}
-        frameStyle={frame}
-        onPointerEnter={clear}
-        onPointerLeave={leave}
-        accessibilityRole="none"
-        accessibilityLabel={`${entry.name} contents`}
-        testID={`folder-rail-preview-${entry.folderId}`}
-      >
-        <View testID="folder-rail-tail" style={[styles.tail, tailStyle]} />
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            {headerIcon}
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {entry.name}
-            </Text>
-          </View>
-          {threadCount > 0 ? (
-            <SidebarCountBadge
-              label={String(threadCount)}
-              accessibilityLabel={String(threadCount)}
-            />
-          ) : null}
-        </View>
-        <OverlayLayerProvider layer={OVERLAY_Z.floating}>
-          <FolderRailPreviewBody
-            folder={folder}
-            previewData={previewData}
-            width={previewWidth - 16}
-            tallest={RAIL_PREVIEW_MAX_HEIGHT}
-            onNavigate={close}
-            onContentSizeChange={measureContent}
-          />
-        </OverlayLayerProvider>
-        <Button
-          variant="ghost"
-          leftIcon={ChevronsRight}
-          onPress={selectFolder}
-          disabled={!canExpand}
-          testID="folder-rail-show-in-sidebar"
-        >
-          {canExpand ? "Show folder in sidebar" : SIDEBAR_EXPAND_NEEDS_ROOM}
-        </Button>
-      </FloatingSurface>
-    </View>
-  );
-
-  return (
-    <View ref={triggerRef} collapsable={false} onPointerEnter={enter} onPointerLeave={leave}>
-      <Button
-        variant="ghost"
-        leftIcon={icon}
-        accessibilityLabel={threadCount > 0 ? `${entry.name}, ${threadCount} threads` : entry.name}
-        onPress={handleTilePress}
-        onFocus={enter}
-        style={styles.tile}
-        testID={`folder-rail-${entry.folderId}`}
-      />
-      {anchor ? (
-        <OpenFolderPreview folderId={entry.folderId}>
-          {({ folder, previewData }) =>
-            isWeb ? (
-              createPortal(overlay(folder, previewData), getOverlayRoot())
-            ) : (
-              <Portal hostName={bottomSheetInternal?.hostName}>
-                {overlay(folder, previewData)}
-              </Portal>
-            )
-          }
-        </OpenFolderPreview>
-      ) : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
-  tile: { width: 44, height: 44, paddingHorizontal: 0 },
-  overlay: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-    zIndex: OVERLAY_Z.floating,
-    pointerEvents: "box-none",
-  },
-  card: {
-    padding: 8,
-    gap: 6,
-    borderRadius: theme.borderRadius["2xl"],
-    borderWidth: 1,
-    borderColor: theme.colors.popoverBorder,
-    backgroundColor: theme.colors.popover,
-    pointerEvents: "auto",
-    ...theme.shadow.md,
-  },
-  tail: {
-    position: "absolute",
-    left: -5,
-    width: 10,
-    height: 10,
-    backgroundColor: theme.colors.popover,
-    borderColor: theme.colors.popoverBorder,
-    borderLeftWidth: 1,
-    borderBottomWidth: 1,
-    transform: [{ rotate: "45deg" }],
-    pointerEvents: "none",
-  },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-  },
-  headerLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    flex: 1,
-    minWidth: 0,
-  },
   rowPreview: {
     width: ROW_PREVIEW_WIDTH,
     maxHeight: 420,
@@ -748,12 +430,6 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.semibold,
     paddingHorizontal: theme.spacing[2],
     paddingBottom: theme.spacing[1],
-  },
-  headerTitle: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
-    flexShrink: 1,
   },
   list: {
     flex: 1,

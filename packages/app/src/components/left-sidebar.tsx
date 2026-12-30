@@ -18,7 +18,7 @@ import {
 import { panelHeaderInset, usePanelSpacing } from "@/styles/use-panel-spacing";
 import { densityIconSize } from "@/styles/density";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { hoverStyle } from "@/styles/hover";
+import { followRowSurface, hoverStyle, rowSurface } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import { useResponsiveSidebar } from "@/hooks/use-responsive-sidebar";
 import { usePointerResize } from "./use-pointer-resize";
@@ -50,6 +50,7 @@ import {
   GitBranch,
   Settings,
   MoreVertical,
+  MessageCircleCheck,
   PanelLeftOpen,
   LayoutDashboard,
 } from "lucide-react-native";
@@ -79,6 +80,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  Animated as RNAnimated,
   Pressable,
   type LayoutChangeEvent,
   StyleSheet as RNStyleSheet,
@@ -96,6 +98,7 @@ import { Button } from "@/components/ui/button";
 import { useThreadCapabilitiesReview } from "@/thread-capabilities/review-modal";
 import { CompactProjectRail } from "./sidebar/compact-project-rail";
 import {
+  resolveFloatingScrolledToolbarFit,
   resolveSidebarToolbarBesideWindow,
   SIDEBAR_TOOLBAR_GROUP_GAP,
   SIDEBAR_TOOLBAR_HAIRLINE_GAP,
@@ -123,11 +126,14 @@ import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/side
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
 import { useSidebarListTop, useSidebarPinsPlace } from "@/components/sidebar/list-top";
 import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
-import {
-  SidebarStickyShortcuts,
-  useHasStickyShortcuts,
-} from "@/components/sidebar/sticky-shortcuts";
+import { QuestionsBubbleIcon } from "@/components/sidebar/questions-bubble-icon";
 import { SidebarRailTopIcons } from "@/components/sidebar/rail-top-icons";
+import {
+  requestGlobalQuestionsModal,
+  useQuestionFocusRequest,
+} from "@/open-questions/focus-request";
+import { useGlobalQuestionsSummary } from "@/open-questions/global-card";
+import type { StatusBadgeVariant } from "@/components/ui/status-badge";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
@@ -181,8 +187,11 @@ import { openHostOverview } from "@/navigation/settings-navigation";
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
 import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
-import { SIDEBAR_UNIFIED_ICON_STROKE } from "@/components/sidebar/icon-metrics";
-import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
+import {
+  SIDEBAR_UNIFIED_BUBBLE_STROKE,
+  SIDEBAR_UNIFIED_ICON_STROKE,
+} from "@/components/sidebar/icon-metrics";
+import { openGlobalCardModal, SidebarHeightContext } from "@/components/sidebar/global-card-shell";
 import { SidebarSkeletonReveal } from "@/components/sidebar/sidebar-skeleton-reveal";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
@@ -296,6 +305,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     isInitialLoad,
     hasPendingHostLoad,
     hasAnyHydratedHost,
+    hasAnyCachedSnapshot,
     isRevalidating,
     refreshAll,
     workspaceGroups,
@@ -375,7 +385,8 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
   );
 
   const showInitialSkeleton =
-    isInitialLoad || (hasPendingHostLoad === true && hasAnyHydratedHost === false);
+    isInitialLoad ||
+    (hasPendingHostLoad === true && hasAnyHydratedHost === false && hasAnyCachedSnapshot !== true);
 
   const sharedProps = {
     theme,
@@ -514,6 +525,8 @@ function FooterIconButton({
   testID,
   label,
   icon: Icon,
+  customIcon,
+  state = null,
   iconSizeAdjustment = 0,
   shortcutKeys,
   alternateShortcutKeys,
@@ -525,6 +538,10 @@ function FooterIconButton({
   testID: string;
   label: string;
   icon: LucideIcon;
+  /** Optional custom icon element replacing the Lucide icon (e.g. Questions count bubble). */
+  customIcon?: ReactNode;
+  /** Optional attention dot shown on the icon corner (e.g. Questions needing attention). */
+  state?: StatusBadgeVariant | null;
   /** Only for a glyph that reads larger than the others at the same size. */
   iconSizeAdjustment?: number;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
@@ -556,6 +573,13 @@ function FooterIconButton({
   let iconColor = theme.colors.foregroundMuted;
   if (active) iconColor = theme.colors.foreground;
   else if (hoverable && isWeb) iconColor = "currentColor";
+  const glyph = customIcon ?? (
+    <Icon
+      size={iconSize + iconSizeAdjustment}
+      strokeWidth={theme.docked ? undefined : SIDEBAR_UNIFIED_ICON_STROKE}
+      color={iconColor}
+    />
+  );
 
   return (
     <Tooltip delayDuration={300}>
@@ -573,11 +597,23 @@ function FooterIconButton({
           accessibilityState={accessibilityState}
           onPress={onPress}
         >
-          <Icon
-            size={iconSize + iconSizeAdjustment}
-            strokeWidth={theme.docked ? undefined : SIDEBAR_UNIFIED_ICON_STROKE}
-            color={iconColor}
-          />
+          {state ? (
+            <View style={styles.toolbarIconWrap}>
+              {glyph}
+              <View style={styles.toolbarStateCutout} testID={`${testID}-dot`}>
+                <View
+                  style={[
+                    styles.toolbarStateDot,
+                    state === "success" && styles.toolbarStateSuccess,
+                    state === "warning" && styles.toolbarStateWarning,
+                    state === "error" && styles.toolbarStateError,
+                  ]}
+                />
+              </View>
+            </View>
+          ) : (
+            glyph
+          )}
         </Pressable>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8} testID={`${testID}-tooltip`}>
@@ -664,12 +700,31 @@ function sidebarNavigationVisibility(input: {
   rail: boolean;
   docked: boolean;
   homePanel: boolean;
+  scrolled: boolean;
 }) {
-  if (input.docked) return { showNew: false, ...dockedNavigationVisibility(input) };
+  if (input.docked) {
+    return {
+      showNew: false,
+      showScrollToTop: false,
+      scrollToTopFits: false,
+      showQuestions: false,
+      questionsFits: false,
+      ...dockedNavigationVisibility(input),
+    };
+  }
+  const floatingFit = resolveFloatingScrolledToolbarFit({
+    extraSlots: input.fit,
+    scrolled: input.scrolled,
+  });
   // History and Schedules live as sidebar rows under Dashboard (and on the collapsed rail);
-  // New (+) is the one optional button in the expanded toolbar beside Toggle, Search and More.
+  // on a scrolled floating toolbar, Collapse/Search/More stay fixed while New, Questions, and
+  // Scroll to top drop in that order when space runs out.
   return {
-    showNew: !input.rail && input.fit >= 1,
+    showNew: !input.rail && floatingFit.showNew,
+    showScrollToTop: !input.rail && floatingFit.showScrollToTop,
+    scrollToTopFits: !input.rail && input.fit >= 1,
+    showQuestions: !input.rail && floatingFit.showQuestions,
+    questionsFits: !input.rail && input.fit >= 2,
     searchLeads: !input.rail,
     showHistory: input.rail,
     showSchedules: input.rail,
@@ -843,17 +898,19 @@ function HomePageIcons({
   );
 }
 
-/** The toggle, search, scroll-to-top button, and Home bar's page icons while they fit. */
+/** The toggle, search, scroll-to-top, questions, and Home bar's page icons while they fit. */
 function ToolbarLeading({
   toggle,
   search,
   scrollToTopButton,
+  questionsButton,
   homePages,
   layout,
 }: {
   toggle: ReactNode;
   search: ReactNode;
   scrollToTopButton: ReactNode;
+  questionsButton: ReactNode;
   homePages: ReactNode;
   layout: HomeBarLayout | null;
 }) {
@@ -867,6 +924,7 @@ function ToolbarLeading({
       {toggle}
       {search}
       {scrollToTopButton}
+      {questionsButton}
       {inlinePages ? homePages : null}
     </View>
   );
@@ -955,7 +1013,9 @@ function HomeBarCenterMark({ layout, color }: { layout: HomeBarLayout | null; co
 /** Room the toolbar leaves for the window's traffic lights when it sits beside them, and how many
  * optional buttons fit in what remains. */
 const NOT_BESIDE_WINDOW = { inset: 0, fit: Infinity };
-const SidebarToolbarBesideWindow = createContext<{ inset: number; fit: number }>(NOT_BESIDE_WINDOW);
+export const SidebarToolbarBesideWindow = createContext<{ inset: number; fit: number }>(
+  NOT_BESIDE_WINDOW,
+);
 
 /** The rail's Expand button; disabled, saying why, where the window forces the rail. */
 function RailExpandButton({ onExpand, theme }: { onExpand: () => void; theme: SidebarTheme }) {
@@ -972,20 +1032,112 @@ function RailExpandButton({ onExpand, theme }: { onExpand: () => void; theme: Si
   );
 }
 
+const TOOLBAR_SCROLL_FADE_MS = 180;
+const SCROLLED_FADE_WEB_STYLE = inlineUnistylesStyle({
+  transitionProperty: "opacity",
+  transitionDuration: `${TOOLBAR_SCROLL_FADE_MS}ms`,
+  transitionTimingFunction: "ease-out",
+} as unknown as Record<string, unknown>);
+
 /**
- * Returns a scrolled sidebar to its top; null while it is there or where `floating` is false. On
- * desktop the pinned icon row already leads there, so this stays for the phone drawer, which has
- * no such row, and for a sidebar with nothing to pin.
+ * Smoothly fades scrolled-only toolbar buttons (Scroll to top, Questions) in on scroll and back
+ * out at the top. Drops immediately when `fits` is false so narrow sidebars never overlap.
  */
-function useScrollToTopButton(floating: boolean, theme: SidebarTheme) {
-  const phone = useIsCompactFormFactor();
-  const hasStickyShortcuts = useHasStickyShortcuts();
-  const offered = floating && (phone || !hasStickyShortcuts);
-  const scrolled = useSidebarScrollTop((state) => state.scrolled);
+function ScrolledToolbarFadeSlot({
+  fits,
+  shown,
+  testID,
+  children,
+}: {
+  fits: boolean;
+  shown: boolean;
+  testID?: string;
+  children: ReactNode;
+}) {
+  const [mounted, setMounted] = useState(fits && shown);
+  const [revealed, setRevealed] = useState(false);
+  const opacityRef = useRef<RNAnimated.Value | null>(null);
+  if (opacityRef.current === null) opacityRef.current = new RNAnimated.Value(0);
+  const opacity = opacityRef.current;
+
+  useEffect(() => {
+    if (!fits) {
+      setRevealed(false);
+      setMounted(false);
+      opacity.setValue(0);
+      return;
+    }
+    if (shown) {
+      setMounted(true);
+      if (isWeb) {
+        let innerFrame = 0;
+        const outerFrame = requestAnimationFrame(() => {
+          innerFrame = requestAnimationFrame(() => setRevealed(true));
+        });
+        return () => {
+          cancelAnimationFrame(outerFrame);
+          if (innerFrame) cancelAnimationFrame(innerFrame);
+        };
+      }
+      RNAnimated.timing(opacity, {
+        toValue: 1,
+        duration: TOOLBAR_SCROLL_FADE_MS,
+        useNativeDriver: true,
+      }).start();
+      return;
+    }
+    if (!mounted) return;
+    if (isWeb) {
+      setRevealed(false);
+      const timer = setTimeout(() => setMounted(false), TOOLBAR_SCROLL_FADE_MS);
+      return () => clearTimeout(timer);
+    }
+    RNAnimated.timing(opacity, {
+      toValue: 0,
+      duration: TOOLBAR_SCROLL_FADE_MS,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) setMounted(false);
+    });
+  }, [fits, mounted, opacity, shown]);
+
+  if (!fits || !mounted) return null;
+  if (isWeb) {
+    return (
+      <View
+        testID={testID}
+        pointerEvents={shown ? "auto" : "none"}
+        aria-hidden={!shown || undefined}
+        style={[
+          styles.scrolledFadeSlot,
+          SCROLLED_FADE_WEB_STYLE,
+          revealed ? styles.scrolledFadeVisible : styles.scrolledFadeHidden,
+        ]}
+      >
+        {children}
+      </View>
+    );
+  }
+  return (
+    <RNAnimated.View
+      testID={testID}
+      pointerEvents={shown ? "auto" : "none"}
+      style={[styles.scrolledFadeSlot, { opacity }]}
+    >
+      {children}
+    </RNAnimated.View>
+  );
+}
+
+/**
+ * Returns a scrolled floating sidebar to its top; fades in on scroll and drops cleanly when narrow.
+ */
+function useScrollToTopButton(fits: boolean, scrolled: boolean, theme: SidebarTheme) {
   const scrollToTop = useSidebarScrollTop((state) => state.scrollToTop);
-  return useMemo(
+  const shown = scrolled && Boolean(scrollToTop);
+  const button = useMemo(
     () =>
-      offered && scrolled && scrollToTop ? (
+      scrollToTop ? (
         <FooterIconButton
           icon={ChevronsUp}
           onPress={scrollToTop}
@@ -994,11 +1146,79 @@ function useScrollToTopButton(floating: boolean, theme: SidebarTheme) {
           theme={theme}
         />
       ) : null,
-    [offered, scrollToTop, scrolled, theme],
+    [scrollToTop, theme],
+  );
+  return (
+    <ScrolledToolbarFadeSlot
+      fits={fits && Boolean(scrollToTop)}
+      shown={shown}
+      testID="sidebar-scroll-to-top-fade"
+    >
+      {button}
+    </ScrolledToolbarFadeSlot>
   );
 }
 
-function SidebarToolbar({
+function formatToolbarQuestionsLabel(count: number, postponed: number, fault: boolean): string {
+  const parts: string[] = [];
+  if (count > 0) parts.push(`${count} open`);
+  if (postponed > 0) parts.push(`${postponed} postponed`);
+  if (fault) parts.push("needs attention");
+  return parts.length > 0 ? `Questions · ${parts.join(" · ")}` : "Questions";
+}
+
+/**
+ * Keeps Questions one click away in the top toolbar once a floating sidebar scrolls down,
+ * fading in smoothly without hiding or scrolling the list.
+ */
+function useToolbarQuestionsButton(fits: boolean, scrolled: boolean, theme: SidebarTheme) {
+  const questions = useGlobalQuestionsSummary();
+  const active = useQuestionFocusRequest((state) => state.open);
+  const isCompact = useIsCompactFormFactor();
+  const iconSize = isCompact ? theme.iconSize.lg : theme.iconSize.md;
+  const openQuestions = useCallback(() => {
+    if (openGlobalCardModal("globalQuestions")) return;
+    requestGlobalQuestionsModal();
+  }, []);
+  const label = formatToolbarQuestionsLabel(questions.count, questions.postponed, questions.fault);
+  let iconColor = theme.colors.foregroundMuted;
+  if (active) iconColor = theme.colors.foreground;
+  else if (isWeb) iconColor = "currentColor";
+  const customIcon = useMemo(() => {
+    if (questions.count <= 0) return undefined;
+    return (
+      <QuestionsBubbleIcon
+        count={questions.count}
+        size={iconSize + 2}
+        strokeWidth={SIDEBAR_UNIFIED_BUBBLE_STROKE}
+        color={iconColor}
+        countTestID="sidebar-toolbar-questions-count"
+      />
+    );
+  }, [iconColor, iconSize, questions.count]);
+  const button = useMemo(
+    () => (
+      <FooterIconButton
+        icon={MessageCircleCheck}
+        customIcon={customIcon}
+        active={active}
+        state={questions.state}
+        onPress={openQuestions}
+        label={label}
+        testID="sidebar-toolbar-questions"
+        theme={theme}
+      />
+    ),
+    [active, customIcon, label, openQuestions, questions.state, theme],
+  );
+  return (
+    <ScrolledToolbarFadeSlot fits={fits} shown={scrolled} testID="sidebar-toolbar-questions-fade">
+      {button}
+    </ScrolledToolbarFadeSlot>
+  );
+}
+
+export function SidebarToolbar({
   handleAddHost,
   rail = false,
   railFooter,
@@ -1141,6 +1361,7 @@ function SidebarToolbar({
   const width = useSidebarWidth();
   const hairline = useIsHairlineAffordance();
   const docked = useIsDockedChrome();
+  const scrolled = useSidebarScrollTop((state) => state.scrolled);
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
   const toolbarButtonSize = sidebarToolbarButtonSize({
@@ -1150,7 +1371,10 @@ function SidebarToolbar({
   });
   const toolbarWidth = useRef(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2);
   const [fit, setFit] = useState(() =>
-    sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+    sidebarToolbarFit({
+      availableWidth: toolbarWidth.current,
+      buttonSize: toolbarButtonSize,
+    }),
   );
   const { layout: homeBar, measure: measureHomeBar } = useHomeBarLayout({
     panel: homePanel,
@@ -1165,7 +1389,10 @@ function SidebarToolbar({
     (event: LayoutChangeEvent) => {
       toolbarWidth.current = event.nativeEvent.layout.width;
       setFit(
-        sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+        sidebarToolbarFit({
+          availableWidth: toolbarWidth.current,
+          buttonSize: toolbarButtonSize,
+        }),
       );
       measureHomeBar(toolbarWidth.current);
     },
@@ -1174,12 +1401,19 @@ function SidebarToolbar({
   // An appearance change resizes the buttons without resizing the toolbar.
   useEffect(() => {
     setFit(
-      sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
+      sidebarToolbarFit({
+        availableWidth: toolbarWidth.current,
+        buttonSize: toolbarButtonSize,
+      }),
     );
   }, [toolbarButtonSize]);
   const visibleFit = Math.min(fit, besideWindow.fit);
   const {
     showNew,
+    showScrollToTop,
+    scrollToTopFits,
+    showQuestions,
+    questionsFits,
     searchLeads,
     showHistory,
     showSchedules,
@@ -1187,8 +1421,8 @@ function SidebarToolbar({
     navigationRows,
     menuNavigation,
   } = useMemo(
-    () => sidebarNavigationVisibility({ fit: visibleFit, rail, docked, homePanel }),
-    [docked, homePanel, rail, visibleFit],
+    () => sidebarNavigationVisibility({ fit: visibleFit, rail, docked, homePanel, scrolled }),
+    [docked, homePanel, rail, scrolled, visibleFit],
   );
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
@@ -1474,7 +1708,8 @@ function SidebarToolbar({
     () => <SidebarMenuToggle insideSidebar testID="sidebar-collapse" style={toggleStyle} />,
     [toggleStyle],
   );
-  const scrollToTopButton = useScrollToTopButton(!rail && !docked, theme);
+  const scrollToTopButton = useScrollToTopButton(scrollToTopFits, showScrollToTop, theme);
+  const questionsButton = useToolbarQuestionsButton(questionsFits, showQuestions, theme);
   if (railFooter) return more;
   return (
     <>
@@ -1502,6 +1737,7 @@ function SidebarToolbar({
               toggle={toggle}
               search={searchLeads ? search : null}
               scrollToTopButton={scrollToTopButton}
+              questionsButton={questionsButton}
               homePages={homePages}
               layout={homeBar}
             />
@@ -2130,11 +2366,11 @@ function DesktopSidebar({
       </>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
-  // Only this floating layout scrolls every page row and global section away with the list.
-  const stickyShortcuts = !placement.fixedPanel && !placement.footerGlobals;
+  // Clear the scrolling top-block boundary whenever this floating layout leaves or collapses.
+  const tracksScrollingTopBlock = !placement.fixedPanel && !placement.footerGlobals;
   useEffect(() => {
-    if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
-  }, [compact, stickyShortcuts]);
+    if (!tracksScrollingTopBlock || compact) reportSidebarTopBlockEnd(0);
+  }, [compact, tracksScrollingTopBlock]);
   const listTop = useSidebarListTop({
     place: pinsPlace,
     groupMode,
@@ -2199,7 +2435,6 @@ function DesktopSidebar({
   );
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
-      {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
       {listTop.still}
       <SidebarSkeletonReveal
         loading={isSidebarSkeletonLoading({
@@ -2482,7 +2717,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   touchIconButton: { width: SIDEBAR_TOUCH_CONTROL_HEIGHT, height: SIDEBAR_TOUCH_CONTROL_HEIGHT },
   // The rows' quiet hover and selected fills, so toolbar icons never outshine the list.
-  footerIconHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  footerIconHoverable: hoverStyle({
+    backgroundColor: theme.colors.surfaceSidebarHover,
+    ...rowSurface(theme.colors.surfaceSidebarHover),
+  }),
   footerIconTint: hoverStyle(
     { color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
@@ -2493,8 +2731,43 @@ const styles = StyleSheet.create((theme) => ({
   },
   activeIconButton: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
     borderRadius: theme.shape.controlRadius,
   },
+  toolbarIconWrap: {
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scrolledFadeSlot: {
+    flexShrink: 0,
+    _web: {
+      transition: `opacity ${TOOLBAR_SCROLL_FADE_MS}ms ease-out`,
+    },
+  },
+  scrolledFadeHidden: {
+    opacity: 0,
+  },
+  scrolledFadeVisible: {
+    opacity: 1,
+  },
+  toolbarStateCutout: {
+    position: "absolute",
+    right: -3,
+    bottom: -2,
+    padding: 1.5,
+    borderRadius: theme.borderRadius.full,
+    ...followRowSurface(theme.colors.surfaceSidebar),
+  },
+  toolbarStateDot: {
+    width: 6,
+    height: 6,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.foregroundMuted,
+  },
+  toolbarStateSuccess: { backgroundColor: theme.colors.statusSuccess },
+  toolbarStateWarning: { backgroundColor: theme.colors.statusWarning },
+  toolbarStateError: { backgroundColor: theme.colors.statusDanger },
   tooltipRow: {
     flexDirection: "row",
     alignItems: "center",

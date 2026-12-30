@@ -24,6 +24,7 @@
     "scripts/dev-runner.ts",
     "scripts/supervisor.ts",
     "scripts/session-host-entrypoint.ts",
+    "scripts/share-gateway-entrypoint.ts",
     "src/executable-resolution/which.d.ts"
   ],
   "exclude": ["node_modules", "dist"]

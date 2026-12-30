@@ -525,6 +525,22 @@ class ConcurrencyLimit {
 const SWITCH_HISTORY_REPLAY_MAX_BYTES = 48 * 1024 * 1024;
 /** Saved transcripts read at once; each read holds one thread's history transiently. */
 const SAVED_TIMELINE_CONCURRENT_READS = 2;
+/**
+ * Closed passive-history threads retained in memory for instant reopen without changing the
+ * client timeline epoch. Sized from live M2 transcripts (~3.3 KB/row, 3 to 9s reopen for
+ * 0.5 to 1.7 GB JSONL logs) so recently closed large threads stay warm (~330 MB cap) while
+ * multi-day closed-thread accumulation remains bounded.
+ */
+const DEFAULT_MAX_CLOSED_RETAINED_TIMELINE_AGENTS = 32;
+const DEFAULT_MAX_CLOSED_RETAINED_TIMELINE_ROWS = 100_000;
+/** Provider families whose saved transcripts can be read passively without starting a process. */
+const PASSIVE_HISTORY_PROVIDER_FAMILIES = new Set<AgentProvider>(["claude", "codex"]);
+
+function resolveClosedRetainedTimelineLimit(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.floor(value))
+    : fallback;
+}
 
 /** How the account order reaches threads that are not loaded. */
 export interface AccountOrderClosedThreads {
@@ -1290,6 +1306,10 @@ export interface AgentManagerOptions {
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timelineStore?: InMemoryAgentTimelineStore;
   durableTimelineStore?: AgentTimelineStore;
+  /** Max closed passive-history threads kept in memory for instant reopen; overridable in tests. */
+  maxClosedRetainedTimelineAgents?: number;
+  /** Max total timeline rows retained across closed passive-history threads; overridable in tests. */
+  maxClosedRetainedTimelineRows?: number;
   terminalManager?: TerminalManager | null;
   mcpBaseUrl?: string;
   mcpAuthToken?: string;
@@ -1632,6 +1652,8 @@ export interface AgentMetricsSnapshot {
   timelineStats: {
     totalItems: number;
     maxItemsPerAgent: number;
+    closedRetainedAgents?: number;
+    closedRetainedItems?: number;
   };
 }
 
@@ -3657,6 +3679,15 @@ export class AgentManager {
    * with in this process, instead of a transcript-hash epoch that resets every client.
    */
   private readonly completeRetainedTimelines = new Set<string>();
+  /**
+   * Oldest-to-newest order of genuinely closed passive-history native threads eligible for
+   * memory eviction once total retained closed agents or rows exceed configured bounds.
+   */
+  private readonly closedRetainedNativeOrder = new Set<string>();
+  /** Refcounted pins protecting a thread's retained timeline across reload, switch, or resume awaits. */
+  private readonly pinnedRetainedTimelines = new Map<string, number>();
+  private readonly maxClosedRetainedTimelineAgents: number;
+  private readonly maxClosedRetainedTimelineRows: number;
   private readonly cachedProviderCommands = new Map<string, CachedProviderCommandsEntry>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly lateCloseReleases = new WeakSet<AgentSession>();
@@ -3842,6 +3873,14 @@ export class AgentManager {
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginAgentTools = options.pluginAgentTools;
     this.timelineStore = options.timelineStore ?? new InMemoryAgentTimelineStore();
+    this.maxClosedRetainedTimelineAgents = resolveClosedRetainedTimelineLimit(
+      options.maxClosedRetainedTimelineAgents,
+      DEFAULT_MAX_CLOSED_RETAINED_TIMELINE_AGENTS,
+    );
+    this.maxClosedRetainedTimelineRows = resolveClosedRetainedTimelineLimit(
+      options.maxClosedRetainedTimelineRows,
+      DEFAULT_MAX_CLOSED_RETAINED_TIMELINE_ROWS,
+    );
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
     this.durableTimelineStore = options?.durableTimelineStore;
@@ -6180,11 +6219,21 @@ export class AgentManager {
         continue;
       }
 
-      const len = this.timelineStore.getItems(agent.id).length;
+      const len = this.timelineStore.getRowCount(agent.id);
       totalItems += len;
       if (len > maxItemsPerAgent) {
         maxItemsPerAgent = len;
       }
+    }
+
+    let closedRetainedAgents = 0;
+    let closedRetainedItems = 0;
+    for (const closedId of this.completeRetainedTimelines) {
+      if (this.agents.has(closedId) || !this.timelineStore.has(closedId)) {
+        continue;
+      }
+      closedRetainedAgents += 1;
+      closedRetainedItems += this.timelineStore.getRowCount(closedId);
     }
 
     return {
@@ -6195,6 +6244,8 @@ export class AgentManager {
       timelineStats: {
         totalItems,
         maxItemsPerAgent,
+        closedRetainedAgents,
+        closedRetainedItems,
       },
     };
   }
@@ -7742,111 +7793,120 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
-    handle = await this.followNativeCopy(handle, resolvedAgentId);
-    // A handle's metadata can come from a client's resume request as a free-form record. It
-    // never decides which Nodes a thread may use: that comes only from the thread's stored
-    // record or from server-built overrides, both of which were validated and pinned when the
-    // Nodes were attached. Node fields in the metadata are dropped here.
-    const {
-      nodePolicy: _metadataPolicy,
-      nodeSelectionAtCreate: _metadataNodeSelection,
-      attachedNodeIds: _metadataNodeIds,
-      attachedNodeFingerprints: _metadataNodePins,
-      primaryNodeId: _metadataPrimaryNode,
-      hostExcluded: _metadataHostExcluded,
-      ...metadata
-    } = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    // A queued archive or restore may have changed the record the loader originally read.
-    const record = await this.readQueuedStoredRecord(resolvedAgentId);
-    await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides], record);
-    const mergedConfig = {
-      ...metadata,
-      ...overrides,
-      provider: handle.provider,
-    } as AgentSessionConfig;
-    // Only the thread's own record says that the owner turned its delete check off. The metadata is
-    // free-form, and may hold a mark that has ended since.
-    mergedConfig.deleteCheckOff = record?.config?.deleteCheckOff;
-    const parentId = options?.labels?.[PARENT_AGENT_ID_LABEL];
-    await this.applyInheritedParentQuotaPause(mergedConfig, handle.provider, options?.labels);
-    // Decide residency before preparing config: an archived agent's working directory may be gone.
-    const { currentResumeOptions, purpose } = this.resolveResumePurposeOptions(
-      record,
-      resumeOptions,
-    );
-    reconcileArchivedImportResume({
-      config: mergedConfig,
-      record,
-      requestedPurpose: resumeOptions?.purpose,
-    });
-    // The stored record is the authority on which Nodes a thread may use. The config assembled
-    // above comes from the provider's session metadata and the loader's overrides: neither
-    // carries the binding for most providers, and where the metadata does, it is the binding
-    // from when the session was first created, before any later attach or detach.
-    if (record?.config) {
-      delete mergedConfig.nodePolicy;
-      delete mergedConfig.nodeSelectionAtCreate;
-      delete mergedConfig.attachedNodeIds;
-      delete mergedConfig.attachedNodeFingerprints;
-      delete mergedConfig.primaryNodeId;
-      delete mergedConfig.hostExcluded;
-      restoreNodeBinding(mergedConfig, record.config);
-    }
-    // S-e: Narrow unloaded/stored child threads against their ancestor chain's current
-    // attachedNodeIds at restore time so detached nodes are never regained on resume.
-    await this.narrowChildNodesAgainstAncestors(resolvedAgentId, mergedConfig, parentId, record);
-    this.applyInteractiveMigratedDevMode(mergedConfig, purpose, record?.labels ?? options?.labels);
-
-    const launchEnv = record?.launchEnv;
-    const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
-      mergedConfig,
-      resolvedAgentId,
-      { purpose, env: launchEnv },
-    );
-    const client = this.requireClient(handle.provider);
-    const available = await client.isAvailable();
-    if (!available) {
-      throw new Error(
-        `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
+    const unpinRetainedTimeline = this.pinRetainedTimeline(resolvedAgentId);
+    try {
+      handle = await this.followNativeCopy(handle, resolvedAgentId);
+      // A handle's metadata can come from a client's resume request as a free-form record. It
+      // never decides which Nodes a thread may use: that comes only from the thread's stored
+      // record or from server-built overrides, both of which were validated and pinned when the
+      // Nodes were attached. Node fields in the metadata are dropped here.
+      const {
+        nodePolicy: _metadataPolicy,
+        nodeSelectionAtCreate: _metadataNodeSelection,
+        attachedNodeIds: _metadataNodeIds,
+        attachedNodeFingerprints: _metadataNodePins,
+        primaryNodeId: _metadataPrimaryNode,
+        hostExcluded: _metadataHostExcluded,
+        ...metadata
+      } = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+      // A queued archive or restore may have changed the record the loader originally read.
+      const record = await this.readQueuedStoredRecord(resolvedAgentId);
+      await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides], record);
+      const mergedConfig = {
+        ...metadata,
+        ...overrides,
+        provider: handle.provider,
+      } as AgentSessionConfig;
+      // Only the thread's own record says that the owner turned its delete check off. The metadata is
+      // free-form, and may hold a mark that has ended since.
+      mergedConfig.deleteCheckOff = record?.config?.deleteCheckOff;
+      const parentId = options?.labels?.[PARENT_AGENT_ID_LABEL];
+      await this.applyInheritedParentQuotaPause(mergedConfig, handle.provider, options?.labels);
+      // Decide residency before preparing config: an archived agent's working directory may be gone.
+      const { currentResumeOptions, purpose } = this.resolveResumePurposeOptions(
+        record,
+        resumeOptions,
       );
-    }
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    function buildResumeOpening(): Pick<
-      PluginSessionOpenRequest,
-      "reason" | "purpose" | "workspaceId" | "title" | "labels"
-    > {
-      return {
-        reason: "resume",
+      reconcileArchivedImportResume({
+        config: mergedConfig,
+        record,
+        requestedPurpose: resumeOptions?.purpose,
+      });
+      // The stored record is the authority on which Nodes a thread may use. The config assembled
+      // above comes from the provider's session metadata and the loader's overrides: neither
+      // carries the binding for most providers, and where the metadata does, it is the binding
+      // from when the session was first created, before any later attach or detach.
+      if (record?.config) {
+        delete mergedConfig.nodePolicy;
+        delete mergedConfig.nodeSelectionAtCreate;
+        delete mergedConfig.attachedNodeIds;
+        delete mergedConfig.attachedNodeFingerprints;
+        delete mergedConfig.primaryNodeId;
+        delete mergedConfig.hostExcluded;
+        restoreNodeBinding(mergedConfig, record.config);
+      }
+      // S-e: Narrow unloaded/stored child threads against their ancestor chain's current
+      // attachedNodeIds at restore time so detached nodes are never regained on resume.
+      await this.narrowChildNodesAgainstAncestors(resolvedAgentId, mergedConfig, parentId, record);
+      this.applyInteractiveMigratedDevMode(
+        mergedConfig,
         purpose,
-        workspaceId: options?.workspaceId ?? null,
-        title: record?.title ?? mergedConfig.title ?? null,
-        labels: record?.labels ?? options?.labels ?? {},
-      };
+        record?.labels ?? options?.labels,
+      );
+
+      const launchEnv = record?.launchEnv;
+      const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
+        mergedConfig,
+        resolvedAgentId,
+        { purpose, env: launchEnv },
+      );
+      const client = this.requireClient(handle.provider);
+      const available = await client.isAvailable();
+      if (!available) {
+        throw new Error(
+          `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
+        );
+      }
+      this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
+      function buildResumeOpening(): Pick<
+        PluginSessionOpenRequest,
+        "reason" | "purpose" | "workspaceId" | "title" | "labels"
+      > {
+        return {
+          reason: "resume",
+          purpose,
+          workspaceId: options?.workspaceId ?? null,
+          title: record?.title ?? mergedConfig.title ?? null,
+          labels: record?.labels ?? options?.labels ?? {},
+        };
+      }
+      const launchContext = await this.buildLaunchContext(
+        resolvedAgentId,
+        client,
+        storedConfig.cwd,
+        paseoToolPolicy,
+        launchEnv,
+        { ...buildResumeOpening(), toolAccess: factoryOpeningToolAccess(storedConfig) },
+      );
+      const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+      await this.awaitProviderStart(storedConfig.provider);
+      const session = await client.resumeSession(
+        handle,
+        providerLaunchConfig,
+        launchContext,
+        currentResumeOptions,
+      );
+      await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
+      return await this.registerSession(session, storedConfig, resolvedAgentId, {
+        ...options,
+        labels: options?.labels ?? record?.labels,
+        launchEnv,
+        persistence: handle,
+        restoring: true,
+      });
+    } finally {
+      unpinRetainedTimeline();
     }
-    const launchContext = await this.buildLaunchContext(
-      resolvedAgentId,
-      client,
-      storedConfig.cwd,
-      paseoToolPolicy,
-      launchEnv,
-      { ...buildResumeOpening(), toolAccess: factoryOpeningToolAccess(storedConfig) },
-    );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
-    await this.awaitProviderStart(storedConfig.provider);
-    const session = await client.resumeSession(
-      handle,
-      providerLaunchConfig,
-      launchContext,
-      currentResumeOptions,
-    );
-    await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
-    return this.registerSession(session, storedConfig, resolvedAgentId, {
-      ...options,
-      labels: options?.labels ?? record?.labels,
-      launchEnv,
-      persistence: handle,
-      restoring: true,
-    });
   }
 
   importProviderSession(input: {
@@ -8142,108 +8202,115 @@ export class AgentManager {
     overrides?: Partial<AgentSessionConfig>,
     options: { rehydrateFromDisk?: boolean; recoveringRewind?: PendingForegroundRun } = {},
   ): Promise<ManagedAgent> {
-    const recovery = options.recoveringRewind;
-    const existing = await this.prepareReload(agentId, recovery);
-    const rehydrateFromDisk = options.rehydrateFromDisk ?? false;
-    const preservedHistoryPrimed = existing.historyPrimed;
-    const preservedLastUsage = existing.lastUsage;
-    const preservedLastError = existing.lastError;
-    const preservedAttention = existing.attention;
-    const handle = existing.persistence;
-    const provider = handle?.provider ?? existing.provider;
-    const client = this.requireClient(provider);
-    const refreshConfig = {
-      ...existing.config,
-      ...overrides,
-      provider,
-    } as AgentSessionConfig;
-    const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
-      refreshConfig,
-      agentId,
-      { env: existing.launchEnv },
-    );
-    const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
-    const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
-    const launchContext = await this.buildLaunchContext(
-      agentId,
-      client,
-      storedConfig.cwd,
-      paseoToolPolicy,
-      existing.launchEnv,
-      {
-        reason: "refresh",
-        purpose: "interactive",
-        workspaceId: existing.workspaceId,
-        title: (await this.readRegistrationMetadata(agentId, existing.config, null)).title,
-        labels: existing.labels,
-        toolAccess: factoryOpeningToolAccess(storedConfig),
-      },
-    );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
-    if (
-      Object.keys(stripInternalPaseoMcpServer(providerLaunchConfig).mcpServers ?? {}).length > 0 &&
-      existing.session.capabilities.supportsMcpServers !== true
-    ) {
-      throw this.unsupportedMcpError(providerLaunchConfig, launchContext);
-    }
-
-    let session: AgentSession | undefined;
-    let closedExisting: ManagedAgentClosed | undefined;
-    let handedToRegistration = false;
+    const unpinRetainedTimeline = this.pinRetainedTimeline(agentId);
     try {
-      closedExisting = await this.closeSessionForReload(existing, recovery);
-      this.assertAcceptingAgentRegistrations();
-
-      this.paseoToolPolicies.set(agentId, paseoToolPolicy);
-      await this.awaitProviderStart(storedConfig.provider);
-      session = handle
-        ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
-        : await client.createSession(providerLaunchConfig, launchContext);
-      await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
-      this.assertAcceptingAgentRegistrations();
-
-      if (rehydrateFromDisk) {
-        // Wipe the in-memory timeline so registerSession mints a new epoch and
-        // hydrateTimelineFromProvider re-streams the freshly read provider history.
-        this.completeRetainedTimelines.delete(agentId);
-        this.timelineStore.delete(agentId);
-        for (const event of this.providerSubagents.deleteParent(agentId)) {
-          this.dispatch({ type: "provider_subagent", event });
-        }
+      const recovery = options.recoveringRewind;
+      const existing = await this.prepareReload(agentId, recovery);
+      const rehydrateFromDisk = options.rehydrateFromDisk ?? false;
+      const preservedHistoryPrimed = existing.historyPrimed;
+      const preservedLastUsage = existing.lastUsage;
+      const preservedLastError = existing.lastError;
+      const preservedAttention = existing.attention;
+      const handle = existing.persistence;
+      const provider = handle?.provider ?? existing.provider;
+      const client = this.requireClient(provider);
+      const refreshConfig = {
+        ...existing.config,
+        ...overrides,
+        provider,
+      } as AgentSessionConfig;
+      const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
+        refreshConfig,
+        agentId,
+        { env: existing.launchEnv },
+      );
+      const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
+      const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
+      const launchContext = await this.buildLaunchContext(
+        agentId,
+        client,
+        storedConfig.cwd,
+        paseoToolPolicy,
+        existing.launchEnv,
+        {
+          reason: "refresh",
+          purpose: "interactive",
+          workspaceId: existing.workspaceId,
+          title: (await this.readRegistrationMetadata(agentId, existing.config, null)).title,
+          labels: existing.labels,
+          toolAccess: factoryOpeningToolAccess(storedConfig),
+        },
+      );
+      const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+      if (
+        Object.keys(stripInternalPaseoMcpServer(providerLaunchConfig).mcpServers ?? {}).length >
+          0 &&
+        existing.session.capabilities.supportsMcpServers !== true
+      ) {
+        throw this.unsupportedMcpError(providerLaunchConfig, launchContext);
       }
 
-      // Preserve existing labels and timeline during reload.
-      handedToRegistration = true;
-      return this.registerSession(session, storedConfig, agentId, {
-        labels: existing.labels,
-        workspaceId: existing.workspaceId,
-        owner: existing.owner,
-        createdByAgentId: existing.createdByAgentId,
-        launchEnv: existing.launchEnv,
-        createdAt: existing.createdAt,
-        updatedAt: this.replacementUpdatedAt(closedExisting),
-        lastUserMessageAt: existing.lastUserMessageAt,
-        historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
-        lastUsage: preservedLastUsage,
-        lastError: preservedLastError,
-        attention: preservedAttention,
-        restoring: true,
-      });
-    } catch (error) {
-      this.reportReloadFailure(existing, closedExisting, error, recovery);
-      throw error;
+      let session: AgentSession | undefined;
+      let closedExisting: ManagedAgentClosed | undefined;
+      let handedToRegistration = false;
+      try {
+        closedExisting = await this.closeSessionForReload(existing, recovery);
+        this.assertAcceptingAgentRegistrations();
+
+        this.paseoToolPolicies.set(agentId, paseoToolPolicy);
+        await this.awaitProviderStart(storedConfig.provider);
+        session = handle
+          ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
+          : await client.createSession(providerLaunchConfig, launchContext);
+        await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
+        this.assertAcceptingAgentRegistrations();
+
+        if (rehydrateFromDisk) {
+          // Wipe the in-memory timeline so registerSession mints a new epoch and
+          // hydrateTimelineFromProvider re-streams the freshly read provider history.
+          this.completeRetainedTimelines.delete(agentId);
+          this.closedRetainedNativeOrder.delete(agentId);
+          this.timelineStore.delete(agentId);
+          for (const event of this.providerSubagents.deleteParent(agentId)) {
+            this.dispatch({ type: "provider_subagent", event });
+          }
+        }
+
+        // Preserve existing labels and timeline during reload.
+        handedToRegistration = true;
+        return await this.registerSession(session, storedConfig, agentId, {
+          labels: existing.labels,
+          workspaceId: existing.workspaceId,
+          owner: existing.owner,
+          createdByAgentId: existing.createdByAgentId,
+          launchEnv: existing.launchEnv,
+          createdAt: existing.createdAt,
+          updatedAt: this.replacementUpdatedAt(closedExisting),
+          lastUserMessageAt: existing.lastUserMessageAt,
+          historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
+          lastUsage: preservedLastUsage,
+          lastError: preservedLastError,
+          attention: preservedAttention,
+          restoring: true,
+        });
+      } catch (error) {
+        this.reportReloadFailure(existing, closedExisting, error, recovery);
+        throw error;
+      } finally {
+        if (!handedToRegistration) {
+          if (!recovery || closedExisting) this.detachPluginTools(agentId);
+          if (hadPreviousPaseoToolPolicy) {
+            this.paseoToolPolicies.set(agentId, previousPaseoToolPolicy);
+          } else {
+            this.paseoToolPolicies.delete(agentId);
+          }
+          if (session) {
+            await this.closeUnregisteredSession(session);
+          }
+        }
+      }
     } finally {
-      if (!handedToRegistration) {
-        if (!recovery || closedExisting) this.detachPluginTools(agentId);
-        if (hadPreviousPaseoToolPolicy) {
-          this.paseoToolPolicies.set(agentId, previousPaseoToolPolicy);
-        } else {
-          this.paseoToolPolicies.delete(agentId);
-        }
-        if (session) {
-          await this.closeUnregisteredSession(session);
-        }
-      }
+      unpinRetainedTimeline();
     }
   }
 
@@ -8273,11 +8340,15 @@ export class AgentManager {
     const agentId = existing.id;
     // A Stop timeout is retryable. Never fail the thread.
     if (recovery) {
-      if (closedExisting) this.emitClosedAgent(closedExisting, { persist: false });
+      if (closedExisting) {
+        this.emitClosedAgent(closedExisting, { persist: false });
+        this.recordClosedRetainedTimeline(closedExisting);
+      }
       return;
     }
     if (closedExisting) {
       this.emitClosedAgent(closedExisting, { persist: false });
+      this.recordClosedRetainedTimeline(closedExisting);
       void this.safeHandleSupervisorUnavailable(
         agentId,
         "Supervisor thread closed; auto-promoted.",
@@ -9021,202 +9092,208 @@ export class AgentManager {
     agentId: string,
     input: AgentProfileSwitchInput,
   ): Promise<ManagedAgent> {
-    const {
-      existing,
-      source,
-      client,
-      storedConfig,
-      launchConfig,
-      paseoToolPolicy,
-      expectedSource,
-    } = await this.prepareProfileSwitch(agentId, input);
-    if (existing) await this.hydrateTimelineFromLegacyProviderHistory(existing);
-    const sourceRows = input.storedSource
-      ? input.storedSource.rows
-      : this.timelineStore.getRows(agentId);
-    const latest = source.profileSwitches?.at(-1);
-    const offered =
-      latest?.unconfirmedCarry?.failed && latest.marker.switchId === input.expectedSwitchId;
-    if (input.recordedContextOnly && !offered)
-      throw new ProfileSwitchError(
-        "This offer to continue with recorded context is no longer available.",
-        "carry-not-failed",
-      );
-    const nativeSource = input.recordedContextOnly
-      ? null
-      : await this.locateNativeSwitchSession({
-          agentId,
-          sourceProvider: source.config.provider,
-          target: client,
-          persistence: existing
-            ? (existing.session.describePersistence() ?? existing.persistence)
-            : input.storedSource?.record.persistence,
-          launchEnv: existing?.launchEnv,
-        });
-    const launchContext = await this.buildLaunchContext(
-      agentId,
-      client,
-      storedConfig.cwd,
-      paseoToolPolicy,
-      undefined,
-      {
-        reason: "create",
-        purpose: "interactive",
-        workspaceId: source.workspaceId,
-        toolAccess: factoryOpeningToolAccess(storedConfig),
-      },
-    );
-    const switchedAt = new Date().toISOString();
-    const sameService = await this.sharesServiceVendor({
-      source: {
-        provider: source.config.provider,
-        model: source.runtimeInfo?.model ?? source.config.model,
-      },
-      target: client,
-      targetModel: storedConfig.model,
-      // Each side as the native carry judges it: the source with its thread's launch environment,
-      // the target with the one the new session launches with.
-      sourceLaunchEnv: existing?.launchEnv,
-      targetLaunchEnv: launchContext.env,
-    });
-    const earlierSwitches = await this.judgeEarlierSwitchVendors(source.profileSwitches);
-    // The owner's answer matters only for a move to another vendor.
-    const buildHistoryLookup = (sameVendor: boolean) => ({
-      sameVendor,
-      ...(!sameVendor && input.ownerHistoryLookups !== undefined
-        ? { ownerAllowed: input.ownerHistoryLookups }
-        : {}),
-    });
-    // The target's catalog can list a larger window than this account is served.
-    const reportedContextWindowTokens = input.carryContext
-      ? await this.reportedContextWindowTokens(storedConfig.provider, launchConfig.model)
-      : undefined;
-    // A carried native session keeps its own history, so it needs no recorded context; it keeps
-    // the context an earlier switch recorded, which its native history does not hold.
-    const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
-      // Carrying the native session needs both accounts on one service.
-      const sameVendor = nativeSession || sameService;
-      // Projection merges each tool call's states, so a call is handed over once.
-      const handoff =
-        nativeSession || !input.carryContext
-          ? null
-          : buildHandoff(
-              projectTimelineRows({ rows: sourceRows, mode: "projected" }).map(
-                (entry) => entry.item,
-              ),
-              handoffBudgetChars(
-                input.targetModels ?? [],
-                launchConfig.model,
-                reportedContextWindowTokens,
-              ),
-            );
-      // The note joins the session instructions. The record waits for the session's first
-      // message, where the provider compacts it with the rest of the conversation.
-      const carried = handoff === null ? undefined : input.carryContext?.(handoff.text);
-      const { instructions, pendingContext } = this.plannedSwitchContext({
-        nativeSession,
-        carried,
-        sourceInstructions: source.config.systemPrompt,
-        latest,
-        target: client,
-      });
-      const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
-        instructions && !config.systemPrompt?.includes(instructions)
-          ? {
-              ...config,
-              systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
-            }
-          : config;
-      const planned = withInstructions(storedConfig);
-      // Another account must confirm the carry. A profile change on the same account
-      // resumes the same session, so its carry status follows the new switch.
-      const unconfirmedCarry =
-        planned.provider === source.config.provider ? latest?.unconfirmedCarry : {};
-      return {
-        storedConfig: planned,
-        providerLaunchConfig: this.resolveProviderLaunchConfig(
-          withInstructions(launchConfig),
-          launchContext,
-        ),
-        record: {
-          switchedAt,
-          ...(input.accountOrderReturnAfter === undefined
-            ? {}
-            : { accountOrderReturnAfter: input.accountOrderReturnAfter }),
-          marker: {
-            type: "profile_switch",
-            switchId: randomUUID(),
-            reason: input.reason,
-            from: describeProfileEndpoint(
-              source.config,
-              source.runtimeInfo?.model ?? source.config.model,
-            ),
-            to: describeProfileEndpoint(planned, planned.model),
-            carriedContextChars: handoff === null ? input.carriedContextChars : handoff.text.length,
-            ...(nativeSession ? { nativeSession: true } : {}),
-            ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
-            ...(handoff ? { handoff: handoff.report } : {}),
-            ...notKeptField(input.settingsNotKept),
-          },
-          ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
-          ...(pendingContext ? { pendingContext } : {}),
-          historyLookup: buildHistoryLookup(sameVendor),
+    const unpinRetainedTimeline = this.pinRetainedTimeline(agentId);
+    try {
+      const {
+        existing,
+        source,
+        client,
+        storedConfig,
+        launchConfig,
+        paseoToolPolicy,
+        expectedSource,
+      } = await this.prepareProfileSwitch(agentId, input);
+      if (existing) await this.hydrateTimelineFromLegacyProviderHistory(existing);
+      const sourceRows = input.storedSource
+        ? input.storedSource.rows
+        : this.timelineStore.getRows(agentId);
+      const latest = source.profileSwitches?.at(-1);
+      const offered =
+        latest?.unconfirmedCarry?.failed && latest.marker.switchId === input.expectedSwitchId;
+      if (input.recordedContextOnly && !offered)
+        throw new ProfileSwitchError(
+          "This offer to continue with recorded context is no longer available.",
+          "carry-not-failed",
+        );
+      const nativeSource = input.recordedContextOnly
+        ? null
+        : await this.locateNativeSwitchSession({
+            agentId,
+            sourceProvider: source.config.provider,
+            target: client,
+            persistence: existing
+              ? (existing.session.describePersistence() ?? existing.persistence)
+              : input.storedSource?.record.persistence,
+            launchEnv: existing?.launchEnv,
+          });
+      const launchContext = await this.buildLaunchContext(
+        agentId,
+        client,
+        storedConfig.cwd,
+        paseoToolPolicy,
+        undefined,
+        {
+          reason: "create",
+          purpose: "interactive",
+          workspaceId: source.workspaceId,
+          toolAccess: factoryOpeningToolAccess(storedConfig),
         },
-      };
-    };
-    const prepareFallback = async () => {
-      const plan = planSwitch(false);
-      const previousSwitchId =
-        splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
-      // No size refuses a switch: the rows a reload replays at full size are saved exactly,
-      // and older tool calls are shortened so the segment grows with the conversation, not
-      // its output.
-      await this.requireRegistry().switchHistory.writeSegment(agentId, {
-        switchId: plan.record.marker.switchId,
-        previousSwitchId,
-        events: selectSwitchSegmentEvents(
-          sourceRows,
-          previousSwitchId,
-          plan.record,
-          SWITCH_HISTORY_REPLAY_MAX_BYTES,
-        ),
+      );
+      const switchedAt = new Date().toISOString();
+      const sameService = await this.sharesServiceVendor({
+        source: {
+          provider: source.config.provider,
+          model: source.runtimeInfo?.model ?? source.config.model,
+        },
+        target: client,
+        targetModel: storedConfig.model,
+        // Each side as the native carry judges it: the source with its thread's launch environment,
+        // the target with the one the new session launches with.
+        sourceLaunchEnv: existing?.launchEnv,
+        targetLaunchEnv: launchContext.env,
       });
-      return plan;
-    };
-    // When a new session is the only plan, validate its history before closing the source.
-    const plan = nativeSource ? null : await prepareFallback();
+      const earlierSwitches = await this.judgeEarlierSwitchVendors(source.profileSwitches);
+      // The owner's answer matters only for a move to another vendor.
+      const buildHistoryLookup = (sameVendor: boolean) => ({
+        sameVendor,
+        ...(!sameVendor && input.ownerHistoryLookups !== undefined
+          ? { ownerAllowed: input.ownerHistoryLookups }
+          : {}),
+      });
+      // The target's catalog can list a larger window than this account is served.
+      const reportedContextWindowTokens = input.carryContext
+        ? await this.reportedContextWindowTokens(storedConfig.provider, launchConfig.model)
+        : undefined;
+      // A carried native session keeps its own history, so it needs no recorded context; it keeps
+      // the context an earlier switch recorded, which its native history does not hold.
+      const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
+        // Carrying the native session needs both accounts on one service.
+        const sameVendor = nativeSession || sameService;
+        // Projection merges each tool call's states, so a call is handed over once.
+        const handoff =
+          nativeSession || !input.carryContext
+            ? null
+            : buildHandoff(
+                projectTimelineRows({ rows: sourceRows, mode: "projected" }).map(
+                  (entry) => entry.item,
+                ),
+                handoffBudgetChars(
+                  input.targetModels ?? [],
+                  launchConfig.model,
+                  reportedContextWindowTokens,
+                ),
+              );
+        // The note joins the session instructions. The record waits for the session's first
+        // message, where the provider compacts it with the rest of the conversation.
+        const carried = handoff === null ? undefined : input.carryContext?.(handoff.text);
+        const { instructions, pendingContext } = this.plannedSwitchContext({
+          nativeSession,
+          carried,
+          sourceInstructions: source.config.systemPrompt,
+          latest,
+          target: client,
+        });
+        const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
+          instructions && !config.systemPrompt?.includes(instructions)
+            ? {
+                ...config,
+                systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
+              }
+            : config;
+        const planned = withInstructions(storedConfig);
+        // Another account must confirm the carry. A profile change on the same account
+        // resumes the same session, so its carry status follows the new switch.
+        const unconfirmedCarry =
+          planned.provider === source.config.provider ? latest?.unconfirmedCarry : {};
+        return {
+          storedConfig: planned,
+          providerLaunchConfig: this.resolveProviderLaunchConfig(
+            withInstructions(launchConfig),
+            launchContext,
+          ),
+          record: {
+            switchedAt,
+            ...(input.accountOrderReturnAfter === undefined
+              ? {}
+              : { accountOrderReturnAfter: input.accountOrderReturnAfter }),
+            marker: {
+              type: "profile_switch",
+              switchId: randomUUID(),
+              reason: input.reason,
+              from: describeProfileEndpoint(
+                source.config,
+                source.runtimeInfo?.model ?? source.config.model,
+              ),
+              to: describeProfileEndpoint(planned, planned.model),
+              carriedContextChars:
+                handoff === null ? input.carriedContextChars : handoff.text.length,
+              ...(nativeSession ? { nativeSession: true } : {}),
+              ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
+              ...(handoff ? { handoff: handoff.report } : {}),
+              ...notKeptField(input.settingsNotKept),
+            },
+            ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
+            ...(pendingContext ? { pendingContext } : {}),
+            historyLookup: buildHistoryLookup(sameVendor),
+          },
+        };
+      };
+      const prepareFallback = async () => {
+        const plan = planSwitch(false);
+        const previousSwitchId =
+          splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
+        // No size refuses a switch: the rows a reload replays at full size are saved exactly,
+        // and older tool calls are shortened so the segment grows with the conversation, not
+        // its output.
+        await this.requireRegistry().switchHistory.writeSegment(agentId, {
+          switchId: plan.record.marker.switchId,
+          previousSwitchId,
+          events: selectSwitchSegmentEvents(
+            sourceRows,
+            previousSwitchId,
+            plan.record,
+            SWITCH_HISTORY_REPLAY_MAX_BYTES,
+          ),
+        });
+        return plan;
+      };
+      // When a new session is the only plan, validate its history before closing the source.
+      const plan = nativeSource ? null : await prepareFallback();
 
-    // History and launch preparation yield. Recheck before closing the source; settings
-    // setters share this lifecycle lane and resolve their session only after acquiring it.
-    // The scope check runs last: it is the switch's commit point, the last check before the
-    // first step that cannot be undone, closing the source session. Nothing awaits between it
-    // and that close. After it the switch completes; a reading that arrives later is a new
-    // event for the next turn's own admission on the new account, never a rollback.
-    await this.recheckProfileSwitchSource(agentId, input, expectedSource, existing);
-    await this.checkProfileSwitchScope(input, expectedSource);
+      // History and launch preparation yield. Recheck before closing the source; settings
+      // setters share this lifecycle lane and resolve their session only after acquiring it.
+      // The scope check runs last: it is the switch's commit point, the last check before the
+      // first step that cannot be undone, closing the source session. Nothing awaits between it
+      // and that close. After it the switch completes; a reading that arrives later is a new
+      // event for the next turn's own admission on the new account, never a rollback.
+      await this.recheckProfileSwitchSource(agentId, input, expectedSource, existing);
+      await this.checkProfileSwitchScope(input, expectedSource);
 
-    // Said here only when the switch itself ends the mark. One it carried and the new session's mode
-    // then ended is said when that session is registered.
-    const endsDeleteCheckOff = losesDeleteCheckOff(source.config, storedConfig);
-    const { record } = await this.openSwitchedProfileSession({
-      agentId,
-      existing,
-      source,
-      sourceRows,
-      plan,
-      prepareFallback,
-      native: nativeSource && { source: nativeSource, plan: planSwitch(true) },
-      client,
-      launchContext,
-      paseoToolPolicy,
-      includeStoredRows: Boolean(input.storedSource),
-      earlierSwitches,
-      sameService,
-      carriedFeatures: input.carriedFeatures,
-    });
-    await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
-    this.noteDeleteCheckBackOn(agentId, endsDeleteCheckOff);
-    return this.requireAgent(agentId);
+      // Said here only when the switch itself ends the mark. One it carried and the new session's mode
+      // then ended is said when that session is registered.
+      const endsDeleteCheckOff = losesDeleteCheckOff(source.config, storedConfig);
+      const { record } = await this.openSwitchedProfileSession({
+        agentId,
+        existing,
+        source,
+        sourceRows,
+        plan,
+        prepareFallback,
+        native: nativeSource && { source: nativeSource, plan: planSwitch(true) },
+        client,
+        launchContext,
+        paseoToolPolicy,
+        includeStoredRows: Boolean(input.storedSource),
+        earlierSwitches,
+        sameService,
+        carriedFeatures: input.carriedFeatures,
+      });
+      await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
+      this.noteDeleteCheckBackOn(agentId, endsDeleteCheckOff);
+      return this.requireAgent(agentId);
+    } finally {
+      unpinRetainedTimeline();
+    }
   }
 
   /**
@@ -9542,6 +9619,7 @@ export class AgentManager {
     } catch (error) {
       if (closedExisting) {
         this.emitClosedAgent(closedExisting, { persist: false });
+        this.recordClosedRetainedTimeline(closedExisting);
       }
       throw error;
     } finally {
@@ -10374,6 +10452,7 @@ export class AgentManager {
     } finally {
       this.releasingRuntimes.delete(agentId);
     }
+    this.recordClosedRetainedTimeline(closedAgent);
     this.logger.trace(
       {
         agentId,
@@ -17993,12 +18072,14 @@ export class AgentManager {
     },
   ): Promise<ManagedAgent> {
     let registered = false;
+    let unpinRetainedTimeline: (() => void) | undefined;
     try {
       this.assertRegistrationCanFinish();
       const resolvedAgentId = validateAgentId(agentId, "registerSession");
       if (this.agents.has(resolvedAgentId)) {
         throw new Error(`Agent with id ${resolvedAgentId} already exists`);
       }
+      unpinRetainedTimeline = this.pinRetainedTimeline(resolvedAgentId);
       const { title: initialPersistedTitle, authority } = await this.readRegistrationMetadata(
         resolvedAgentId,
         config,
@@ -18071,6 +18152,8 @@ export class AgentManager {
       // earlier. Nothing is awaited between this read and listing the thread.
       managed.questions = this.storedQuestionsOr(resolvedAgentId, managed.questions);
       this.agents.set(resolvedAgentId, managed);
+      this.completeRetainedTimelines.delete(resolvedAgentId);
+      this.closedRetainedNativeOrder.delete(resolvedAgentId);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {
         this.logger.warn(
@@ -18114,6 +18197,8 @@ export class AgentManager {
         await this.closeUnregisteredSession(session);
       }
       throw error;
+    } finally {
+      unpinRetainedTimeline?.();
     }
   }
 
@@ -18472,6 +18557,89 @@ export class AgentManager {
     };
   }
 
+  private pinRetainedTimeline(agentId: string): () => void {
+    this.pinnedRetainedTimelines.set(agentId, (this.pinnedRetainedTimelines.get(agentId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.pinnedRetainedTimelines.get(agentId) ?? 1) - 1;
+      if (remaining > 0) {
+        this.pinnedRetainedTimelines.set(agentId, remaining);
+        return;
+      }
+      this.pinnedRetainedTimelines.delete(agentId);
+      if (!this.agents.has(agentId) && this.closedRetainedNativeOrder.has(agentId)) {
+        this.evictClosedRetainedTimelines();
+      }
+    };
+  }
+
+  private readsHistoryPassively(provider: AgentProvider): boolean {
+    const seen = new Set<AgentProvider>();
+    let current = provider;
+    while (!seen.has(current)) {
+      seen.add(current);
+      const base = this.providerDefinitions.get(current)?.derivedFromProviderId;
+      if (!base) break;
+      current = base;
+    }
+    return PASSIVE_HISTORY_PROVIDER_FAMILIES.has(current);
+  }
+
+  private recordClosedRetainedTimeline(closedAgent: ManagedAgentClosed): void {
+    const agentId = closedAgent.id;
+    this.closedRetainedNativeOrder.delete(agentId);
+    const persistence = closedAgent.persistence;
+    if (
+      !persistence?.sessionId ||
+      !this.readsHistoryPassively(persistence.provider) ||
+      !this.completeRetainedTimelines.has(agentId) ||
+      !this.timelineStore.has(agentId) ||
+      this.agents.has(agentId)
+    ) {
+      return;
+    }
+    this.closedRetainedNativeOrder.add(agentId);
+    this.evictClosedRetainedTimelines();
+  }
+
+  private evictClosedRetainedTimelines(): void {
+    const eligible: string[] = [];
+    let totalRows = 0;
+    for (const candidateId of this.closedRetainedNativeOrder) {
+      if (
+        this.agents.has(candidateId) ||
+        !this.completeRetainedTimelines.has(candidateId) ||
+        !this.timelineStore.has(candidateId)
+      ) {
+        this.closedRetainedNativeOrder.delete(candidateId);
+        continue;
+      }
+      if (this.pinnedRetainedTimelines.has(candidateId)) {
+        continue;
+      }
+      eligible.push(candidateId);
+      totalRows += this.timelineStore.getRowCount(candidateId);
+    }
+
+    let remainingAgents = eligible.length;
+    for (const candidateId of eligible) {
+      if (
+        remainingAgents <= this.maxClosedRetainedTimelineAgents &&
+        totalRows <= this.maxClosedRetainedTimelineRows
+      ) {
+        break;
+      }
+      const rows = this.timelineStore.getRowCount(candidateId);
+      this.closedRetainedNativeOrder.delete(candidateId);
+      this.completeRetainedTimelines.delete(candidateId);
+      this.timelineStore.delete(candidateId);
+      remainingAgents -= 1;
+      totalRows -= rows;
+    }
+  }
+
   private discardRetainedAgentState(agentId: string): void {
     this.ownerPickedAccounts.delete(agentId);
     this.routedLaunches.delete(agentId);
@@ -18479,6 +18647,7 @@ export class AgentManager {
     this.closedBackgroundWork.delete(agentId);
     this.privateAcceptanceOutput.delete(agentId);
     this.completeRetainedTimelines.delete(agentId);
+    this.closedRetainedNativeOrder.delete(agentId);
     this.timelineStore.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);

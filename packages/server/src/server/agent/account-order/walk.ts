@@ -1,5 +1,6 @@
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import type { ProviderUsageWindow } from "@getpaseo/protocol/messages";
+import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
 import {
   ANTIGRAVITY_MIN_POLL_INTERVAL_MS,
   ANTIGRAVITY_USAGE_TIMEOUT_MS,
@@ -350,13 +351,26 @@ export function eligibleDestination(
  */
 const WINDOWS_WITHOUT_FLOOR: ReadonlySet<string> = new Set(["code_review"]);
 
+type CapacityFacts = Pick<RowFacts, "usage" | "providerType" | "floorPct" | "floorYields" | "stop">;
+
+/**
+ * The owner's floor for a connection. The value arrives through the shared settings and is
+ * checked again here; anything but a whole percent from 1 to 90 is no floor.
+ */
+export function floorOf(override: ProviderOverride | undefined): { floorPct?: number } {
+  const floor = override?.moveOnAtPct;
+  // 0 keeps nothing back, so it is no floor: the connection is used until it runs out.
+  const valid = typeof floor === "number" && Number.isInteger(floor) && floor >= 1 && floor <= 90;
+  return valid ? { floorPct: floor } : {};
+}
+
 /**
  * The percent left at or below which this window stops automatic work on the connection: the
  * owner's floor where one is set, otherwise the 1% every connection has. The floor is compared
  * with every window that limits the model, the five-hour one as well as the weekly one; to judge
  * the weekly window alone, return LOW_REMAINING_PCT here for every other window.
  */
-function lowMark(row: RowFacts, _window: Binding): number {
+function lowMark(row: CapacityFacts, _window: Binding): number {
   return Math.max(row.floorPct ?? LOW_REMAINING_PCT, LOW_REMAINING_PCT);
 }
 
@@ -365,12 +379,12 @@ function lowMark(row: RowFacts, _window: Binding): number {
  * still left, and its provider has not refused it. From the floor down to the last percent what
  * is left is kept back; at 0, or after a refusal, the connection is out as without a floor.
  */
-function heldAtFloor(row: RowFacts, binding: Binding | null): boolean {
+function heldAtFloor(row: CapacityFacts, binding: Binding | null): boolean {
   if (row.floorPct === undefined || row.stop !== null || binding === null) return false;
   return binding.remainingPct > 0;
 }
 
-export function capacityOf(row: RowFacts, nowMs: number): Capacity {
+export function capacityOf(row: CapacityFacts, nowMs: number): Capacity {
   const windows = measuredWindows(row.usage, nowMs, row.providerType);
   const limits = windows.filter(
     (window) =>

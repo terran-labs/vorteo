@@ -43,6 +43,32 @@ export function sidebarToolbarFit({
   return Math.max(0, Math.min(SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS, buttons - FIXED_BUTTONS));
 }
 
+/**
+ * Which scrolled and optional buttons fit in a floating sidebar toolbar given `extraSlots`
+ * remaining beyond Collapse, Search and More (the 3 fixed controls).
+ * When space runs out while scrolled, drops New (+) first, then Questions, then Scroll to top,
+ * and never drops Collapse, Search or More.
+ */
+export function resolveFloatingScrolledToolbarFit(input: {
+  /** Slots available beyond Collapse, Search and More (`Math.min(fit, besideWindow.fit)`). */
+  extraSlots: number;
+  scrolled: boolean;
+}): {
+  showScrollToTop: boolean;
+  showQuestions: boolean;
+  showNew: boolean;
+} {
+  const slots = Math.max(0, input.extraSlots);
+  if (!input.scrolled) {
+    return { showScrollToTop: false, showQuestions: false, showNew: slots >= 1 };
+  }
+  return {
+    showScrollToTop: slots >= 1,
+    showQuestions: slots >= 2,
+    showNew: slots >= 3,
+  };
+}
+
 /** Whether collapse, search and the actions menu fit side by side in `availableWidth`. */
 export function sidebarToolbarFixedControlsFit(
   availableWidth: number,

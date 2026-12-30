@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,9 +32,23 @@ import {
   type LabHostRestartState,
   type LabUpdatePorts,
 } from "./lab-self-update.js";
-import { createLabSelfUpdateRuntime, runLogged } from "./lab-self-update-runtime.js";
+import {
+  createLabSelfUpdateRuntime,
+  pruneLabReleases,
+  runLogged,
+} from "./lab-self-update-runtime.js";
 import { InstallationManagement } from "./management.js";
 import { changeMaintenanceDelegation, maintenanceDelegationStatus } from "./owner-delegation.js";
+import {
+  acquireHostLock,
+  SESSION_HOST_RELEASE_FILE_NAME,
+  writeSessionHostRelease,
+} from "../session-host/host-files.js";
+import {
+  createSessionHostReleaseGuard,
+  setReleaseSelectionGuard,
+} from "./release-selection-guard.js";
+import { SESSION_HOST_ENTRYPOINT } from "./session-host-job.js";
 import { InstallationRestarts, type RestartExecutor } from "./restarts.js";
 
 let directory: string;
@@ -1048,4 +1063,195 @@ test("refreshHostCompanions runs after hostServiceRestartedAt is persisted and n
   expect(hostStep?.detail).toContain("simulated companion refresh error");
   // Coordinator step proceeds cleanly without restarting the Host a second time.
   expect(current?.steps.find((step) => step.name === "coordinator")?.status).toBe("running");
+});
+
+test("pruneLabReleases keeps a live session host release and skips pruning if verification fails", async () => {
+  const releasesDir = path.join(directory, "releases");
+  mkdirSync(releasesDir, { recursive: true });
+  const hostLink = path.join(releasesDir, "host-current");
+  const names = [
+    "lab-20261228T010000Z-11111111",
+    "lab-20261228T020000Z-22222222",
+    "lab-20261228T030000Z-33333333",
+    "lab-20261228T040000Z-44444444",
+    "lab-20261228T050000Z-55555555",
+  ];
+  const created = names.map((name) => {
+    const dir = path.join(releasesDir, name);
+    mkdirSync(dir, { recursive: true });
+    return realpathSync(dir);
+  });
+  // Fail-closed: if the live session host release cannot be verified, nothing is removed.
+  const removedOnError: string[] = [];
+  await expect(
+    pruneLabReleases({
+      hostLink,
+      keep: [created[4]!],
+      sessionHostHome: "/fixture/home",
+      readSessionHost: async () => {
+        throw new Error("lock unreadable");
+      },
+      removeRelease: async (dir) => {
+        removedOnError.push(dir);
+      },
+    }),
+  ).resolves.toBe(false);
+  expect(removedOnError).toEqual([]);
+
+  // With a live session host on the oldest release, only the second-oldest release is pruned.
+  const removed: string[] = [];
+  await expect(
+    pruneLabReleases({
+      hostLink,
+      keep: [created[4]!],
+      sessionHostHome: "/fixture/home",
+      readSessionHost: async () => created[0]!,
+      removeRelease: async (dir) => {
+        removed.push(dir);
+      },
+    }),
+  ).resolves.toBe(true);
+  expect(removed).not.toContain(created[0]!);
+  expect(removed.length).toBe(1);
+});
+
+test("pruneLabReleases with real readSessionHostRelease keeps live releases, fails closed on stale receipts, and prunes once cleared", async () => {
+  const releasesDir = path.join(directory, "releases");
+  mkdirSync(releasesDir, { recursive: true });
+  const hostLink = path.join(releasesDir, "host-current");
+  const created = [
+    "lab-20261228T010000Z-11111111",
+    "lab-20261228T020000Z-22222222",
+    "lab-20261228T030000Z-33333333",
+    "lab-20261228T040000Z-44444444",
+    "lab-20261228T050000Z-55555555",
+  ].map((name, index) => {
+    const dir = path.join(releasesDir, name);
+    mkdirSync(dir, { recursive: true });
+    // Pruning goes by age, and folders made in the same instant would tie.
+    const builtAt = new Date(Date.UTC(2026, 11, 28, index + 1));
+    utimesSync(dir, builtAt, builtAt);
+    return realpathSync(dir);
+  });
+  const home = path.join(directory, "host-home");
+  const sessionHostDir = path.join(home, "session-host");
+  mkdirSync(sessionHostDir, { recursive: true });
+  const lock = await acquireHostLock(path.join(sessionHostDir, "host.sock"));
+  try {
+    await writeSessionHostRelease(sessionHostDir, created[0]!);
+    const removedWhileLive: string[] = [];
+    await expect(
+      pruneLabReleases({
+        hostLink,
+        keep: [created[4]!],
+        sessionHostHome: home,
+        removeRelease: async (dir) => {
+          removedWhileLive.push(dir);
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(removedWhileLive).toEqual([created[1]!]);
+  } finally {
+    await lock.release();
+  }
+
+  // With the lock gone but release.json still present, real readSessionHostRelease throws and
+  // pruneLabReleases fails closed without deleting anything.
+  const removedWithStaleReceipt: string[] = [];
+  await expect(
+    pruneLabReleases({
+      hostLink,
+      keep: [created[4]!],
+      sessionHostHome: home,
+      removeRelease: async (dir) => {
+        removedWithStaleReceipt.push(dir);
+      },
+    }),
+  ).resolves.toBe(false);
+  expect(removedWithStaleReceipt).toEqual([]);
+
+  // Once the receipt is removed (as removeSessionHost now does), pruning proceeds cleanly.
+  rmSync(path.join(sessionHostDir, SESSION_HOST_RELEASE_FILE_NAME));
+  const removedAfterClear: string[] = [];
+  await expect(
+    pruneLabReleases({
+      hostLink,
+      keep: [created[4]!],
+      sessionHostHome: home,
+      removeRelease: async (dir) => {
+        removedAfterClear.push(dir);
+      },
+    }),
+  ).resolves.toBe(true);
+  expect(removedAfterClear.sort()).toEqual([created[0]!, created[1]!].sort());
+});
+
+test("Lab runtime releaseChangeBlocker and pointHostLink refuse an unsupported Host release while the session host plist exists", async () => {
+  const root = path.join(directory, "lab-guard");
+  const releases = path.join(root, "releases");
+  const current = path.join(releases, "lab-current");
+  const unsupported = path.join(releases, "lab-unsupported");
+  const supported = path.join(releases, "lab-supported");
+  mkdirSync(path.join(current, path.dirname(SESSION_HOST_ENTRYPOINT)), { recursive: true });
+  writeFileSync(path.join(current, SESSION_HOST_ENTRYPOINT), "");
+  mkdirSync(unsupported, { recursive: true });
+  mkdirSync(path.join(supported, path.dirname(SESSION_HOST_ENTRYPOINT)), { recursive: true });
+  writeFileSync(path.join(supported, SESSION_HOST_ENTRYPOINT), "");
+  const hostLink = path.join(releases, "host-current");
+  const coordinatorLink = path.join(releases, "coordinator-current");
+  symlinkSync(current, hostLink);
+  symlinkSync(current, coordinatorLink);
+  const plistPath = path.join(root, "LaunchAgents", "local.vorteo.test-lab.session-host.plist");
+  mkdirSync(path.dirname(plistPath), { recursive: true });
+  writeFileSync(plistPath, "<plist/>");
+  setReleaseSelectionGuard(
+    createSessionHostReleaseGuard({ currentReleaseLink: hostLink, plistPath }),
+  );
+  try {
+    const config = {
+      public: { installationId: "test-lab" },
+      stateDir: path.join(root, "state"),
+      host: {
+        service: "gui/501/local.vorteo.test-lab.host",
+        endpoint: "http://127.0.0.1:1",
+        startupValidation: { node: process.execPath, home: path.join(root, "host-home") },
+      },
+      deployment: {
+        installRoot: root,
+        hostReleaseLink: hostLink,
+        coordinator: { releaseLink: coordinatorLink },
+        sourceDirectory: path.join(root, "source"),
+        hostHome: path.join(root, "host-home"),
+      },
+    } as unknown as InstallationConfig;
+    const restarts = {
+      request: () => ({ id: "r1", status: "pending", revision: "rev1" }),
+      decide: () => {},
+      list: () => [],
+    } as unknown as InstallationRestarts;
+    const runtime = createLabSelfUpdateRuntime({
+      config,
+      restarts,
+      logger: pino({ level: "silent" }),
+      conflict: () => null,
+    });
+    const ports = runtime.updates["ports"];
+    await expect(
+      ports.releaseChangeBlocker({
+        component: "host",
+        release: unsupported,
+        expectedRunning: current,
+        action: "rollback",
+      }),
+    ).resolves.toContain("Remove the session host job first");
+    await expect(ports.pointHostLink(unsupported)).rejects.toThrow(
+      "Remove the session host job first",
+    );
+    expect(realpathSync(hostLink)).toBe(realpathSync(current));
+
+    await expect(ports.pointHostLink(supported)).resolves.toBeUndefined();
+    expect(realpathSync(hostLink)).toBe(realpathSync(supported));
+  } finally {
+    setReleaseSelectionGuard(null);
+  }
 });

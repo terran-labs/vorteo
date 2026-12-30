@@ -9,7 +9,7 @@ Use the installed client command below. It carries a scoped agent credential. It
 
 `INSTALLATION_CLIENT_COMMAND`
 
-Only the build role runs this client's `request-*` and `management-cancel` commands; they refuse without `VORTEO_BUILDS=1`. Every other agent hands its branch to the build role instead (AGENTS.md, Build role).
+Any Host thread can use `request-instructions` to propose shared instructions. Only the owner can apply them in Installation controls. All other `request-*` commands and `management-cancel` require the build role (`VORTEO_BUILDS=1`). Hand branches to the build role for delivery (AGENTS.md, Build role).
 
 ## Who approves a request
 

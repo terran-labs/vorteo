@@ -1011,3 +1011,729 @@ it("refuses empty allowedRootDirectory and permits valid descendants under root 
   }
   await daemon.service.close();
 });
+
+it("drains in-flight driver turns on close() so immediate teardown produces zero run-failed errors", async () => {
+  for (let i = 0; i < 25; i += 1) {
+    const runHome = await mkdtemp(path.join(os.tmpdir(), `paseo-close-drain-${i}-`));
+    const problems: RunProblem[] = [];
+    let markEnded = () => {};
+    const endedDone = new Promise<void>((resolve) => {
+      markEnded = resolve;
+    });
+    const service = createRunService({
+      home: runHome,
+      now: () => new Date("2026-12-28T16:00:00.000Z"),
+      actions: new Set(),
+      onProblem: (problem) => problems.push(problem),
+      outside: (report) => ({
+        doers: {
+          agent: {
+            start: async () => ({ kind: "thread", agentId: "unused" }),
+            stop: async () => {},
+            check: async () => {},
+          },
+          borrowed: {
+            start: async (start) => {
+              queueMicrotask(() => {
+                void report.finish(start.run.runId, {
+                  ticket: start.ticket,
+                  outcome: "done",
+                  result: { values: {}, summary: "", attachments: [], commit: null },
+                });
+              });
+              return { kind: "queue", agentId: "worker-1" };
+            },
+            stop: async () => {},
+            check: async () => {},
+          },
+          check: {
+            start: async () => ({ kind: "command" }),
+            stop: async () => {},
+            check: async () => {},
+          },
+          wait: {
+            start: async () => ({ kind: "command" }),
+            stop: async () => {},
+            check: async () => {},
+          },
+          you: {
+            start: async () => ({ kind: "question", questionId: "unused" }),
+            stop: async () => {},
+            check: async () => {},
+          },
+        },
+        questions: {
+          askYou: async () => {},
+          runEnded: async () => {
+            markEnded();
+          },
+        },
+        hasBegun: async () => false,
+        noticeBriefs: async () => {},
+        close: async () => {},
+      }),
+    });
+
+    const saved = await service.saveGraph({
+      format: 1,
+      id: "quick-drain",
+      name: "Quick drain",
+      changesFiles: false,
+      spendingLimitTokens: null,
+      items: [
+        {
+          kind: "step",
+          name: "Do",
+          brief: "Finish immediately",
+          doer: { by: "existing-thread", thread: "worker-1" },
+          outcomes: ["done"],
+          again: [],
+          timeLimitMinutes: null,
+          gives: [],
+        },
+      ],
+    });
+    expect(saved.kind).toBe("saved");
+    if (saved.kind !== "saved") throw new Error("expected saved");
+
+    const runStart = await service.startRun({
+      graphId: saved.graph.id,
+      graphVersion: saved.graph.version,
+      request: "Drain check",
+      runKey: `drain-${i}`,
+      callerAgentId: "coord-1",
+      directory: runHome,
+      callerDirectory: runHome,
+      callerRunsCommandsFreely: true,
+      callerMaySendMessages: true,
+    });
+    expect(runStart.kind).toBe("started");
+    await endedDone;
+    await service.close();
+    await rm(runHome, { recursive: true, force: true });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(problems).toEqual([]);
+  }
+});
+
+it("drains in-flight service.recover() storage reads on close() without emitting run-failed errors", async () => {
+  for (let i = 0; i < 15; i += 1) {
+    const runHome = await mkdtemp(path.join(os.tmpdir(), `paseo-recover-close-${i}-`));
+    const problems: RunProblem[] = [];
+    const makeService = () =>
+      createRunService({
+        home: runHome,
+        now: () => new Date("2026-12-28T16:00:00.000Z"),
+        actions: new Set(),
+        onProblem: (problem) => problems.push(problem),
+        outside: () => ({
+          doers: {
+            agent: {
+              start: async () => ({ kind: "thread", agentId: "t1" }),
+              stop: async () => {},
+              check: async () => {},
+            },
+            borrowed: {
+              start: async () => ({ kind: "queue", agentId: "w1" }),
+              stop: async () => {},
+              check: async () => {},
+            },
+            check: {
+              start: async () => ({ kind: "command" }),
+              stop: async () => {},
+              check: async () => {},
+            },
+            wait: {
+              start: async () => ({ kind: "command" }),
+              stop: async () => {},
+              check: async () => {},
+            },
+            you: {
+              start: async () => ({ kind: "question", questionId: "q1" }),
+              stop: async () => {},
+              check: async () => {},
+            },
+          },
+          questions: { askYou: async () => {}, runEnded: async () => {} },
+          hasBegun: async () => false,
+          noticeBriefs: async () => {},
+          close: async () => {},
+        }),
+      });
+
+    const first = makeService();
+    const saved = await first.saveGraph(DRAFT);
+    if (saved.kind !== "saved") throw new Error("expected saved");
+    const startedRun = await first.startRun({
+      graphId: saved.graph.id,
+      graphVersion: saved.graph.version,
+      request: "Recover race",
+      runKey: `rec-${i}`,
+      callerAgentId: "coord-1",
+      directory: runHome,
+      callerDirectory: runHome,
+      callerRunsCommandsFreely: true,
+      callerMaySendMessages: true,
+    });
+    expect(startedRun.kind).toBe("started");
+    await first.close();
+
+    const second = makeService();
+    // Kick off recover() and immediately close() + delete runHome; close() must drain storage reads
+    // and prevent recover() from reentering the driver or reporting run-failed after teardown.
+    const recovering = second.recover();
+    await second.close();
+    await rm(runHome, { recursive: true, force: true });
+    await recovering;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(problems).toEqual([]);
+  }
+});
+
+it("refuses delayed claimed startRun after close(), drains step-queue reads, and suppresses late retry runEnded errors", async () => {
+  const idleDoers = {
+    agent: {
+      start: async () => ({ kind: "thread" as const, agentId: "t1" }),
+      stop: async () => {},
+      check: async () => {},
+    },
+    borrowed: {
+      start: async () => ({ kind: "queue" as const, agentId: "w1" }),
+      stop: async () => {},
+      check: async () => {},
+    },
+    check: {
+      start: async () => ({ kind: "command" as const }),
+      stop: async () => {},
+      check: async () => {},
+    },
+    wait: {
+      start: async () => ({ kind: "command" as const }),
+      stop: async () => {},
+      check: async () => {},
+    },
+    you: {
+      start: async () => ({ kind: "question" as const, questionId: "q1" }),
+      stop: async () => {},
+      check: async () => {},
+    },
+  };
+
+  // 1) Stale Service A whose claim take() resolves after bounded shutdown must refuse start
+  //    WITHOUT releasing the claim adopted by replacement Service B retrying the same runKey.
+  const claimHome = await mkdtemp(path.join(os.tmpdir(), "paseo-claim-close-"));
+  const claimAEntered = Promise.withResolvers<void>();
+  const claimAGate = Promise.withResolvers<void>();
+  let takeCalls = 0;
+  let heldGeneration: string | null = null;
+  let releasedCalls = 0;
+  const claimProblemsA: RunProblem[] = [];
+  const claimProblemsB: RunProblem[] = [];
+  const handoffClaims: WorkClaims = {
+    async take(_item, generation) {
+      takeCalls += 1;
+      const callNum = takeCalls;
+      heldGeneration = generation;
+      if (callNum === 1) {
+        claimAEntered.resolve();
+        await claimAGate.promise;
+      }
+      return { kind: "taken", expiresAtMs: Date.now() + 7_200_000, continueFrom: null };
+    },
+    async renew(_item, generation) {
+      return heldGeneration === generation
+        ? { kind: "held", expiresAtMs: Date.now() + 7_200_000 }
+        : { kind: "lost" };
+    },
+    async release(_item, generation) {
+      releasedCalls += 1;
+      if (heldGeneration === generation) heldGeneration = null;
+    },
+    async check(_item, generation) {
+      return heldGeneration === generation
+        ? { kind: "held", expiresAtMs: Date.now() + 7_200_000 }
+        : { kind: "lost" };
+    },
+    async push() {
+      return "landed";
+    },
+  };
+  const serviceA = createRunService({
+    home: claimHome,
+    now: () => new Date("2026-12-28T16:00:00.000Z"),
+    actions: new Set(),
+    claimsFor: () => handoffClaims,
+    onProblem: (p) => claimProblemsA.push(p),
+    outside: () => ({
+      doers: idleDoers,
+      questions: { askYou: async () => {}, runEnded: async () => {} },
+      hasBegun: async () => false,
+      noticeBriefs: async () => {},
+      close: async () => {},
+    }),
+  });
+  const savedClaim = await serviceA.saveGraph(DRAFT);
+  if (savedClaim.kind !== "saved") throw new Error("expected saved");
+  const startRequest = {
+    graphId: savedClaim.graph.id,
+    graphVersion: savedClaim.graph.version,
+    request: "Claimed close race",
+    runKey: "claim-close-1",
+    callerAgentId: "coord-1",
+    directory: claimHome,
+    callerDirectory: claimHome,
+    callerRunsCommandsFreely: true,
+    callerMaySendMessages: true,
+    workItem: { kind: "job" as const, repository: "o/r", name: "j" },
+  };
+  const startA = serviceA.startRun(startRequest);
+  await claimAEntered.promise;
+  // Bounded close() completes even while A's claim take() is still in flight.
+  await serviceA.close();
+
+  // Replacement Service B retries the same runKey, adopts the deterministic claim, and starts its step.
+  const stepStartedB = Promise.withResolvers<void>();
+  const serviceB = createRunService({
+    home: claimHome,
+    now: () => new Date("2026-12-28T16:00:01.000Z"),
+    actions: new Set(),
+    claimsFor: () => handoffClaims,
+    onProblem: (p) => claimProblemsB.push(p),
+    outside: () => ({
+      doers: {
+        ...idleDoers,
+        agent: {
+          start: async () => {
+            stepStartedB.resolve();
+            return { kind: "thread", agentId: "t-b" };
+          },
+          stop: async () => {},
+          check: async () => {},
+        },
+      },
+      questions: { askYou: async () => {}, runEnded: async () => {} },
+      hasBegun: async () => false,
+      noticeBriefs: async () => {},
+      close: async () => {},
+    }),
+  });
+  const verdictB = await serviceB.startRun(startRequest);
+  expect(verdictB.kind).toBe("started");
+  await stepStartedB.promise;
+  const activeGenB = heldGeneration;
+  expect(activeGenB).toBeTruthy();
+
+  // Now Service A's delayed take() resolves: A must refuse its start WITHOUT releasing B's live claim.
+  claimAGate.resolve();
+  const verdictA = await startA;
+  expect(verdictA.kind).toBe("refused");
+  expect(releasedCalls).toBe(0);
+  expect(heldGeneration).toBe(activeGenB);
+  expect(claimProblemsA).toEqual([]);
+  expect(claimProblemsB).toEqual([]);
+  await serviceB.close();
+  await rm(claimHome, { recursive: true, force: true });
+
+  // 1b) Two-service issue-claim handoff when stale Service A's post-close isLeanOn() throws:
+  //     host-claims lateRefusal cleanup must NOT call base.release() and invalidate Service B's claim.
+  const issueHome = await mkdtemp(path.join(os.tmpdir(), "paseo-issue-claim-close-"));
+  const issueAEntered = Promise.withResolvers<void>();
+  const issueAGate = Promise.withResolvers<void>();
+  let issueTakeCalls = 0;
+  let issueHeldGen: string | null = null;
+  let issueReleasedCalls = 0;
+  let failLeanCheckA = false;
+  const issueProblemsA: RunProblem[] = [];
+  const issueProblemsB: RunProblem[] = [];
+  const issueHandoffClaims: WorkClaims = {
+    async take(_item, generation) {
+      issueTakeCalls += 1;
+      const callNum = issueTakeCalls;
+      issueHeldGen = generation;
+      if (callNum === 1) {
+        issueAEntered.resolve();
+        await issueAGate.promise;
+      }
+      return { kind: "taken", expiresAtMs: Date.now() + 7_200_000, continueFrom: null };
+    },
+    async renew(_item, generation) {
+      return issueHeldGen === generation
+        ? { kind: "held", expiresAtMs: Date.now() + 7_200_000 }
+        : { kind: "lost" };
+    },
+    async release(_item, generation) {
+      issueReleasedCalls += 1;
+      if (issueHeldGen === generation) issueHeldGen = null;
+    },
+    async check(_item, generation) {
+      return issueHeldGen === generation
+        ? { kind: "held", expiresAtMs: Date.now() + 7_200_000 }
+        : { kind: "lost" };
+    },
+    async push() {
+      return "landed";
+    },
+  };
+  const issueServiceA = createRunService({
+    home: issueHome,
+    now: () => new Date("2026-12-28T16:00:00.000Z"),
+    actions: new Set(),
+    claimsFor: () => issueHandoffClaims,
+    isLeanOn: () => {
+      if (failLeanCheckA) throw new Error("Lean check failed after shutdown");
+      return false;
+    },
+    onProblem: (p) => issueProblemsA.push(p),
+    outside: () => ({
+      doers: idleDoers,
+      questions: { askYou: async () => {}, runEnded: async () => {} },
+      hasBegun: async () => false,
+      noticeBriefs: async () => {},
+      close: async () => {},
+    }),
+  });
+  const savedIssue = await issueServiceA.saveGraph(DRAFT);
+  if (savedIssue.kind !== "saved") throw new Error("expected saved");
+  const issueStartReq = {
+    graphId: savedIssue.graph.id,
+    graphVersion: savedIssue.graph.version,
+    request: "Issue claim close race",
+    runKey: "issue-claim-close-1",
+    callerAgentId: "coord-1",
+    directory: issueHome,
+    callerDirectory: issueHome,
+    callerRunsCommandsFreely: true,
+    callerMaySendMessages: true,
+    workItem: { kind: "issue" as const, repository: "o/r", number: 77 },
+  };
+  const issueStartA = issueServiceA.startRun(issueStartReq);
+  await issueAEntered.promise;
+  await issueServiceA.close();
+  failLeanCheckA = true;
+
+  const issueStepStartedB = Promise.withResolvers<void>();
+  const issueServiceB = createRunService({
+    home: issueHome,
+    now: () => new Date("2026-12-28T16:00:01.000Z"),
+    actions: new Set(),
+    claimsFor: () => issueHandoffClaims,
+    isLeanOn: () => false,
+    onProblem: (p) => issueProblemsB.push(p),
+    outside: () => ({
+      doers: {
+        ...idleDoers,
+        agent: {
+          start: async () => {
+            issueStepStartedB.resolve();
+            return { kind: "thread", agentId: "t-issue-b" };
+          },
+          stop: async () => {},
+          check: async () => {},
+        },
+      },
+      questions: { askYou: async () => {}, runEnded: async () => {} },
+      hasBegun: async () => false,
+      noticeBriefs: async () => {},
+      close: async () => {},
+    }),
+  });
+  const issueVerdictB = await issueServiceB.startRun(issueStartReq);
+  expect(issueVerdictB.kind).toBe("started");
+  await issueStepStartedB.promise;
+  const activeIssueGenB = issueHeldGen;
+  expect(activeIssueGenB).toBeTruthy();
+
+  issueAGate.resolve();
+  const issueVerdictA = await issueStartA;
+  expect(issueVerdictA.kind).toBe("refused");
+  expect(issueReleasedCalls).toBe(0);
+  expect(issueHeldGen).toBe(activeIssueGenB);
+  expect(issueProblemsA).toEqual([]);
+  expect(issueProblemsB).toEqual([]);
+  await issueServiceB.close();
+  await rm(issueHome, { recursive: true, force: true });
+
+  // 1c) Service A paused inside its initial isLeanOn() check when close() completes must make
+  //     ZERO remote base.take() calls, leaving the issue claim free for Service B under a new runKey.
+  const preTakeHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pretake-close-"));
+  const leanCheckEntered = Promise.withResolvers<void>();
+  const leanCheckGate = Promise.withResolvers<void>();
+  let preTakeRemoteTakes = 0;
+  let preTakeHolder: string | null = null;
+  const preTakeClaims: WorkClaims = {
+    async take(_item, generation) {
+      preTakeRemoteTakes += 1;
+      if (preTakeHolder && preTakeHolder !== generation) {
+        return { kind: "elsewhere", installation: null };
+      }
+      preTakeHolder = generation;
+      return { kind: "taken", expiresAtMs: Date.now() + 7_200_000, continueFrom: null };
+    },
+    async renew(_item, generation) {
+      return preTakeHolder === generation
+        ? { kind: "held", expiresAtMs: Date.now() + 7_200_000 }
+        : { kind: "lost" };
+    },
+    async release(_item, generation) {
+      if (preTakeHolder === generation) preTakeHolder = null;
+    },
+    async check(_item, generation) {
+      return preTakeHolder === generation
+        ? { kind: "held", expiresAtMs: Date.now() + 7_200_000 }
+        : { kind: "lost" };
+    },
+    async push() {
+      return "landed";
+    },
+  };
+  const preTakeServiceA = createRunService({
+    home: preTakeHome,
+    now: () => new Date("2026-12-28T16:00:00.000Z"),
+    actions: new Set(),
+    claimsFor: () => preTakeClaims,
+    isLeanOn: async () => {
+      leanCheckEntered.resolve();
+      await leanCheckGate.promise;
+      return false;
+    },
+    onProblem: () => {},
+    outside: () => ({
+      doers: idleDoers,
+      questions: { askYou: async () => {}, runEnded: async () => {} },
+      hasBegun: async () => false,
+      noticeBriefs: async () => {},
+      close: async () => {},
+    }),
+  });
+  const savedPreTake = await preTakeServiceA.saveGraph(DRAFT);
+  if (savedPreTake.kind !== "saved") throw new Error("expected saved");
+  const preTakeStartA = preTakeServiceA.startRun({
+    graphId: savedPreTake.graph.id,
+    graphVersion: savedPreTake.graph.version,
+    request: "Pre-take close race A",
+    runKey: "pre-take-a",
+    callerAgentId: "coord-1",
+    directory: preTakeHome,
+    callerDirectory: preTakeHome,
+    callerRunsCommandsFreely: true,
+    callerMaySendMessages: true,
+    workItem: { kind: "issue", repository: "o/r", number: 88 },
+  });
+  await leanCheckEntered.promise;
+  await preTakeServiceA.close();
+  leanCheckGate.resolve();
+  expect((await preTakeStartA).kind).toBe("refused");
+  expect(preTakeRemoteTakes).toBe(0);
+  expect(preTakeHolder).toBeNull();
+
+  const preTakeServiceB = createRunService({
+    home: preTakeHome,
+    now: () => new Date("2026-12-28T16:00:01.000Z"),
+    actions: new Set(),
+    claimsFor: () => preTakeClaims,
+    isLeanOn: () => false,
+    onProblem: () => {},
+    outside: () => ({
+      doers: idleDoers,
+      questions: { askYou: async () => {}, runEnded: async () => {} },
+      hasBegun: async () => false,
+      noticeBriefs: async () => {},
+      close: async () => {},
+    }),
+  });
+  const preTakeVerdictB = await preTakeServiceB.startRun({
+    graphId: savedPreTake.graph.id,
+    graphVersion: savedPreTake.graph.version,
+    request: "Pre-take close race B",
+    runKey: "pre-take-b",
+    callerAgentId: "coord-1",
+    directory: preTakeHome,
+    callerDirectory: preTakeHome,
+    callerRunsCommandsFreely: true,
+    callerMaySendMessages: true,
+    workItem: { kind: "issue", repository: "o/r", number: 88 },
+  });
+  expect(preTakeVerdictB.kind).toBe("started");
+  expect(preTakeRemoteTakes).toBe(1);
+  await preTakeServiceB.close();
+  await rm(preTakeHome, { recursive: true, force: true });
+
+  // 2) Borrowed-thread step-queue lookup racing with close() and deleted storage emits zero run-failed.
+  const queueHome = await mkdtemp(path.join(os.tmpdir(), "paseo-queue-close-"));
+  const queueProblems: RunProblem[] = [];
+  const queueController = new AbortController();
+  let waitForTurnFn!: RunFacts["waitForTurn"];
+  let startForQueue!: StepToStart;
+  const borrowedStarted = Promise.withResolvers<void>();
+  const queueService = createRunService({
+    home: queueHome,
+    now: () => new Date("2026-12-28T16:00:00.000Z"),
+    actions: new Set(),
+    onProblem: (p) => queueProblems.push(p),
+    outside: (_report, _stepDir, facts) => {
+      waitForTurnFn = facts.waitForTurn;
+      return {
+        doers: {
+          ...idleDoers,
+          borrowed: {
+            start: async (start) => {
+              startForQueue = start;
+              borrowedStarted.resolve();
+              return { kind: "queue", agentId: "w1" };
+            },
+            stop: async () => {},
+            check: async () => {},
+          },
+        },
+        questions: { askYou: async () => {}, runEnded: async () => {} },
+        hasBegun: async () => false,
+        noticeBriefs: async () => {},
+        close: async () => {
+          queueController.abort();
+        },
+      };
+    },
+  });
+  const savedQueue = await queueService.saveGraph({
+    format: 1,
+    id: "queue-drain",
+    name: "Queue drain",
+    changesFiles: false,
+    spendingLimitTokens: null,
+    items: [
+      {
+        kind: "step",
+        name: "Borrowed",
+        brief: "Wait for turn",
+        doer: { by: "existing-thread", thread: "w1" },
+        outcomes: ["done"],
+        again: [],
+        timeLimitMinutes: null,
+        gives: [],
+      },
+    ],
+  });
+  if (savedQueue.kind !== "saved") throw new Error("expected saved");
+  await queueService.startRun({
+    graphId: savedQueue.graph.id,
+    graphVersion: savedQueue.graph.version,
+    request: "Queue close race",
+    runKey: "queue-close-1",
+    callerAgentId: "coord-1",
+    directory: queueHome,
+    callerDirectory: queueHome,
+    callerRunsCommandsFreely: true,
+    callerMaySendMessages: true,
+  });
+  await borrowedStarted.promise;
+  // Trigger a queue lookup right as we close and remove runs storage.
+  const waitingTurn = waitForTurnFn(startForQueue, queueController.signal).catch(() => undefined);
+  await queueService.close();
+  await rm(queueHome, { recursive: true, force: true });
+  await waitingTurn;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  expect(queueProblems).toEqual([]);
+
+  // 3) Delayed runEnded() during a scheduled recovery retry rejects after close() with zero late run-failed.
+  const retryHome = await mkdtemp(path.join(os.tmpdir(), "paseo-retry-close-"));
+  const retryProblems: RunProblem[] = [];
+  const scheduledCallbacks: Array<() => void> = [];
+  const runEndedEntered = Promise.withResolvers<void>();
+  const runEndedReject = Promise.withResolvers<void>();
+  let failRunEnded = false;
+  let runEndedCount = 0;
+  let retryReport!: RunReport;
+  const finishBorrowed = (start: StepToStart): void => {
+    void retryReport.finish(start.run.runId, {
+      ticket: start.ticket,
+      outcome: "done",
+      result: { values: {}, summary: "", attachments: [], commit: null },
+    });
+  };
+
+  const retryService = createRunService({
+    home: retryHome,
+    now: () => new Date("2026-12-28T16:00:00.000Z"),
+    actions: new Set(),
+    onProblem: (p) => retryProblems.push(p),
+    schedule: (_ms, work) => {
+      scheduledCallbacks.push(work);
+      return () => {};
+    },
+    outside: (report, _stepDir, facts) => {
+      retryReport = report;
+      return {
+        doers: {
+          ...idleDoers,
+          borrowed: {
+            start: async (start) => {
+              await facts.waitForTurn(start, new AbortController().signal);
+              queueMicrotask(() => finishBorrowed(start));
+              return { kind: "queue", agentId: "w1" };
+            },
+            stop: async () => {},
+            check: async () => {},
+          },
+        },
+        questions: {
+          askYou: async () => {},
+          runEnded: async () => {
+            runEndedCount += 1;
+            if (runEndedCount === 1) {
+              throw new Error("initial runEnded failure to trigger scheduled retry");
+            }
+            runEndedEntered.resolve();
+            await runEndedReject.promise;
+            if (failRunEnded) throw new Error("late post-close runEnded failure");
+          },
+        },
+        hasBegun: async () => false,
+        noticeBriefs: async () => {},
+        close: async () => {},
+      };
+    },
+  });
+  const savedRetry = await retryService.saveGraph({
+    format: 1,
+    id: "retry-drain",
+    name: "Retry drain",
+    changesFiles: false,
+    spendingLimitTokens: null,
+    items: [
+      {
+        kind: "step",
+        name: "Do",
+        brief: "Finish once",
+        doer: { by: "existing-thread", thread: "w1" },
+        outcomes: ["done"],
+        again: [],
+        timeLimitMinutes: null,
+        gives: [],
+      },
+    ],
+  });
+  if (savedRetry.kind !== "saved") throw new Error("expected saved");
+  await retryService.startRun({
+    graphId: savedRetry.graph.id,
+    graphVersion: savedRetry.graph.version,
+    request: "Retry close race",
+    runKey: "retry-close-1",
+    callerAgentId: "coord-1",
+    directory: retryHome,
+    callerDirectory: retryHome,
+    callerRunsCommandsFreely: true,
+    callerMaySendMessages: true,
+  });
+  await expect.poll(() => retryProblems.length).toBe(1);
+  expect(scheduledCallbacks.length).toBeGreaterThan(0);
+  const priorProblems = retryProblems.length;
+
+  scheduledCallbacks.shift()!();
+  await runEndedEntered.promise;
+  await retryService.close();
+  failRunEnded = true;
+  runEndedReject.resolve();
+  await rm(retryHome, { recursive: true, force: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(retryProblems.length).toBe(priorProblems);
+});

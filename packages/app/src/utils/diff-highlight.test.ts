@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { highlightDiffLines } from "./diff-highlight";
+import { loadHighlightModule } from "./highlight-loader";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "./tool-call-parsers";
+
+beforeAll(async () => {
+  await loadHighlightModule();
+});
 
 function joinTokens(line: DiffLine): string {
   return (line.tokens ?? []).map((token) => token.text).join("");

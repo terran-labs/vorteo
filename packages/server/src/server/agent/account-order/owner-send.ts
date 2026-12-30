@@ -33,6 +33,7 @@ import { isDirectClaudeBinding, keepsRunningModel } from "./running-model.js";
 import {
   capacityOf,
   decideMove,
+  floorOf,
   FLOOR_RETURN_MARGIN_PCT,
   NATURAL_RESET_WAIT_MS,
   type MoveDecision,
@@ -1103,17 +1104,6 @@ export function floorFor(
     );
   const later = usable.includes(providerId) && usable.at(-1) !== providerId;
   return later ? { ...floor, floorYields: true } : floor;
-}
-
-/**
- * The owner's floor for a connection. The value arrives through the shared settings and is
- * checked again here; anything but a whole percent from 1 to 90 is no floor.
- */
-export function floorOf(override: ProviderOverride | undefined): { floorPct?: number } {
-  const floor = override?.moveOnAtPct;
-  // 0 keeps nothing back, so it is no floor: the connection is used until it runs out.
-  const valid = typeof floor === "number" && Number.isInteger(floor) && floor >= 1 && floor <= 90;
-  return valid ? { floorPct: floor } : {};
 }
 
 /**

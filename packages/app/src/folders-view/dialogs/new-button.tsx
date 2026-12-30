@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Plus } from "lucide-react-native";
+import { Folder, Plus } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
 import {
   sidebarTrailingActionStyles,
@@ -18,7 +18,10 @@ import type { Theme } from "@/styles/theme";
 import { NEW_FOLDER_LABEL, NEW_LABEL, NEW_THREAD_LABEL } from "./words";
 
 const ThemedPlus = withUnistyles(Plus);
+const ThemedFolder = withUnistyles(Folder);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const newThreadMenuIcon = <ThemedPlus size={14} uniProps={mutedColorMapping} />;
+const newFolderMenuIcon = <ThemedFolder size={14} uniProps={mutedColorMapping} />;
 
 export interface NewRequest {
   kind: "folder" | "thread";
@@ -111,11 +114,19 @@ export function NewButton({
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={NEW_LABEL}>
-        <DropdownMenuItem onSelect={handlers.thread} testID={`${testID}-thread`}>
+        <DropdownMenuItem
+          leading={newThreadMenuIcon}
+          onSelect={handlers.thread}
+          testID={`${testID}-thread`}
+        >
           {NEW_THREAD_LABEL}
         </DropdownMenuItem>
         {offersFolder ? (
-          <DropdownMenuItem onSelect={handlers.folder} testID={`${testID}-folder`}>
+          <DropdownMenuItem
+            leading={newFolderMenuIcon}
+            onSelect={handlers.folder}
+            testID={`${testID}-folder`}
+          >
             {NEW_FOLDER_LABEL}
           </DropdownMenuItem>
         ) : null}

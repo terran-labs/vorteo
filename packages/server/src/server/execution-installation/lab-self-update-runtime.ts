@@ -27,6 +27,11 @@ import {
   type CoordinatorSwapPlan,
 } from "./coordinator-handoff.js";
 import { removeReleaseTree } from "./host-release-retention.js";
+import {
+  assertReleaseSelectionAllowed,
+  SessionHostReleaseRefused,
+} from "./release-selection-guard.js";
+import { readSessionHostRelease } from "../session-host/host-files.js";
 import { readCompletedLabRecoveries, readLabInstallerConflict } from "./lab-installer-conflict.js";
 import { checkoutContainment, readInstalledRevision } from "./live-dev/checkout-base.js";
 import { missingLabReleaseRevision } from "./live-dev/readiness.js";
@@ -59,6 +64,63 @@ const STOP_KILL_GRACE_MS = 5_000;
 /** Lab releases kept beyond the selected and previous ones. */
 const KEEP_NEWEST_LAB_RELEASES = 3;
 const LAB_RELEASE = /^lab-\d{8}T\d{6}Z-[0-9a-f]{8}$/;
+
+/**
+ * Removes old `lab-*` release directories beyond `keep`, the live session host's release,
+ * and `KEEP_NEWEST_LAB_RELEASES`. Fail-closed: if the live session host release cannot be
+ * verified, skips pruning rather than deleting a directory that may still be in use.
+ */
+export async function pruneLabReleases(input: {
+  hostLink: string;
+  keep: readonly string[];
+  sessionHostHome?: string;
+  readSessionHost?: (home: string) => Promise<string | null>;
+  removeRelease?: (directory: string) => Promise<void>;
+  logger?: Pick<Logger, "warn">;
+}): Promise<boolean> {
+  const root = await realpath(path.dirname(input.hostLink)).catch(() =>
+    path.dirname(input.hostLink),
+  );
+  let sessionHostRelease: string | null = null;
+  if (input.sessionHostHome) {
+    try {
+      sessionHostRelease = await (input.readSessionHost ?? readSessionHostRelease)(
+        input.sessionHostHome,
+      );
+    } catch (error: unknown) {
+      input.logger?.warn(
+        { err: error },
+        "Skipping Lab release cleanup because the session host release could not be verified",
+      );
+      return false;
+    }
+  }
+  const kept = new Set(
+    await Promise.all(
+      [...input.keep, ...(sessionHostRelease ? [sessionHostRelease] : [])].map((item) =>
+        realpath(item).catch(() => item),
+      ),
+    ),
+  );
+  const entries = await readdir(root, { withFileTypes: true });
+  const candidates = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && LAB_RELEASE.test(entry.name))
+      .map(async (entry) => {
+        const release = path.join(root, entry.name);
+        return { release, mtimeMs: (await stat(release)).mtimeMs };
+      }),
+  );
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const { release } of candidates.slice(0, KEEP_NEWEST_LAB_RELEASES)) kept.add(release);
+  const removeRelease = input.removeRelease ?? removeReleaseTree;
+  for (const { release } of candidates)
+    if (!kept.has(release))
+      await removeRelease(release).catch((error: unknown) =>
+        input.logger?.warn({ err: error, release }, "Old lab release could not be removed"),
+      );
+  return true;
+}
 const COMMIT = /^[a-f0-9]{40}$/;
 const SUPERVISOR_ENTRYPOINT = "packages/server/dist/scripts/supervisor-entrypoint.js";
 const COORDINATOR_ENTRYPOINT = "packages/server/dist/server/server/execution-installation/main.js";
@@ -713,24 +775,12 @@ export function createLabSelfUpdateRuntime(input: {
 
   async function prune(keep: string[]): Promise<void> {
     if (!hostLink) return;
-    const root = path.dirname(hostLink);
-    const kept = new Set(await Promise.all(keep.map((item) => realpath(item).catch(() => item))));
-    const entries = await readdir(root, { withFileTypes: true });
-    const candidates = await Promise.all(
-      entries
-        .filter((entry) => entry.isDirectory() && LAB_RELEASE.test(entry.name))
-        .map(async (entry) => {
-          const release = path.join(root, entry.name);
-          return { release, mtimeMs: (await stat(release)).mtimeMs };
-        }),
-    );
-    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const { release } of candidates.slice(0, KEEP_NEWEST_LAB_RELEASES)) kept.add(release);
-    for (const { release } of candidates)
-      if (!kept.has(release))
-        await removeReleaseTree(release).catch((error: unknown) =>
-          logger.warn({ err: error, release }, "Old lab release could not be removed"),
-        );
+    await pruneLabReleases({
+      hostLink,
+      keep,
+      sessionHostHome: config.host.startupValidation?.home ?? config.deployment?.hostHome,
+      logger,
+    });
   }
 
   const ports: LabUpdatePorts = {
@@ -744,6 +794,14 @@ export function createLabSelfUpdateRuntime(input: {
     releaseChangeBlocker(selection) {
       if (!hostLink || !coordinatorLink)
         return Promise.resolve("The installation layout could not be verified.");
+      if (selection.component === "host") {
+        try {
+          assertReleaseSelectionAllowed({ link: hostLink, candidate: selection.release });
+        } catch (error) {
+          if (error instanceof SessionHostReleaseRefused) return Promise.resolve(error.message);
+          throw error;
+        }
+      }
       return labReleaseChangeBlocker({
         ...selection,
         hostReleaseLink: hostLink,
@@ -756,7 +814,10 @@ export function createLabSelfUpdateRuntime(input: {
       (await readVerifiedLabBuild(release).catch(() => null))?.coordinator.release ?? null,
     resolveRelease: (release) => realpath(release),
     runningRelease: async () => runningRelease(),
-    pointHostLink: async (release) => pointLink(hostLink!, release),
+    pointHostLink: async (release) => {
+      assertReleaseSelectionAllowed({ link: hostLink!, candidate: release });
+      await pointLink(hostLink!, release);
+    },
     requestHostRestart(update, reason) {
       const job = restarts.request(
         { target: "host", reason, requester: LAB_UPDATE_REQUESTER },

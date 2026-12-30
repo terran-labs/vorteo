@@ -50,6 +50,7 @@ import { SidebarFolderIcon, SidebarLeadingSlot, SidebarPinIcon } from "./leading
 import {
   folderPlace,
   groupPins,
+  pinnedThreadOrderKey,
   pinnedThreadPlaces,
   workspacePlace,
   type PinnedGroup,
@@ -401,6 +402,15 @@ function sameNamedGroup(previous: NamedGroup, next: NamedGroup): boolean {
   );
 }
 
+function savePinnedThreadOrder(items: readonly PinnedSidebarThread[]): void {
+  const { pinnedWorkspaceOrder, setPinnedWorkspaceOrder } = useSidebarOrderStore.getState();
+  const change = {
+    currentOrder: pinnedWorkspaceOrder,
+    reorderedVisibleKeys: items.map(pinnedThreadOrderKey),
+  };
+  if (hasVisibleOrderChanged(change)) setPinnedWorkspaceOrder(mergeWithRemainder(change));
+}
+
 const PinnedGroupRows = memo(function PinnedGroupRows({
   item: { group, name, entry },
   dragHandleProps,
@@ -412,6 +422,18 @@ const PinnedGroupRows = memo(function PinnedGroupRows({
   showHeading: boolean;
   onBeforeNavigate?: () => void;
 }) {
+  const indentLevel = group.pinned ? 1 : 0;
+  const renderThread = useCallback(
+    ({ item: thread }: DraggableRenderItemInfo<PinnedSidebarThread>) => (
+      <PinnedThreadRow
+        key={thread.key}
+        thread={thread}
+        indentLevel={indentLevel}
+        onBeforeNavigate={onBeforeNavigate}
+      />
+    ),
+    [indentLevel, onBeforeNavigate],
+  );
   let heading: ReactNode = null;
   if (!group.pinned) {
     heading = showHeading ? <PlaceHeading group={group} name={name} /> : null;
@@ -430,14 +452,25 @@ const PinnedGroupRows = memo(function PinnedGroupRows({
   return (
     <View testID={`global-pinned-group-${group.place.key}`}>
       {heading ? <DragHandle handle={dragHandleProps}>{heading}</DragHandle> : null}
-      {group.threads.map((thread) => (
-        <PinnedThreadRow
-          key={thread.key}
-          thread={thread}
-          indentLevel={group.pinned ? 1 : 0}
-          onBeforeNavigate={onBeforeNavigate}
+      {!isNative && group.threads.length > 1 ? (
+        <SidebarDraggableList
+          testID={`global-pinned-group-threads-${group.place.key}`}
+          data={[...group.threads]}
+          keyExtractor={pinnedThreadOrderKey}
+          renderItem={renderThread}
+          onDragEnd={savePinnedThreadOrder}
+          scrollEnabled={false}
         />
-      ))}
+      ) : (
+        group.threads.map((thread) => (
+          <PinnedThreadRow
+            key={thread.key}
+            thread={thread}
+            indentLevel={indentLevel}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        ))
+      )}
     </View>
   );
 });

@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { ServicePrincipalStore } from "./service-principals.js";
-import { SERVICE_ALLOWED_OPERATIONS, SERVICE_DENIED_OPERATIONS } from "./service-restrictions.js";
+import { SessionAuthorization } from "./index.js";
+import {
+  SERVICE_ALLOWED_OPERATIONS,
+  SERVICE_DENIED_OPERATIONS,
+  sessionRestrictionsFor,
+} from "./service-restrictions.js";
 import { projectServiceDirectoryMessage } from "./service-projections.js";
 
 describe("service principal store", () => {
@@ -115,6 +120,25 @@ describe("service session operations", () => {
       "agent_permission_response",
     ])
       expect(SERVICE_ALLOWED_OPERATIONS.has(operation)).toBe(false);
+  });
+});
+
+describe("sharing principals before their guard exists", () => {
+  test("a person or gateway session may send nothing, even operations that need no permission", () => {
+    // An unknown spelling is closed too, so a new principal kind starts with nothing.
+    for (const principalId of [
+      "person:per_0123456789abcdef",
+      "gateway:0123456789abcdef",
+      "Person:per_0123456789abcdef",
+      "owner ",
+    ]) {
+      const authorization = new SessionAuthorization([], sessionRestrictionsFor(principalId));
+      // hosts.link.open.request needs no permission and admits under the caller's principal.
+      expect(authorization.restrictsOperation("hosts.link.open.request")).toBe(true);
+      expect(authorization.restrictsOperation("subscription.release.request")).toBe(true);
+    }
+    for (const principalId of ["owner", "hub:daemon-1:fingerprint", null])
+      expect(sessionRestrictionsFor(principalId)).toBeUndefined();
   });
 });
 

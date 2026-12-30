@@ -8,6 +8,7 @@ import {
   drawnFolderParents,
   resolveThreadFolder,
   treeFolderEntry,
+  treeThreadEntry,
   type TreeState,
 } from "@/folders-view/model/tree-wire";
 
@@ -40,6 +41,13 @@ export function folderPlace(folderId: string): PinnedPlace {
 
 export function workspacePlace(workspaceKey: string): PinnedPlace {
   return { key: workspaceKey, kind: "workspace", id: workspaceKey };
+}
+
+/** Stable order key for a pinned thread in `pinnedWorkspaceOrder`. */
+export function pinnedThreadOrderKey(
+  thread: Pick<PinnedSidebarThread, "serverId" | "agentId">,
+): string {
+  return treeThreadEntry(thread.serverId, thread.agentId);
 }
 
 /**
@@ -117,7 +125,15 @@ export function groupPins(input: {
   }
   const pinnedKeys = new Set(input.pinnedPlaces.map((place) => place.key));
   const groups = Array.from(places.values(), (place): PinnedGroup => {
-    const threads = threadsByPlace.get(place.key) ?? [];
+    const rawThreads = threadsByPlace.get(place.key) ?? [];
+    const threads =
+      rawThreads.length > 1 && input.savedOrder.length > 0
+        ? applyStoredOrdering({
+            items: rawThreads,
+            storedOrder: [...input.savedOrder],
+            getKey: pinnedThreadOrderKey,
+          })
+        : rawThreads;
     return { place, pinned: pinnedKeys.has(place.key), threads, project: sharedProject(threads) };
   });
   return applyStoredOrdering({

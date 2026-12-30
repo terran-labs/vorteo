@@ -3234,6 +3234,91 @@ test("an obsolete foreground probe cannot close a replacement connection", async
   expect(second.closesFromClient()).toEqual([]);
 });
 
+test("foreground verification drops a zombie socket in 750ms and reconnects with zero backoff", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "fast-foreground-verify",
+    logger: noopLogger,
+    transportFactory: () => (++attempts === 1 ? first : second).transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true, foreground: true });
+  await vi.advanceTimersByTimeAsync(750);
+  expect(attempts).toBe(2);
+  expect(first.closesFromClient()).toEqual([
+    { code: 1001, reason: "Connection verification failed" },
+  ]);
+  second.openConnection();
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+test("foreground reconnect aborts a stale or pre-background connecting socket instead of waiting 15s", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "stale-connecting-abort",
+    logger: noopLogger,
+    transportFactory: () => (++attempts === 1 ? first : second).transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  expect(client.getConnectionState().status).toBe("connecting");
+  expect(attempts).toBe(1);
+
+  // A brand-new non-backgrounded handshake (<1000ms) is not thrashed by focus/online bursts.
+  await vi.advanceTimersByTimeAsync(400);
+  client.ensureConnected({ verify: true, foreground: true });
+  expect(attempts).toBe(1);
+
+  // Marking backgrounded (or crossing the 1000ms stale threshold) aborts immediately on foreground.
+  client.notifyBackgrounded();
+  client.ensureConnected({ verify: true, foreground: true });
+  expect(attempts).toBe(2);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Foreground reconnect" }]);
+  second.openConnection();
+  await connection;
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+test("foreground reconnect clears backoff delay when disconnected", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "foreground-reset-backoff",
+    logger: noopLogger,
+    transportFactory: () => (++attempts === 1 ? first : second).transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+
+  first.daemonClosesWith("doze drop");
+  expect(client.getConnectionState().status).toBe("disconnected");
+  expect(attempts).toBe(1);
+
+  // Foreground wake dials immediately without waiting for the 1500ms base backoff.
+  client.ensureConnected({ verify: true, foreground: true });
+  expect(attempts).toBe(2);
+  second.openConnection();
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
 test("stays online through ten minutes of pongs that arrive five seconds late", async () => {
   useHeartbeatClock();
   const session = new DaemonClientSession();

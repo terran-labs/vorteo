@@ -33,6 +33,10 @@ export function useFolderSidebar(): FolderSidebar {
   return sidebar;
 }
 
+export function useOptionalFolderSidebar(): FolderSidebar | null {
+  return useContext(FolderSidebarContext);
+}
+
 /**
  * The folders the project filter leaves out, for the Pinned section. None while the list does not
  * show folders: no thread is read then, so nothing tells which folders hold one.

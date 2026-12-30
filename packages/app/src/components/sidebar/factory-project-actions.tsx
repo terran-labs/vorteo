@@ -1,6 +1,17 @@
-import { useCallback, useState, useEffect } from "react";
+import { useCallback, useState, useEffect, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import {
+  Factory,
+  FileText,
+  Pause,
+  Play,
+  Power,
+  PowerOff,
+  SlidersHorizontal,
+} from "lucide-react-native";
+import { withUnistyles } from "react-native-unistyles";
+import type { Theme } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { useMenuContext } from "@/components/ui/menu";
@@ -22,6 +33,26 @@ import { readExecutionInstallation } from "@/execution-installation/policy";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./project-menu-item";
 
 type FactoryMenuAction = "enable" | "enableLean" | "pause" | "resume" | "disable";
+
+const ThemedFactory = withUnistyles(Factory);
+const ThemedFileText = withUnistyles(FileText);
+const ThemedSlidersHorizontal = withUnistyles(SlidersHorizontal);
+const ThemedPower = withUnistyles(Power);
+const ThemedPause = withUnistyles(Pause);
+const ThemedPlay = withUnistyles(Play);
+const ThemedPowerOff = withUnistyles(PowerOff);
+const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+const factoryStatusIcon = <ThemedFactory size={14} uniProps={mutedIconMapping} />;
+const instructionsIcon = <ThemedFileText size={14} uniProps={mutedIconMapping} />;
+const workerModelsIcon = <ThemedSlidersHorizontal size={14} uniProps={mutedIconMapping} />;
+const FACTORY_ACTION_ICONS: Record<FactoryMenuAction, ReactElement> = {
+  enable: <ThemedPower size={14} uniProps={mutedIconMapping} />,
+  enableLean: <ThemedPower size={14} uniProps={mutedIconMapping} />,
+  pause: <ThemedPause size={14} uniProps={mutedIconMapping} />,
+  resume: <ThemedPlay size={14} uniProps={mutedIconMapping} />,
+  disable: <ThemedPowerOff size={14} uniProps={mutedIconMapping} />,
+};
 
 interface FactoryProjectActionsProps {
   surface: ProjectMenuSurface;
@@ -226,7 +257,7 @@ function ProjectFactoryActions({
           />
         ))}
       {factoryError || !factoryState || factoryState.state === "unavailable" ? (
-        <ProjectMenuItem surface={surface} disabled>
+        <ProjectMenuItem surface={surface} leading={factoryStatusIcon} disabled>
           {factoryError ?? factoryState?.reason ?? t("projectFactory.loading")}
         </ProjectMenuItem>
       ) : null}
@@ -260,27 +291,27 @@ function FactoryStateItems({
   return (
     <>
       {leanUnverified && state.state === "off" ? (
-        <ProjectMenuItem surface={surface} disabled>
+        <ProjectMenuItem surface={surface} leading={factoryStatusIcon} disabled>
           {t("projectFactory.leanUnverified")}
         </ProjectMenuItem>
       ) : null}
       {lean && running ? (
-        <ProjectMenuItem surface={surface} disabled>
+        <ProjectMenuItem surface={surface} leading={factoryStatusIcon} disabled>
           {t(state.state === "paused" ? "projectFactory.leanPaused" : "projectFactory.leanOn")}
         </ProjectMenuItem>
       ) : null}
       {onInstructions && !lean && running ? (
-        <ProjectMenuItem surface={surface} onSelect={onInstructions}>
+        <ProjectMenuItem surface={surface} leading={instructionsIcon} onSelect={onInstructions}>
           {t("projectFactory.instructions")}
         </ProjectMenuItem>
       ) : null}
       {onModels && !lean && configured ? (
-        <ProjectMenuItem surface={surface} onSelect={onModels}>
+        <ProjectMenuItem surface={surface} leading={workerModelsIcon} onSelect={onModels}>
           {t("projectFactory.workerModels")}
         </ProjectMenuItem>
       ) : null}
       {held ? (
-        <ProjectMenuItem surface={surface} disabled>
+        <ProjectMenuItem surface={surface} leading={factoryStatusIcon} disabled>
           {t("sidebar.factoryCard.heldReason", { reason: state.drain!.reason })}
         </ProjectMenuItem>
       ) : null}
@@ -302,7 +333,12 @@ function FactoryActionItem({
   const { t } = useTranslation();
   const select = useCallback(() => onAction(action), [onAction, action]);
   return (
-    <ProjectMenuItem surface={surface} disabled={pending} onSelect={select}>
+    <ProjectMenuItem
+      surface={surface}
+      leading={FACTORY_ACTION_ICONS[action]}
+      disabled={pending}
+      onSelect={select}
+    >
       {t(`projectFactory.${action}Menu`)}
     </ProjectMenuItem>
   );

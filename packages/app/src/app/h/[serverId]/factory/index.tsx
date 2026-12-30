@@ -1,5 +1,5 @@
 import { useHostRouteServerId } from "@/navigation/host-route-context";
-import { FactoryOverview } from "@/screens/factory/overview";
+import { LazyFactoryOverview as FactoryOverview } from "@/screens/factory/overview-lazy";
 
 /** Every Factory in the installation; the project route zooms into one. */
 export default function AllFactoriesOverviewRoute() {

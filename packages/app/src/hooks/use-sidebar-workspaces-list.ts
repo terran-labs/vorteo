@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useIsDockedChrome } from "@/appearance/shape";
-import { useHostFeatureMap } from "@/runtime/host-features";
+import { useEffectiveHostFeatureMap } from "@/runtime/host-features";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -134,6 +134,8 @@ export interface SidebarWorkspacesListResult {
   hasPendingHostLoad?: boolean;
   /** True once at least one registered host has hydrated both its workspaces and agents. */
   hasAnyHydratedHost?: boolean;
+  /** True once at least one registered host has restored a warm cached directory snapshot. */
+  hasAnyCachedSnapshot?: boolean;
   refreshAll: () => void;
 }
 
@@ -193,7 +195,7 @@ export function useSidebarWorkspacesList(options?: {
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
-  const sortSupport = useHostFeatureMap(directoryServerIds, "workspaceSortTimes");
+  const sortSupport = useEffectiveHostFeatureMap(directoryServerIds, "workspaceSortTimes");
   // One disconnected or older Host must not disable time sorting on every Host.
   const workspaceSortSupported = [...sortSupport.values()].some(Boolean);
   const projectSort = workspaceSortSupported ? workspaceSort : "manual";
@@ -327,6 +329,12 @@ export function useSidebarWorkspacesList(options?: {
     booleanArraysEqual,
   );
   const hasAnyHydratedHost = hostHydrationFlags.some(Boolean);
+  const hasAnyCachedSnapshot = useSessionStore((state) =>
+    serverIds.some((id) => {
+      const session = state.sessions[id];
+      return Boolean(session?.hasWorkspaceDirectorySnapshot || session?.hasAgentDirectorySnapshot);
+    }),
+  );
   const { hasPendingHostLoad, unreachedServerIds } = useMemo(() => {
     const states = hostRuntimeStates.split(",").map((state) => state.split(":"));
     const pending = serverIds.some((_, index) => {
@@ -367,6 +375,7 @@ export function useSidebarWorkspacesList(options?: {
     ...loadingState,
     hasPendingHostLoad,
     hasAnyHydratedHost,
+    hasAnyCachedSnapshot,
     refreshAll,
   };
 }

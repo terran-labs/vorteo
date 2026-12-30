@@ -34,6 +34,11 @@ import {
   takeSafetySnapshot,
   upgradeBlocker,
 } from "./release-upgrade-runtime.js";
+import {
+  createSessionHostReleaseGuard,
+  setReleaseSelectionGuard,
+} from "./release-selection-guard.js";
+import { SESSION_HOST_ENTRYPOINT } from "./session-host-job.js";
 import type { InstallationRestarts } from "./restarts.js";
 import type { CommandRunner } from "./service-control.js";
 
@@ -1412,3 +1417,54 @@ test("a release check finds the installed commit in the source-update repository
   // A refused fetch leaves no ref behind that names anything but the installed commit.
   expect(run(["-C", fresh, "for-each-ref", "refs/vorteo-installed/"])).toBe("");
 });
+
+posixTest(
+  "source-upgrade rollbackBlocker refuses a target release without session host support while the job is installed",
+  () => {
+    const installation = installerInstallation();
+    const { config } = installation;
+    delete config.sourceUpdates;
+    const oldCommit = "a".repeat(40);
+    const newCommit = "b".repeat(40);
+    const oldRelease = path.join(root, "releases", oldCommit);
+    const newRelease = path.join(root, "releases", newCommit);
+    touch(
+      path.join(oldRelease, ".installer-release.json"),
+      JSON.stringify({ revision: oldCommit }),
+    );
+    touch(
+      path.join(newRelease, ".installer-release.json"),
+      JSON.stringify({ revision: newCommit }),
+    );
+    touch(path.join(newRelease, SESSION_HOST_ENTRYPOINT));
+    const hostLink = config.deployment!.hostReleaseLink!;
+    rmSync(hostLink, { force: true });
+    symlinkSync(newRelease, hostLink);
+
+    const plistPath = path.join(
+      root,
+      "LaunchAgents",
+      `local.vorteo.${config.public.installationId}.session-host.plist`,
+    );
+    touch(plistPath, "<plist/>");
+    setReleaseSelectionGuard(
+      createSessionHostReleaseGuard({ currentReleaseLink: hostLink, plistPath }),
+    );
+    try {
+      const rt = createReleaseUpgradeRuntime({
+        config,
+        configFile: installation.configFile,
+        entrypoint: path.join(installation.release, COORDINATOR),
+        logger: createTestLogger(),
+        restarts: { list: () => [] } as unknown as InstallationRestarts,
+      });
+      const ports = rt.sourceUpgrades!["ports"];
+      expect(ports.rollbackBlocker(oldCommit)).toContain("Remove the session host job first");
+
+      touch(path.join(oldRelease, SESSION_HOST_ENTRYPOINT));
+      expect(ports.rollbackBlocker(oldCommit)).toBeNull();
+    } finally {
+      setReleaseSelectionGuard(null);
+    }
+  },
+);

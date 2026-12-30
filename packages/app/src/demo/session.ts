@@ -1,3 +1,4 @@
+import { DemoSharingState } from "./sharing-state";
 import {
   DemoConversationState,
   demoReply,
@@ -55,6 +56,7 @@ export class DemoSession {
 
   private checklists: DemoChecklistState;
   private conversations: DemoConversationState;
+  private sharing: DemoSharingState;
   private timelineSubscriptions = new Map<string, { agentIds: string[]; owner: symbol }>();
   /** Session event subscriptions; pushes such as provider snapshots carry their ID. */
   private eventSubscriptions = new Map<string, { owner: symbol; events: readonly string[] }>();
@@ -74,6 +76,7 @@ export class DemoSession {
     );
     this.checklists = new DemoChecklistState(createDemoScenario().agents, checklistPersistence);
     for (const agent of this.scenario.agents) agent.tasks = this.checklists.read(agent.id);
+    this.sharing = new DemoSharingState(this.scenario.workspaces.map((workspace) => workspace.id));
   }
   private fileSubscriptions = new Map<string, { cwd: string; path: string; owner: symbol }>();
   private diffSubscriptions = new Map<string, { cwd: string; owner: symbol }>();
@@ -133,6 +136,7 @@ export class DemoSession {
     this.conversations.reset();
     this.scenario = this.createScenario();
     this.daemonConfig = createDemoDaemonConfig();
+    this.sharing.reset();
     this.fileSubscriptions.clear();
     this.diffSubscriptions.clear();
     this.workspaceSubscriptions.clear();
@@ -175,6 +179,8 @@ export class DemoSession {
               checkoutDiffAll: true,
               // The demo installation stores a time zone, so Settings shows its picker.
               timeZoneSetting: true,
+              // The Host holds sample sharing records, so Settings shows the sharing screen.
+              ...(this.identity.primary ? { sharing: true } : {}),
             },
           },
         }),
@@ -205,6 +211,7 @@ export class DemoSession {
         },
       ];
     return (
+      this.sharing.handle(message, requestId) ??
       this.handleSettings(message, requestId) ??
       this.handleWorkspace(message, requestId, subscriptionId, owner) ??
       this.handleThread(message, requestId, subscriptionId, owner) ??

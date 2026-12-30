@@ -406,6 +406,10 @@ export class TimelineProjection {
     return this.rows.map((row) => ({ ...row }));
   }
 
+  getRowCount(): number {
+    return this.rows.length;
+  }
+
   selectPage(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
     if (this.rows.length === 0) {
       const cursor =

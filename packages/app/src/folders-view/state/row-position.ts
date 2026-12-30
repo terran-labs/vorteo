@@ -65,9 +65,8 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
   return bringRowIntoView(row, scroller, animated);
 }
 
-/** What stays over the top of a scrolled list: the desktop sidebar's icons, the phone's heading. */
-const LIST_COVER =
-  '[data-testid="sidebar-sticky-shortcuts"], [data-testid="thread-section-sticky"]';
+/** What stays over the top of a scrolled list: the phone drawer's sticky Threads heading. */
+const LIST_COVER = '[data-testid="thread-section-sticky"]';
 
 /** Where a scroller's rows begin to show: its top, or below what covers that. */
 function firstClearEdge(view: DOMRect): number {

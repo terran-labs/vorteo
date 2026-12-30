@@ -7,6 +7,9 @@ import type {
   QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import { capacityOf, floorOf } from "../account-order/walk.js";
+import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem, ToolCallTimelineItem } from "../agent-sdk-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
@@ -16,12 +19,13 @@ import {
   generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
   StructuredAgentCloseError,
-  type StructuredAgentGenerationOptions,
+  StructuredAgentResponseError,
   type StructuredGenerationLogger,
   type StructuredGenerationProvider,
 } from "../agent-response-loop.js";
 import {
-  resolveStructuredGenerationProviders,
+  hasConfiguredMetadataProviders,
+  resolveStructuredGenerationProvidersFromEntries,
   type StructuredGenerationDaemonConfig,
 } from "../structured-generation-providers.js";
 
@@ -652,31 +656,12 @@ export class ProseQuestionExtractor {
   }
 }
 
-/**
- * The structured-generation loop tries the next provider after a failure; extraction allows one
- * model call per turn, so later attempts fail before reaching a model.
- */
-type StructuredRunner = <TResult>(
-  options: StructuredAgentGenerationOptions<TResult>,
-) => Promise<TResult>;
-
-export function limitToOneModelCall<Run extends (...args: never[]) => Promise<unknown>>(
-  run: Run,
-): Run {
-  let used = false;
-  const limited = async (...args: Parameters<Run>) => {
-    if (used) throw new Error("Prose question extraction makes at most one model call per turn.");
-    used = true;
-    return run(...args);
-  };
-  return limited as unknown as Run;
-}
-
 export function createProseQuestionExtractor(options: {
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig &
-    Pick<MutableDaemonConfig, "questionExtraction">;
+    Pick<MutableDaemonConfig, "questionExtraction" | "providers" | "accountOrderMoves">;
+  readUsage: () => ProviderUsageListResult | null;
   logger: StructuredGenerationLogger & { debug?: (obj: object, msg?: string) => void };
 }): ProseQuestionExtractor {
   const { agentManager, providerSnapshotManager, readDaemonConfig, logger } = options;
@@ -684,12 +669,41 @@ export function createProseQuestionExtractor(options: {
     // Off unless switched on: the check calls a model, so the owner chooses it.
     isEnabled: () => readDaemonConfig().questionExtraction?.enabled === true,
     resolveProviders: async (cwd) => {
-      const candidates = await resolveStructuredGenerationProviders({
-        cwd,
-        providerSnapshotManager,
-        daemonConfig: readDaemonConfig(),
+      const daemonConfig = readDaemonConfig();
+      const providerEntries = await providerSnapshotManager.listProviders({ cwd, wait: true });
+      // Snapshots follow Settings order. Resolve defaults per account so a shared model
+      // on the first account cannot hide the same model on a healthy fallback.
+      const candidates = hasConfiguredMetadataProviders(daemonConfig)
+        ? resolveStructuredGenerationProvidersFromEntries({ providerEntries, daemonConfig })
+        : providerEntries.flatMap((entry) =>
+            resolveStructuredGenerationProvidersFromEntries({ providerEntries: [entry] }),
+          );
+      const seen = new Set<string>();
+      const usage = options.readUsage();
+      const now = Date.now();
+      return candidates.filter(({ provider, model }) => {
+        if (seen.has(provider) || !agentManager.supportsToolLessLaunch(provider)) return false;
+        seen.add(provider);
+        const reading = usage?.providers.find((entry) => entry.providerId === provider);
+        if (reading?.status !== "available" || !reading.fetchedAt) return true;
+        const providerType = agentManager.resolveProviderType(provider);
+        const floor = daemonConfig.accountOrderMoves?.enabled
+          ? floorOf(daemonConfig.providers[provider])
+          : {};
+        const capacity = capacityOf(
+          {
+            providerType,
+            stop: null,
+            ...floor,
+            usage: {
+              fetchedAt: reading.fetchedAt,
+              windows: usageForLaunchModel(reading, providerType, model).windows,
+            },
+          },
+          now,
+        );
+        return capacity.kind !== "limited";
       });
-      return candidates.filter((entry) => agentManager.supportsToolLessLaunch(entry.provider));
     },
     runStructuredExtraction: ({ providers, prompt, signal }) =>
       generateStructuredAgentResponseWithFallback({
@@ -698,6 +712,10 @@ export function createProseQuestionExtractor(options: {
         schema: ProseQuestionExtractionSchema,
         schemaName: "ProseQuestionExtraction",
         maxRetries: 0,
+        checkAccountQuota: true,
+        // Allow one fallback after a rejection. Even a malformed answer spent the model call.
+        shouldFallback: (error, failedRuns) =>
+          failedRuns < 2 && !(error instanceof StructuredAgentResponseError),
         persistSession: false,
         lean: true,
         agentConfigOverrides: {
@@ -708,7 +726,7 @@ export function createProseQuestionExtractor(options: {
         prompt,
         signal,
         logger,
-        runner: limitToOneModelCall<StructuredRunner>(async (runOptions) => {
+        runner: async (runOptions) => {
           if (signal.aborted) {
             throw new Error("Prose question extraction aborted after timeout");
           }
@@ -722,7 +740,7 @@ export function createProseQuestionExtractor(options: {
           } finally {
             signal.removeEventListener("abort", onAbort);
           }
-        }),
+        },
       }),
     readOpenQuestions: async (agentId) => {
       const questions = await agentManager.readQuestions(agentId);

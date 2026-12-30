@@ -109,6 +109,10 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   schemaName?: string;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
+  /** Check live stops, holds and cached usage before starting each candidate. */
+  checkAccountQuota?: boolean;
+  /** Counts failed runs only. Skipped candidates do not spend the caller's attempt budget. */
+  shouldFallback?: (error: unknown, failedRuns: number) => boolean;
   /**
    * Runs an internal call on a Claude account without tools, project instructions or Claude
    * Code's system prompt. Only for calls whose prompt carries all their source material.
@@ -159,10 +163,16 @@ async function skippedCandidate(
   candidate: StructuredGenerationProvider,
   options: Pick<
     StructuredAgentGenerationWithFallbackOptions<unknown>,
-    "agentConfigOverrides" | "lean"
+    "agentConfigOverrides" | "lean" | "checkAccountQuota"
   >,
 ): Promise<StructuredGenerationAttempt | null> {
   const model = candidate.model ?? null;
+  if (options.checkAccountQuota) {
+    const quota = await manager.isAccountQuotaAllowed(candidate.provider, model);
+    if (!quota.allowed) {
+      return { provider: candidate.provider, model, available: false, error: quota.source };
+    }
+  }
   const availability = await manager.getProviderAvailability(candidate.provider);
   if (!availability.available) {
     return {
@@ -536,6 +546,23 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+function logFallbackSuccess(
+  options: StructuredAgentGenerationWithFallbackOptions<unknown>,
+  candidate: StructuredGenerationProvider,
+  priorAttempts: StructuredGenerationAttempt[],
+) {
+  if (priorAttempts.length === 0) return;
+  options.logger?.info(
+    {
+      provider: candidate.provider,
+      model: candidate.model,
+      schemaName: options.schemaName,
+      priorAttempts,
+    },
+    "Structured generation: succeeded after fallback",
+  );
+}
+
 export async function generateStructuredAgentResponseWithFallback<T>(
   options: StructuredAgentGenerationWithFallbackOptions<T>,
 ): Promise<T> {
@@ -552,15 +579,15 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     runner,
     lean,
     signal,
-    onSucceeded,
   } = options;
 
   const runStructured = runner ?? generateStructuredAgentResponse;
   const attempts: StructuredGenerationAttempt[] = [];
+  let failedRuns = 0;
 
   for (const candidate of providers) {
     signal?.throwIfAborted();
-    const skipped = await skippedCandidate(manager, candidate, { lean, agentConfigOverrides });
+    const skipped = await skippedCandidate(manager, candidate, options);
     if (skipped) {
       attempts.push(skipped);
       logger?.warn(
@@ -577,8 +604,9 @@ export async function generateStructuredAgentResponseWithFallback<T>(
 
     signal?.throwIfAborted();
 
+    let result: T;
     try {
-      const result = await runStructured({
+      result = await runStructured({
         manager,
         prompt,
         schema,
@@ -595,22 +623,10 @@ export async function generateStructuredAgentResponseWithFallback<T>(
           ...(candidate.thinkingOptionId ? { thinkingOptionId: candidate.thinkingOptionId } : {}),
         },
       });
-      if (attempts.length > 0) {
-        logger?.info(
-          {
-            provider: candidate.provider,
-            model: candidate.model,
-            schemaName,
-            priorAttempts: attempts,
-          },
-          "Structured generation: succeeded after fallback",
-        );
-      }
-      onSucceeded?.(candidate);
-      return result;
     } catch (error) {
       // An abort or unconfirmed close must stop fallback.
       if (signal?.aborted || error instanceof StructuredAgentCloseError) throw error;
+      failedRuns += 1;
       attempts.push({
         provider: candidate.provider,
         model: candidate.model ?? null,
@@ -621,7 +637,12 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         { err: error, provider: candidate.provider, model: candidate.model, schemaName },
         "Structured generation: provider failed",
       );
+      if (options.shouldFallback && !options.shouldFallback(error, failedRuns)) break;
+      continue;
     }
+    logFallbackSuccess(options, candidate, attempts);
+    options.onSucceeded?.(candidate);
+    return result;
   }
 
   throw new StructuredAgentFallbackError(attempts);

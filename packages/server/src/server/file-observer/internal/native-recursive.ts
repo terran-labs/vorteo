@@ -19,6 +19,14 @@ const OPTIONAL_AUDIT_MAX_DIRTY_MS = 8_000;
 const FULL_AUDIT_QUIET_MS = 30_000;
 const FULL_AUDIT_MIN_INTERVAL_MS = 30_000;
 const FULL_AUDIT_MAX_DIRTY_MS = 5 * 60_000;
+// Yield long reconciliation passes back to the event loop so WebSocket pings and RPCs
+// never stall behind tens of thousands of directory entries.
+const RECONCILE_YIELD_BUDGET_MS = 8;
+const RECONCILE_YIELD_CHECK_STRIDE = 256;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((done) => setImmediate(done));
+}
 
 interface DirectoryEntry {
   directories: Set<string>;
@@ -239,8 +247,10 @@ class NativeRecursiveBackend implements ObservationBackend {
         const next = await this.scanTree(this.host.root);
         if (!this.canCommit(generation)) return;
         if (emitDiff) {
-          this.queueDiff(next.files, this.files);
-          this.queueRemovedDirectories(next.directories, this.directories);
+          await this.queueDiff(next.files, this.files, generation);
+          if (!this.canCommit(generation)) return;
+          await this.queueRemovedDirectories(next.directories, this.directories, generation);
+          if (!this.canCommit(generation)) return;
         }
         this.replaceInventory(next);
         this.lastFullAuditAt = performance.now();
@@ -272,6 +282,8 @@ class NativeRecursiveBackend implements ObservationBackend {
     const directories = new Set<string>();
     const entries = new Map<string, DirectoryEntry>();
     const pending = [root];
+    let sliceStart = performance.now();
+    let processedSinceYield = 0;
     while (pending.length > 0 && this.host.isActive()) {
       const directory = pending.pop();
       if (!directory) continue;
@@ -299,8 +311,24 @@ class NativeRecursiveBackend implements ObservationBackend {
           files.add(path);
           this.assertWithinLimit(files.size + directories.size);
         }
+        processedSinceYield += 1;
+        if (
+          processedSinceYield >= RECONCILE_YIELD_CHECK_STRIDE &&
+          performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+        ) {
+          processedSinceYield = 0;
+          await yieldToEventLoop();
+          if (!this.host.isActive()) return { directories, entries, files };
+          sliceStart = performance.now();
+        }
       }
       entries.set(directory, entry);
+      if (performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS) {
+        processedSinceYield = 0;
+        await yieldToEventLoop();
+        if (!this.host.isActive()) return { directories, entries, files };
+        sliceStart = performance.now();
+      }
     }
     return { directories, entries, files };
   }
@@ -420,13 +448,31 @@ class NativeRecursiveBackend implements ObservationBackend {
     const inventory = await this.scanTree(directory);
     if (!this.canCommit(generation)) return;
     const previousFiles = new Set<string>();
+    const previousDirs: string[] = [];
+    let sliceStart = performance.now();
+    let seen = 0;
     for (const tracked of this.walkSubtree(directory)) {
+      previousDirs.push(tracked);
       const entry = this.entries.get(tracked);
       if (!entry) continue;
-      for (const file of entry.files) previousFiles.add(file);
+      for (const file of entry.files) {
+        previousFiles.add(file);
+        seen += 1;
+        if (
+          seen >= RECONCILE_YIELD_CHECK_STRIDE &&
+          performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+        ) {
+          seen = 0;
+          await yieldToEventLoop();
+          if (!this.canCommit(generation)) return;
+          sliceStart = performance.now();
+        }
+      }
     }
-    this.queueDiff(inventory.files, previousFiles);
-    this.queueRemovedDirectories(inventory.directories, this.walkSubtree(directory));
+    await this.queueDiff(inventory.files, previousFiles, generation);
+    if (!this.canCommit(generation)) return;
+    await this.queueRemovedDirectories(inventory.directories, previousDirs, generation);
+    if (!this.canCommit(generation)) return;
     this.removeSubtree(directory, false);
     // removeSubtree unlinks `directory` from its own parent's directories set
     // as part of tearing down the old subtree. Mirror reconcileUnknownSubtree
@@ -439,18 +485,60 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.mergeInventory(inventory, false);
   }
 
-  private queueDiff(nextFiles: Set<string>, previousFiles: Set<string>): void {
+  private async queueDiff(
+    nextFiles: Set<string>,
+    previousFiles: Set<string>,
+    generation: number,
+  ): Promise<void> {
+    let sliceStart = performance.now();
+    let count = 0;
     for (const path of nextFiles) {
       if (!previousFiles.has(path)) this.host.queueEvent("create", path);
+      count += 1;
+      if (
+        count >= RECONCILE_YIELD_CHECK_STRIDE &&
+        performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+      ) {
+        count = 0;
+        await yieldToEventLoop();
+        if (!this.canCommit(generation)) return;
+        sliceStart = performance.now();
+      }
     }
     for (const path of previousFiles) {
       if (!nextFiles.has(path)) this.host.queueEvent("delete", path);
+      count += 1;
+      if (
+        count >= RECONCILE_YIELD_CHECK_STRIDE &&
+        performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+      ) {
+        count = 0;
+        await yieldToEventLoop();
+        if (!this.canCommit(generation)) return;
+        sliceStart = performance.now();
+      }
     }
   }
 
-  private queueRemovedDirectories(next: Set<string>, previous: Iterable<string>): void {
+  private async queueRemovedDirectories(
+    next: Set<string>,
+    previous: Iterable<string>,
+    generation: number,
+  ): Promise<void> {
+    let sliceStart = performance.now();
+    let count = 0;
     for (const directory of previous) {
       if (!next.has(directory)) this.host.queueEvent("delete", directory);
+      count += 1;
+      if (
+        count >= RECONCILE_YIELD_CHECK_STRIDE &&
+        performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+      ) {
+        count = 0;
+        await yieldToEventLoop();
+        if (!this.canCommit(generation)) return;
+        sliceStart = performance.now();
+      }
     }
   }
 

@@ -16,7 +16,12 @@ test("only the Host-only install names Dev, and none asks for it", () => {
   assert.throws(() => currentInstallArgs("full"), /New installations have no Dev/);
 });
 
-for (const tag of ["release-26.11.103", "release-26.11.206", "release-26.12.1301"]) {
+for (const tag of [
+  "release-26.11.103",
+  "release-26.11.206",
+  "release-26.12.1301",
+  "release-26.12.2900",
+]) {
   for (const [scenario, expected] of [
     ["full", implicit],
     ["host-only", hostOnly],

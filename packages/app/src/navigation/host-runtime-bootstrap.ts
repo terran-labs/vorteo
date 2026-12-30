@@ -1,4 +1,5 @@
 import type { AppState } from "react-native";
+import { isWeb } from "@/constants/platform";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type {
   DaemonStartCondition,
@@ -252,13 +253,107 @@ export function resolveStartupRoute(input: ResolveStartupRouteInput): StartupRou
   return resolveReadyIndexStartupRoute(input);
 }
 
+const FOREGROUND_WAKE_COALESCE_MS = 50;
+
+export interface WebLifecycleEventTarget {
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+export interface WebLifecycleTargets {
+  window?: WebLifecycleEventTarget | null;
+  document?: (WebLifecycleEventTarget & { visibilityState?: string }) | null;
+  now?: () => number;
+  coalesceMs?: number;
+}
+
+function resolveWebWindow(
+  webTargets: WebLifecycleTargets | undefined,
+): WebLifecycleEventTarget | null {
+  if (webTargets !== undefined) return webTargets.window ?? null;
+  return isWeb && typeof window !== "undefined" ? window : null;
+}
+
+function resolveWebDocument(
+  webTargets: WebLifecycleTargets | undefined,
+): (WebLifecycleEventTarget & { visibilityState?: string }) | null {
+  if (webTargets !== undefined) return webTargets.document ?? null;
+  return isWeb && typeof document !== "undefined" ? document : null;
+}
+
 export function bindHostRuntimeAppState(
   store: { setAppVisible: (visible: boolean) => void },
   appState: Pick<typeof AppState, "currentState" | "addEventListener">,
+  webTargets?: WebLifecycleTargets,
 ): () => void {
+  const now = webTargets?.now ?? (() => Date.now());
+  const coalesceMs = webTargets?.coalesceMs ?? FOREGROUND_WAKE_COALESCE_MS;
+  let lastForegroundWakeAt: number | null = null;
+
+  const notifyForeground = () => {
+    const timestamp = now();
+    if (lastForegroundWakeAt !== null && timestamp - lastForegroundWakeAt < coalesceMs) {
+      return;
+    }
+    lastForegroundWakeAt = timestamp;
+    store.setAppVisible(true);
+  };
+
+  const notifyBackground = () => {
+    lastForegroundWakeAt = null;
+    store.setAppVisible(false);
+  };
+
   const subscription = appState.addEventListener("change", (state) => {
-    store.setAppVisible(state === "active");
+    if (state === "active") {
+      notifyForeground();
+    } else {
+      notifyBackground();
+    }
   });
+
+  const cleanups: Array<() => void> = [() => subscription.remove()];
+
+  const resolvedWindow = resolveWebWindow(webTargets);
+  const resolvedDocument = resolveWebDocument(webTargets);
+
+  const isDocumentHidden = () => resolvedDocument?.visibilityState === "hidden";
+
+  if (resolvedDocument && typeof resolvedDocument.addEventListener === "function") {
+    const onVisibilityChange = () => {
+      if (resolvedDocument.visibilityState === "hidden") {
+        notifyBackground();
+      } else {
+        notifyForeground();
+      }
+    };
+    const onResume = () => {
+      if (!isDocumentHidden()) notifyForeground();
+    };
+    resolvedDocument.addEventListener("visibilitychange", onVisibilityChange);
+    resolvedDocument.addEventListener("resume", onResume);
+    cleanups.push(() => {
+      resolvedDocument.removeEventListener("visibilitychange", onVisibilityChange);
+      resolvedDocument.removeEventListener("resume", onResume);
+    });
+  }
+
+  if (resolvedWindow && typeof resolvedWindow.addEventListener === "function") {
+    const onWindowWake = () => {
+      if (!isDocumentHidden()) notifyForeground();
+    };
+    resolvedWindow.addEventListener("pageshow", onWindowWake);
+    resolvedWindow.addEventListener("focus", onWindowWake);
+    resolvedWindow.addEventListener("online", onWindowWake);
+    cleanups.push(() => {
+      resolvedWindow.removeEventListener("pageshow", onWindowWake);
+      resolvedWindow.removeEventListener("focus", onWindowWake);
+      resolvedWindow.removeEventListener("online", onWindowWake);
+    });
+  }
+
   store.setAppVisible(appState.currentState === "active");
-  return () => subscription.remove();
+  return () => {
+    for (const cleanup of cleanups) cleanup();
+  };
 }

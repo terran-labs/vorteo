@@ -503,6 +503,7 @@ export const SETTINGS_SECTION_SLUGS = [
   "voice",
   "nodes",
   "projects",
+  "sharing",
   "tools",
   "appearance",
   "chat",

@@ -2,9 +2,11 @@ import { Redirect, useLocalSearchParams } from "expo-router";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { PageLayout } from "@/components/page-layout";
-import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import SettingsScreen from "@/screens/settings-screen";
+import {
+  LazyHostVoicePage as HostVoicePage,
+  LazySettingsScreen as SettingsScreen,
+} from "@/screens/settings-screen-lazy";
 import { buildSettingsSectionRoute, normalizeHostSectionSlug } from "@/utils/host-routes";
 
 /**

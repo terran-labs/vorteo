@@ -9,6 +9,7 @@ import {
   type LightboxImage,
   type ImageLightboxSource,
 } from "@/components/attachment-lightbox";
+import { LinkedText } from "@/components/ui/linked-text";
 import { PublishedImages } from "./published-images.web";
 import { useArtifactLinkOpener } from "./artifact-link-context";
 import { ArtifactLinkProvider } from "./inline-artifact";
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   markSeen: vi.fn(),
   split: vi.fn(),
   direct: true,
+  baseUrl: "https://host.example",
 }));
 
 vi.mock("./model", async (importOriginal) => {
@@ -63,7 +65,7 @@ vi.mock("@/runtime/host-runtime", () => {
   };
 });
 vi.mock("@/stores/download-store", () => ({
-  resolveDaemonDownloadTarget: () => (mocks.direct ? { baseUrl: "https://host.example" } : null),
+  resolveDaemonDownloadTarget: () => (mocks.direct ? { baseUrl: mocks.baseUrl } : null),
 }));
 vi.mock("@/stores/session-store", () => {
   const state = {
@@ -176,6 +178,140 @@ it("resolves a newly published version on the first tap and rejects a removed ve
   }
 });
 
+const LIGHTBOX_METRICS = {
+  frame: { x: 0, y: 0, width: 1280, height: 800 },
+  insets: { top: 0, left: 0, bottom: 0, right: 0 },
+};
+
+it("opens image vorteo-artifact links in a variantSet without CancelledError under concurrent invalidations or rapid clicks", async () => {
+  mocks.direct = true;
+  mocks.baseUrl = "fixture";
+  mocks.error.mockClear();
+  mocks.markSeen.mockClear();
+  mocks.open.mockClear();
+  mocks.list.mockReset();
+
+  const variantAId = "OJJ2jV9WqjXVQO2VIdrrVzsQ";
+  const variantBId = "OZQZXCivvGrij8dhH24hxhuP";
+  const createdAt = new Date().toISOString();
+  const variantA = {
+    id: variantAId,
+    lineage: "hero-card-1080p",
+    number: 1,
+    title: "Hero Card (1080p)",
+    kind: "image" as const,
+    createdAt,
+    agentId: "thread",
+    workspaceId: "wks_hero",
+    entry: "hero-1080p.png",
+    sizeBytes: 2_500_000,
+    hasThumbnail: true,
+    variantSetId: "set_hero",
+    variantLabel: "1080p",
+    rating: null,
+    approved: false,
+    annotations: [],
+  };
+  const variantB = {
+    ...variantA,
+    id: variantBId,
+    lineage: "hero-card-4k",
+    title: "Hero Card (4K)",
+    entry: "hero-4k.png",
+    sizeBytes: 9_500_000,
+    variantLabel: "4K",
+  };
+  const gallery = {
+    revision: 10,
+    versions: [variantA, variantB],
+    variantSets: [
+      {
+        id: "set_hero",
+        title: "Hero Card",
+        versionIds: [variantAId, variantBId],
+        winnerVersionId: null,
+        reason: null,
+        pickedAt: null,
+      },
+    ],
+  };
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = previewsQueryKey("server", "thread");
+  client.setQueryData(key, gallery);
+  // Let the initial mount fetch finish cleanly with the cached gallery before clicking.
+  mocks.list.mockResolvedValue(gallery);
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    root.render(
+      <SafeAreaProvider initialMetrics={LIGHTBOX_METRICS}>
+        <QueryClientProvider client={client}>
+          <ArtifactLinkProvider serverId="server" agentId="thread">
+            <LinkedText>{`[Hero Card 1080p](vorteo-artifact:${variantAId}) and [Hero Card 4K](vorteo-artifact:${variantBId})`}</LinkedText>
+          </ArtifactLinkProvider>
+        </QueryClientProvider>
+      </SafeAreaProvider>,
+    );
+    await vi.waitFor(() => expect(mocks.list).toHaveBeenCalled());
+
+    // Queue controlled listPreviews responses while triggering concurrent cache invalidations
+    // that previously cancelled observer.refetch({ throwOnError: true }) with CancelledError.
+    const pending: Array<(value: typeof gallery) => void> = [];
+    mocks.list.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+
+    const linkA = page.getByText("Hero Card 1080p", { exact: true });
+    await linkA.click();
+    await Promise.resolve();
+    void client.invalidateQueries({ queryKey: key });
+    await Promise.resolve();
+    void client.invalidateQueries({ queryKey: key });
+    await Promise.resolve();
+    for (const resolve of pending.splice(0)) {
+      resolve({ ...gallery, revision: 11 });
+    }
+
+    const canvas = page.getByTestId("attachment-lightbox-canvas");
+    await expect.element(canvas).toBeVisible();
+    expect(canvas.element().querySelector("img")?.getAttribute("src")).toContain(variantAId);
+    expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.markSeen).toHaveBeenCalledWith(variantAId);
+    expect(mocks.open).not.toHaveBeenCalled();
+
+    await page.getByTestId("attachment-lightbox-close").click();
+    await expect.element(canvas).not.toBeInTheDocument();
+
+    // Rapid clicks across two variants in the same set: out-of-order resolution should keep
+    // the latest click and never surface CancelledError.
+    const linkB = page.getByText("Hero Card 4K", { exact: true });
+    await linkA.click();
+    await Promise.resolve();
+    await linkB.click();
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(2));
+    const firstResolve = pending.shift()!;
+    const secondResolve = pending.shift()!;
+    secondResolve({ ...gallery, revision: 12 });
+    await expect.element(canvas).toBeVisible();
+    expect(canvas.element().querySelector("img")?.getAttribute("src")).toContain(variantBId);
+    firstResolve({ ...gallery, revision: 12 });
+    await Promise.resolve();
+    expect(canvas.element().querySelector("img")?.getAttribute("src")).toContain(variantBId);
+    expect(mocks.error).not.toHaveBeenCalled();
+  } finally {
+    mocks.baseUrl = "https://host.example";
+    root.unmount();
+    container.remove();
+    client.clear();
+  }
+});
+
 function webFixture() {
   const newest = {
     id: versionId,
@@ -199,6 +335,7 @@ function webFixture() {
     pendingKind: undefined,
     act: vi.fn(),
     openInBrowser: vi.fn(),
+    fetchGallery: vi.fn(),
   };
   const close = vi.fn();
   const root = createRoot(document.createElement("div"));

@@ -68,11 +68,19 @@ describe("the Pinned section by place", () => {
   });
 
   it("follows the order the owner dragged, whatever else that order lists", () => {
-    const savedOrder = ["folder:loose", "host:elsewhere", "folder:kitchen", "folder:garden"];
-    expect(groupsOf({ savedOrder }).map((group) => group.place)).toEqual([
-      "loose",
-      "kitchen",
-      "garden",
+    const savedOrder = [
+      "folder:loose",
+      "host:elsewhere",
+      "folder:kitchen",
+      "folder:garden",
+      "thread:host:kitchen-tiles",
+      "thread:host:kitchen-plan",
+    ];
+    const groups = groupsOf({ savedOrder });
+    expect(groups.map((group) => group.place)).toEqual(["loose", "kitchen", "garden"]);
+    expect(groups.find((group) => group.place === "kitchen")?.threads).toEqual([
+      "kitchen-tiles",
+      "kitchen-plan",
     ]);
   });
 

@@ -86,17 +86,86 @@ function useTooltipContext(componentName: string): TooltipContextValue {
 // Track the last input modality on web so TooltipTrigger can ignore focus
 // events that weren't keyboard-driven. Native has no equivalent scenario.
 let lastInputWasKeyboard = false;
+// When a click swaps or remounts a button directly under a stationary pointer
+// (for example, collapsing or expanding the sidebar swaps the toggle button at
+// the same coordinates), browsers synthesize a fresh pointerenter on the new
+// button. Suppress hover-opening at that click spot until the pointer moves.
+const CLICK_HOVER_MOVE_THRESHOLD_PX = 4;
+let suppressedHoverOrigin: { x: number; y: number } | null = null;
+
+function readClientCoords(event: unknown): { x: number; y: number } | null {
+  if (!event || typeof event !== "object") return null;
+  const native = Reflect.get(event, "nativeEvent");
+  const source = native && typeof native === "object" ? native : event;
+  const x = Reflect.get(source, "clientX");
+  const y = Reflect.get(source, "clientY");
+  if (typeof x !== "number" || typeof y !== "number") return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+function movedPastClickOrigin(
+  origin: { x: number; y: number },
+  coords: { x: number; y: number },
+): boolean {
+  return Math.hypot(coords.x - origin.x, coords.y - origin.y) > CLICK_HOVER_MOVE_THRESHOLD_PX;
+}
+
+function recordSuppressedHoverOrigin(event: unknown): void {
+  const coords = readClientCoords(event);
+  if (!coords) return;
+  if (coords.x === 0 && coords.y === 0) return;
+  suppressedHoverOrigin = coords;
+}
+
+function maybeClearSuppressedHoverOrigin(event: unknown): void {
+  if (!suppressedHoverOrigin) return;
+  const coords = readClientCoords(event);
+  if (coords && movedPastClickOrigin(suppressedHoverOrigin, coords)) {
+    suppressedHoverOrigin = null;
+  }
+}
+
+function isSuppressedPostClickHover(event: unknown): boolean {
+  if (!suppressedHoverOrigin) return false;
+  const coords = readClientCoords(event);
+  if (!coords) return true;
+  if (movedPastClickOrigin(suppressedHoverOrigin, coords)) {
+    suppressedHoverOrigin = null;
+    return false;
+  }
+  return true;
+}
+
+function isPointInsideElement(element: HTMLElement, coords: { x: number; y: number }): boolean {
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const pad = 2;
+  return (
+    coords.x >= rect.left - pad &&
+    coords.x <= rect.right + pad &&
+    coords.y >= rect.top - pad &&
+    coords.y <= rect.bottom + pad
+  );
+}
+
 if (isWeb && typeof window !== "undefined") {
   const markKeyboard = () => {
     lastInputWasKeyboard = true;
   };
-  const markPointer = () => {
+  const markPointer = (event: Event) => {
     lastInputWasKeyboard = false;
+    if (isHoverPointer(event)) recordSuppressedHoverOrigin(event);
+  };
+  const handleGlobalMove = (event: Event) => {
+    if (isHoverPointer(event)) maybeClearSuppressedHoverOrigin(event);
   };
   window.addEventListener("keydown", markKeyboard, true);
   window.addEventListener("mousedown", markPointer, true);
   window.addEventListener("pointerdown", markPointer, true);
   window.addEventListener("touchstart", markPointer, true);
+  window.addEventListener("pointermove", handleGlobalMove, true);
+  window.addEventListener("mousemove", handleGlobalMove, true);
 }
 
 function shouldOpenOnFocus(): boolean {
@@ -333,7 +402,7 @@ export function Tooltip({
   }, [active, isOpen, setIsOpen]);
 
   useEffect(() => {
-    if (!isWeb || !useTouchInteraction || !enabled || !isOpen) return;
+    if (!isWeb || !enabled || !isOpen) return;
     const dismissOutside = (event: PointerEvent) => {
       const trigger: unknown = triggerRef.current;
       if (
@@ -346,7 +415,7 @@ export function Tooltip({
     };
     document.addEventListener("pointerdown", dismissOutside, true);
     return () => document.removeEventListener("pointerdown", dismissOutside, true);
-  }, [useTouchInteraction, enabled, isOpen, setIsOpen]);
+  }, [enabled, isOpen, setIsOpen]);
 
   const value = useMemo<TooltipContextValue>(
     () => ({
@@ -459,11 +528,41 @@ export function TooltipTrigger({
     stopDismissalRef.current = () => document.removeEventListener("pointermove", handleMove, true);
   }, [ctx.triggerRef, endDismissal]);
   useEffect(() => endDismissal, [endDismissal]);
+  useEffect(() => {
+    if (!isWeb || !ctx.open || !ctx.enabled) return undefined;
+    // Browsers on touch-capable devices paired with a trackpad/mouse can drop pointerleave
+    // after layout shifts or fast moves. Close any non-touch-tapped tooltip as soon as a
+    // hover pointer moves outside the trigger, or when the window loses visibility/focus.
+    const handleMoveOutside = (event: Event) => {
+      if (touchPressedRef.current) return;
+      if (!isHoverPointer(event)) return;
+      const trigger: unknown = ctx.triggerRef.current;
+      if (!(trigger instanceof HTMLElement)) return;
+      if (event.target instanceof Node && trigger.contains(event.target)) return;
+      const coords = readClientCoords(event);
+      if (coords && isPointInsideElement(trigger, coords)) return;
+      close();
+    };
+    const handleVisibility = () => {
+      if (document.hidden) close();
+    };
+    document.addEventListener("pointermove", handleMoveOutside, true);
+    document.addEventListener("mousemove", handleMoveOutside, true);
+    window.addEventListener("blur", close);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      document.removeEventListener("pointermove", handleMoveOutside, true);
+      document.removeEventListener("mousemove", handleMoveOutside, true);
+      window.removeEventListener("blur", close);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [close, ctx.enabled, ctx.open, ctx.triggerRef]);
+
   const handleHoverIn = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverIn)) onHoverIn(e);
       const hovering = ctx.interactive ? !ctx.touch || isHoverPointer(e) : isMousePointer(e);
-      if (hovering && !stopDismissalRef.current) {
+      if (hovering && !stopDismissalRef.current && !isSuppressedPostClickHover(e)) {
         openedByHoverRef.current = true;
         scheduleOpen();
       }
@@ -474,10 +573,11 @@ export function TooltipTrigger({
   const handleHoverOut = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverOut)) onHoverOut(e);
+      const wasHoverOpened = openedByHoverRef.current;
       openedByHoverRef.current = false;
       endDismissal();
       const left = touchPressedRef.current ? isMousePointer(e) : isHoverPointer(e);
-      if (!ctx.touch || left) close();
+      if (!ctx.touch || wasHoverOpened || left) close();
     },
     [onHoverOut, close, ctx.touch, endDismissal],
   );
@@ -505,7 +605,10 @@ export function TooltipTrigger({
     (e: unknown) => {
       if (isCallable(onPress)) onPress(e);
       const dismisses = !ctx.interactive || disabled || !ctx.openOnPress;
-      if (dismisses && openedByHoverRef.current) dismissUntilLeave();
+      if (dismisses) {
+        recordSuppressedHoverOrigin(e);
+        if (openedByHoverRef.current) dismissUntilLeave();
+      }
       if (!ctx.interactive || disabled) {
         // A press dismisses the label even if the hover delay hasn't elapsed.
         if (ctx.open) close();

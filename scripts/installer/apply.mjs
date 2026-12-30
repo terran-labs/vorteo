@@ -7,7 +7,11 @@ import path from "node:path";
 import { installCommand } from "./command.mjs";
 import { describeServices, localOrigins } from "./coordinator-config.mjs";
 import { JOURNAL, assertGateMigrationSupported } from "./detect.mjs";
-import { buildRelease, serveRouteTarget } from "./host-installation.mjs";
+import {
+  assertSessionHostReleaseSupported,
+  buildRelease,
+  serveRouteTarget,
+} from "./host-installation.mjs";
 import { refreshInstalledCompanions } from "../lib/refresh-installed-companions.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
 import { excludeFromTimeMachine } from "../lib/time-machine-exclusions.mjs";
@@ -549,6 +553,11 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
       throw new Error(
         "The target Host release does not support the current Dev participation setting.",
       );
+    assertSessionHostReleaseSupported({
+      coordinatorService: plan.services.coordinator,
+      manager,
+      release,
+    });
     if (buildOnly) {
       report({
         status: "succeeded",

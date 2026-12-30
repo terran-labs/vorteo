@@ -1,4 +1,54 @@
-import { highlightCode, type HighlightToken } from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight";
+import { getLoadedHighlightModule } from "@/utils/highlight-loader";
+
+// Keep extension support checks free of parser imports so callers like diff-highlight
+// never pull the 20+ Lezer language grammars into the startup web bundle.
+const SUPPORTED_HIGHLIGHT_EXTENSIONS = new Set([
+  "js",
+  "jsx",
+  "ts",
+  "tsx",
+  "mjs",
+  "cjs",
+  "c",
+  "h",
+  "cc",
+  "cpp",
+  "cxx",
+  "hpp",
+  "hxx",
+  "m",
+  "mm",
+  "json",
+  "css",
+  "scss",
+  "html",
+  "htm",
+  "svelte",
+  "astro",
+  "vue",
+  "xml",
+  "java",
+  "py",
+  "go",
+  "php",
+  "yaml",
+  "yml",
+  "rs",
+  "swift",
+  "dart",
+  "cs",
+  "nix",
+  "ex",
+  "exs",
+  "md",
+  "mdx",
+]);
+
+export function isHighlightLanguageSupported(filename: string): boolean {
+  const ext = extensionFromPath(filename);
+  return ext !== null && SUPPORTED_HIGHLIGHT_EXTENSIONS.has(ext);
+}
 
 // Shared, theme-independent tokenization + cache for syntax highlighting.
 // Used by markdown code blocks, file preview, and tool-call detail blocks
@@ -53,9 +103,11 @@ export function tokenizeToLines(code: string, ext: string | null): HighlightToke
   const cacheKey = `${ext}:${code}`;
   const cached = tokenizationCache.get(cacheKey);
   if (cached) return cached;
+  const highlightModule = getLoadedHighlightModule();
+  if (!highlightModule) return null;
   let lines: HighlightToken[][];
   try {
-    lines = highlightCode(code, `x.${ext}`);
+    lines = highlightModule.highlightCode(code, `x.${ext}`);
   } catch {
     return null;
   }

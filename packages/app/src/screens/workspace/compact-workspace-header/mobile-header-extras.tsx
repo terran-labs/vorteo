@@ -59,7 +59,7 @@ export const MobileHeaderQuickActions = memo(function MobileHeaderQuickActions()
   const { t } = useTranslation();
   const docked = useIsDockedChrome();
   const tooNarrow = useIsRawWindowNarrowerThan(MOBILE_HEADER_QUICK_ACTIONS_MIN_WIDTH);
-  const { count: openCount } = useGlobalQuestionsSummary();
+  const { count: openCount, state: questionsState } = useGlobalQuestionsSummary();
 
   const handleOpenSearch = useCallback(() => {
     useKeyboardShortcutsStore.getState().setCommandCenterOpen(true);
@@ -101,6 +101,7 @@ export const MobileHeaderQuickActions = memo(function MobileHeaderQuickActions()
           <ThemedQuestionsBubble
             count={openCount}
             size={glyphSize + 2}
+            state={questionsState}
             uniProps={mutedIconColorMapping}
           />
         ) : (

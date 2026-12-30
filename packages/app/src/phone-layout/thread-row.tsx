@@ -18,6 +18,7 @@ import { openQuestionCount } from "@/open-questions/model";
 import { groupByLineage, scopeVersions } from "@/previews/model";
 import { useArtifactReview } from "@/previews/use-artifact-review";
 import { usePreviewsGallery, usePreviewsSupported } from "@/previews/use-previews";
+import { effectiveHostFeatures } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import { usePanelStore } from "@/stores/panel-store";
 import type { SupportingCardKind } from "@/stores/panel-store/state";
@@ -69,13 +70,13 @@ function useThreadArtifactCounts(serverId: string, agentId: string) {
 export function usePhoneThreadSignals(serverId: string, agentId: string): PhoneThreadSignals {
   const questions = useSessionStore((state) => {
     const session = state.sessions[serverId];
-    if (session?.serverInfo?.features?.agentQuestions !== true) return undefined;
+    if (effectiveHostFeatures(session)?.agentQuestions !== true) return undefined;
     const agent = session.agentDetails.get(agentId) ?? session.agents.get(agentId);
     return agent?.questions;
   });
   const tasks = useSessionStore((state) => {
     const session = state.sessions[serverId];
-    if (session?.serverInfo?.features?.agentTaskSnapshots) {
+    if (effectiveHostFeatures(session)?.agentTaskSnapshots) {
       return session.agents.get(agentId)?.tasks;
     }
     // COMPAT (2026-10): older daemons expose checklists only through loaded timeline events.
@@ -87,7 +88,7 @@ export function usePhoneThreadSignals(serverId: string, agentId: string): PhoneT
   );
   const hasJournal = useSessionStore((state) => {
     const session = state.sessions[serverId];
-    if (session?.serverInfo?.features?.agentJournal !== true) return false;
+    if (effectiveHostFeatures(session)?.agentJournal !== true) return false;
     const agent = session.agentDetails.get(agentId) ?? session.agents.get(agentId);
     return Boolean(agent?.journal?.length);
   });

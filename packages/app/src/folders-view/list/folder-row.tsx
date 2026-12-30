@@ -5,7 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
-import { sidebarIndent, sidebarIndentStyle } from "@/components/sidebar/indent";
+import { SIDEBAR_ROW_INSET, sidebarIndent, sidebarIndentStyle } from "@/components/sidebar/indent";
 import {
   SidebarFolderIcon,
   SidebarLeadingSlot,
@@ -339,6 +339,7 @@ export function FolderRow({
         folderId={folder.id}
         collapsed={collapsed}
         depth={depth}
+        docked={docked}
         onPress={onToggle}
       />
     ) : null;
@@ -536,12 +537,14 @@ function FolderArrow({
   folderId,
   collapsed,
   depth,
+  docked,
   onPress,
 }: {
   name: string;
   folderId: string;
   collapsed: boolean;
   depth: number;
+  docked: boolean;
   onPress: () => void;
 }) {
   const { t } = useTranslation();
@@ -552,12 +555,13 @@ function FolderArrow({
     () => [
       styles.arrow,
       inlineUnistylesStyle({
-        // Never past the row's edge, which would cut the target.
-        left: Math.max(0, sidebarIndent(depth) - target.before),
+        // Floating rows are already shifted right by their marginLeft indent; docked rows mount
+        // the arrow beside the indented button inside an unshifted wrapper.
+        left: Math.max(0, (docked ? sidebarIndent(depth) : SIDEBAR_ROW_INSET) - target.before),
         width: target.width,
       }),
     ],
-    [depth, target],
+    [depth, docked, target],
   );
   return (
     <PressHighlight

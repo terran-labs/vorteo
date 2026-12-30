@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert } from "lucide-react-native";
+import { Archive, CircleAlert } from "lucide-react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { StatusMark } from "@/components/status-mark";
@@ -42,7 +42,10 @@ import {
 } from "./factory-card-model";
 
 const ThemedCircleAlert = withUnistyles(CircleAlert);
+const ThemedArchive = withUnistyles(Archive);
 const dangerColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
+const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const archiveIcon = <ThemedArchive size={14} uniProps={mutedColor} />;
 
 /** A runner's issue; issues merged from several Factories carry their host and project tag. */
 export type RunnerIssue = FactoryQueueIssue & { serverId?: string; tag?: string };
@@ -114,7 +117,11 @@ export function FactoryIdleWorkspaces({
   const menu = useMemo(
     () =>
       finished.length > 0 ? (
-        <ContextMenuItem onSelect={archiveFinished} testID="factory-card-idle-archive">
+        <ContextMenuItem
+          leading={archiveIcon}
+          onSelect={archiveFinished}
+          testID="factory-card-idle-archive"
+        >
           {t("sidebar.factoryCard.archiveFinished")}
         </ContextMenuItem>
       ) : undefined,

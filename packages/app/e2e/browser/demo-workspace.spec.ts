@@ -95,31 +95,18 @@ test("opens a populated demo without connecting to a real host", async ({ page }
   await page.getByTestId("sidebar-collapse").click();
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(50);
   await expect(page.getByTestId("compact-project-rail")).toBeVisible();
-  const railProject = page
-    .getByTestId("compact-project-rail")
-    .getByRole("button", { name: /^Atlas,/ });
-  await page.keyboard.press("Tab");
-  await railProject.focus();
-  const railHelp = page.getByTestId("project-rail-preview");
-  await expect(railHelp).toBeVisible();
-  await expect(railHelp).toContainText("Atlas");
+  await expect(page.locator('[data-testid^="project-rail-"]')).toHaveCount(0);
+  const railThreads = page.getByTestId("sidebar-rail-threads");
+  await railThreads.click();
+  const threadsPanel = page.getByTestId("sidebar-rail-threads-panel");
+  await expect(threadsPanel).toBeVisible();
+  await expect(threadsPanel).toContainText("Atlas");
   await expect(
-    railHelp.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0"),
+    threadsPanel.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0"),
   ).toBeVisible();
-  await page.keyboard.press("ArrowRight");
-  await expect(
-    railHelp.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0"),
-  ).toBeFocused();
-  await page.mouse.move(900, 800);
-  await page.waitForTimeout(350);
-  await expect(railHelp).toBeVisible();
-  // The focused row's workspace card closes first, as in the compact rail flyout test below.
-  await expect(page.getByTestId("workspace-hover-card")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("workspace-hover-card")).toBeHidden();
-  await page.keyboard.press("Escape");
-  await expect(railHelp).toHaveCount(0);
-  await expect(railProject).toBeFocused();
+  await expect(threadsPanel).toHaveCount(0);
+  await expect(railThreads).toBeFocused();
   await page.reload();
   await expect(page.getByTestId("compact-project-rail")).toBeVisible();
   await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
@@ -506,22 +493,21 @@ test("sidebar drags into a compact rail with persistent controls and interactive
     expect(box.y).toBeGreaterThan(previous);
     previous = box.y;
   }
-  const project = page.locator('[data-testid^="project-rail-"]').first();
+  const threadsTrigger = page.getByTestId("sidebar-rail-threads");
   const rail = page.getByTestId("compact-project-rail");
-  const projectBounds = (await project.boundingBox())!;
-  expect(projectBounds.y).toBeGreaterThan(previous);
+  const threadsBounds = (await threadsTrigger.boundingBox())!;
+  expect(threadsBounds.y).toBeGreaterThan(previous);
   const menuBounds = (await page.getByTestId("sidebar-footer-overflow").boundingBox())!;
-  expect(menuBounds.y).toBeGreaterThan(projectBounds.y);
+  expect(menuBounds.y).toBeGreaterThan(threadsBounds.y);
   await expect(rail.getByRole("button", { name: "Add project", exact: true })).toHaveCount(0);
   await expect(rail.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
   await page.getByTestId("sidebar-footer-overflow").click();
   await expect(page.getByRole("menuitem").first()).toHaveText("Settings");
   await closeMenuWithEscape(page);
 
-  await project.click();
-  const preview = page.getByTestId("project-rail-preview");
+  await threadsTrigger.click();
+  const preview = page.getByTestId("sidebar-rail-threads-panel");
   await expect(preview).toBeVisible();
-  await expect.poll(async () => (await preview.boundingBox())!.height).toBeLessThan(300);
   const previewRow = preview.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0");
   await expect(previewRow.locator('[data-testid^="workspace-status-indicator-"]')).toBeVisible();
   await expect(previewRow.getByTestId("sidebar-trailing-rail")).toBeVisible();
@@ -556,7 +542,7 @@ test("sidebar drags into a compact rail with persistent controls and interactive
     .toBe(before);
 });
 
-test("compact rail's flyout opens a workspace and its Show in sidebar expands the folder sidebar", async ({
+test("compact rail's Threads popover opens a workspace and its Show threads in sidebar expands the folder sidebar", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
@@ -564,59 +550,54 @@ test("compact rail's flyout opens a workspace and its Show in sidebar expands th
   const sidebar = page.getByTestId("floating-sidebar");
   await page.getByTestId("sidebar-collapse").click();
   await expect(page.getByTestId("compact-project-rail")).toBeVisible();
+  await expect(page.locator('[data-testid^="project-rail-"]')).toHaveCount(0);
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(50);
 
-  const railProject = page
-    .getByTestId("compact-project-rail")
-    .getByRole("button", { name: /^Atlas,/ });
-  await railProject.hover();
-  const preview = page.getByTestId("project-rail-preview");
-  await expect(preview).toBeVisible();
-  await railProject.focus();
-  await expect(railProject).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  await expect(
-    preview.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0"),
-  ).toBeFocused();
-  await page.mouse.move(900, 800);
-  await page.waitForTimeout(350);
-  await expect(preview).toBeVisible();
+  const railThreads = page.getByTestId("sidebar-rail-threads");
+  await railThreads.click();
+  const panel = page.getByTestId("sidebar-rail-threads-panel");
+  await expect(panel).toBeVisible();
+  const workspaceRow = panel.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0");
+  await expect(workspaceRow).toBeVisible();
+  await workspaceRow.focus();
+  await expect(workspaceRow).toBeFocused();
   const workspaceCard = page.getByTestId("workspace-hover-card");
   await expect(workspaceCard).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(workspaceCard).toBeHidden();
-  await expect(preview).toBeVisible();
+  await expect(panel).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(preview).toHaveCount(0);
-  await expect(railProject).toBeFocused();
-  await railProject.hover();
-  await expect(preview).toBeVisible();
-  const projectRow = preview.locator('[data-testid^="sidebar-project-row-"]').first();
+  await expect(panel).toHaveCount(0);
+  await expect(railThreads).toBeFocused();
+  await railThreads.click();
+  await expect(panel).toBeVisible();
+  const projectRow = panel.locator('[data-testid^="sidebar-project-row-"]').first();
   await projectRow.hover();
-  await expect(preview.locator('[data-testid^="sidebar-project-focus-"]')).toBeVisible();
-  const showInSidebar = preview.getByTestId("project-rail-show-in-sidebar");
+  await expect(panel.locator('[data-testid^="sidebar-project-focus-"]').first()).toBeVisible();
+  const showInSidebar = panel.getByTestId("sidebar-rail-threads-show-in-sidebar");
   await showInSidebar.hover();
   await showInSidebar.click();
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
   // The expanded sidebar is the folder sidebar; the Project's thread is listed in its folder.
-  // Focus on the Project is checked in the next test.
   await expect(page.getByTestId("sidebar-workspace-thread-demo-agent-0")).toBeVisible();
 });
 
-test("folder sidebar: Show in sidebar focuses the Project", async ({ page }) => {
+test("folder sidebar: Focus from the collapsed Threads popover focuses the Project", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
   await page.getByTestId("sidebar-collapse").click();
-  const railProject = page
-    .getByTestId("compact-project-rail")
-    .getByRole("button", { name: /^Atlas,/ });
-  await railProject.hover();
-  const preview = page.getByTestId("project-rail-preview");
-  await expect(preview).toBeVisible();
-  await preview.locator('[data-testid^="sidebar-project-row-"]').first().hover();
-  const showInSidebar = preview.getByTestId("project-rail-show-in-sidebar");
-  await showInSidebar.hover();
-  await showInSidebar.click();
+  const railThreads = page.getByTestId("sidebar-rail-threads");
+  await railThreads.click();
+  const panel = page.getByTestId("sidebar-rail-threads-panel");
+  await expect(panel).toBeVisible();
+  const atlasRow = panel
+    .locator('[data-testid^="sidebar-project-row-"]')
+    .filter({ hasText: "Atlas" })
+    .first();
+  await atlasRow.hover();
+  await panel.locator('[data-testid^="sidebar-project-focus-"]').first().click();
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-focus-breadcrumb")).toBeVisible();
   await expect(page.getByTestId("sidebar-focus-current")).toHaveText("Atlas");
@@ -638,9 +619,7 @@ test("folder sidebar: Show in sidebar focuses the Project", async ({ page }) => 
 
 test.describe("touch project rail", () => {
   test.use({ hasTouch: true });
-  test("keeps project previews and rail navigation usable without hover", async ({
-    page,
-  }, info) => {
+  test("keeps Threads popover and rail navigation usable without hover", async ({ page }, info) => {
     await page.setViewportSize({ width: 1400, height: 1000 });
     await page.goto("/?demo=1");
     await page.getByTestId("sidebar-collapse").click();
@@ -648,6 +627,7 @@ test.describe("touch project rail", () => {
     for (const id of [
       "sidebar-expand",
       "sidebar-search",
+      "sidebar-rail-threads",
       "sidebar-footer-overflow",
       "sidebar-schedules",
       "sidebar-sessions",
@@ -656,12 +636,12 @@ test.describe("touch project rail", () => {
       expect(box.width).toBeGreaterThanOrEqual(44);
       expect(box.height).toBeGreaterThanOrEqual(44);
     }
-    await page.locator('[data-testid^="project-rail-"]').first().tap();
-    const preview = page.getByTestId("project-rail-preview");
-    await expect(preview).toBeVisible();
-    await page.screenshot({ path: info.outputPath("touch-project-preview.png") });
-    await preview.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0").tap();
-    await expect(preview).toHaveCount(0);
+    await page.getByTestId("sidebar-rail-threads").tap();
+    const panel = page.getByTestId("sidebar-rail-threads-panel");
+    await expect(panel).toBeVisible();
+    await page.screenshot({ path: info.outputPath("touch-threads-popover.png") });
+    await panel.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0").tap();
+    await expect(panel).toHaveCount(0);
     await expect(page.getByText("Changes ready for review", { exact: true })).toBeVisible();
   });
 });

@@ -420,7 +420,25 @@ import type { DaemonWebSocketRuntimeDiagnosticSnapshot } from "./session/daemon/
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
 import type { ServicePrincipal } from "@getpaseo/protocol/messages";
 import { ServicePrincipalError } from "./authorization/service-principals.js";
-import { sessionRestrictionsFor } from "./authorization/service-restrictions.js";
+import {
+  isSharingRestrictedPrincipal,
+  sessionRestrictionsFor,
+} from "./authorization/service-restrictions.js";
+import {
+  accessDeniedReply,
+  PERSON_GROUP_ID,
+  PERSON_GROUP_NAME,
+  PersonSessionGuard,
+  type PersonInboundAllowed,
+} from "./sharing/person-session-guard.js";
+import {
+  PersonDirectory,
+  personIdOfPrincipal,
+  type PersonSessionSource,
+} from "./sharing/person-session-wiring.js";
+import type { SharingPolicy } from "./sharing/policy.js";
+import type { SharingManagement } from "./sharing/sharing-runtime.js";
+import type { SharingManagementRequest } from "@getpaseo/protocol/sharing-management";
 import { AGENT_GRANT_OPERATIONS, AgentGrantGuard } from "./authorization/agent-grants.js";
 import { projectServiceDirectoryMessage } from "./authorization/service-projections.js";
 import type { AgentGrant } from "@getpaseo/protocol/messages";
@@ -792,6 +810,12 @@ export interface SessionOptions {
   clientId: string;
   /** From authenticated transport admission, never client request data. */
   principalId?: string | null;
+  /** The daemon's sharing state. A `person:` session without it can do nothing. */
+  personSessions?: PersonSessionSource;
+  /** When a person session signed in, from admission. */
+  signedInAt?: Date;
+  /** Present only when the owner switched sharing on; answers `sharing.*` requests. */
+  sharingManagement?: SharingManagement;
   /** Self-declared in hello; distinguishes owner interfaces from bridges and tools. */
   clientType?: "mobile" | "browser" | "cli" | "mcp" | "hub";
   permissions: readonly DaemonPermission[];
@@ -1159,18 +1183,20 @@ export class Session {
   }
   readonly delivery = new SessionDelivery(
     (source, message) => {
-      if (!this.authorization.allowsOutbound(message)) return;
+      if (!this.permitsOutbound(message)) return;
       if (this.onMessageToSource) return this.onMessageToSource(source, message);
       this.onMessage(message);
     },
     (source, frame) => {
+      if (this.sharingRestricted) return;
       if (this.onBinaryMessageToSource) {
         return this.onBinaryMessageToSource(source, frame);
       } else this.emitBinary(frame);
     },
     (source, message) => {
       const adapted = this.workspaceSetupMessageForClient(message, source);
-      // Delivery proofs follow the projected object, so service projection happens here.
+      // Delivery proofs follow the projected object, so projection happens here.
+      if (this.sharingRestricted) return this.projectForPerson(adapted);
       return this.isServicePrincipal() ? projectServiceDirectoryMessage(adapted) : adapted;
     },
     (request, message) =>
@@ -1189,6 +1215,20 @@ export class Session {
   private readonly authorization: SessionAuthorization;
   private readonly ownerEvidence: TaskOwnerEvidenceStore;
   private readonly principalId: string | null | undefined;
+  /** True for a `person:` or `gateway:` principal: the sharing guard alone decides for it. */
+  private readonly sharingRestricted: boolean;
+  private readonly personSessions: PersonSessionSource | null;
+  private readonly personGuard: PersonSessionGuard | null;
+  private readonly sharingManagement: SharingManagement | null;
+  // Messages the guard produced for this session; only these may reach its sockets.
+  private readonly personProjected = new WeakSet<object>();
+  private readonly personRefusals = new WeakSet<object>();
+  // Inbound messages the guard admitted, on their way through handleRequest.
+  private readonly personAdmitted = new WeakSet<object>();
+  private personDirectory: PersonDirectory | null = null;
+  // A person's open listings, by subscription. Visibility changes are sent through them.
+  private readonly personThreadFeeds = new Map<string, OwnedSubscription>();
+  private readonly personWorkspaceFeeds = new Map<string, OwnedSubscription>();
   private readonly readProfileRouteFacts: ReadProfileRouteFacts | undefined;
   /** How each socket's own transport admission authenticated it; never request data. */
   private readonly sourceCredentials = new WeakMap<object, SessionCredentialKind | null>();
@@ -1410,6 +1450,11 @@ export class Session {
     this.servicePrincipals = options.servicePrincipals ?? null;
     this.principalLabel = options.principalLabel;
     this.principalId = options.principalId;
+    const sharing = sharingSessionParts(options);
+    this.sharingRestricted = sharing.restricted;
+    this.personSessions = sharing.personSessions;
+    this.personGuard = sharing.personGuard;
+    this.sharingManagement = sharing.management;
     this.readProfileRouteFacts = options.readProfileRouteFacts;
     this.clientType = options.clientType;
     this.ownerEvidence = new TaskOwnerEvidenceStore(paseoHome);
@@ -2384,8 +2429,14 @@ export class Session {
    */
   private refreshObservationProducers(): void {
     const legacy = this.delivery.hasLegacySources();
+    // The owner's project, workspace, terminal and git observers never start for a
+    // sharing session, whatever it subscribed to: its workspace feed has a family of
+    // its own and carries visibility changes only.
     const workspaces =
-      legacy || this.delivery.hasDemand("workspaces") || this.wantsEvent("checkout_status_update");
+      !this.sharingRestricted &&
+      (legacy ||
+        this.delivery.hasDemand("workspaces") ||
+        this.wantsEvent("checkout_status_update"));
     const agents =
       workspaces ||
       this.delivery.hasDemand("agents") ||
@@ -3035,7 +3086,187 @@ export class Session {
    * Main entry point for processing session messages
    */
   public async handleMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
-    return this.delivery.request(source, msg, () => this.handleRequest(msg, source));
+    return this.delivery.request(source, msg, () =>
+      this.sharingRestricted
+        ? this.handlePersonRequest(msg, source)
+        : this.handleRequest(msg, source),
+    );
+  }
+
+  /**
+   * The guard is the only thing that opens an operation to a sharing principal, and its
+   * refusal names neither the operation nor whether its target exists.
+   */
+  private async handlePersonRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
+    const decision = await this.personDecision(msg);
+    if (!decision) {
+      this.refusePerson(msg);
+      return;
+    }
+    // A listing is answered from the person's own reach, never by the owner's handler.
+    if (decision.personDirectory) return this.answerPersonDirectory(msg);
+    this.personAdmitted.add(msg);
+    return this.handleRequest(msg, source);
+  }
+
+  /**
+   * A sharing session holds one subscription of a family per socket: asking again
+   * replaces the earlier one, as a legacy client's slot does. Without this a guest
+   * could pile up subscriptions, each fed every update, by repeating one request.
+   */
+  private async releasePersonSubscriptions(family: string): Promise<void> {
+    const source = this.delivery.currentSource;
+    if (!this.sharingRestricted || !source) return;
+    for (const id of this.delivery.subscriptionIds(source, family)) await this.delivery.release(id);
+  }
+
+  /** The person's own listing, built once per session; null without a guard. */
+  private personListing(): PersonDirectory | null {
+    const personId = personIdOfPrincipal(this.principalId);
+    if (!personId || !this.personGuard || !this.personSessions) return null;
+    this.personDirectory ??= new PersonDirectory({
+      personId,
+      source: this.personSessions,
+      guard: this.personGuard,
+      liveThreads: () => this.agentManager.listAgents(),
+      storedThreads: () => this.agentStorage.list(),
+      threadPayload: async (threadId) => {
+        const live = this.agentManager.getAgent(threadId);
+        if (live) return this.buildAgentPayload(live);
+        const record = await this.agentStorage.get(threadId);
+        return record ? this.buildStoredAgentPayload(record) : null;
+      },
+      workspacePayload: async (workspaceId) => {
+        const record = await this.workspaceRegistry.get(workspaceId);
+        return record && !record.archivedAt ? this.describeWorkspaceRecord(record) : null;
+      },
+      onTruncated: (kind, readable) =>
+        this.sessionLogger.warn({ kind, readable }, "Person listing left entries out"),
+    });
+    return this.personDirectory;
+  }
+
+  private async answerPersonDirectory(msg: SessionInboundMessage): Promise<void> {
+    const listing = this.personListing();
+    try {
+      if (listing && msg.type === "fetch_agents_request") {
+        await this.listPersonThreads(listing, msg);
+        return;
+      }
+      if (listing && msg.type === "fetch_workspaces_request") {
+        await this.listPersonWorkspaces(listing, msg);
+        return;
+      }
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to answer a person listing");
+    }
+    // An unknown listing type, or one that failed: the same answer as any refusal.
+    this.refusePerson(msg);
+  }
+
+  /**
+   * A person's thread list: one complete page of what they can read. A subscription
+   * joins the session's agent updates, whose every message passes the guard, so a
+   * thread created in or moved out of a readable workspace reaches an open list.
+   */
+  private async listPersonThreads(
+    listing: PersonDirectory,
+    request: Extract<SessionInboundMessage, { type: "fetch_agents_request" }>,
+  ): Promise<void> {
+    if (request.subscribe) await this.releasePersonSubscriptions("agents");
+    const owner = request.subscribe
+      ? this.delivery.begin("agents", request.subscribe.subscriptionId, (id) => {
+          this.agentUpdates.clearSubscription(id);
+          this.personThreadFeeds.delete(id);
+          this.refreshObservationProducers();
+        })
+      : null;
+    try {
+      if (owner) {
+        this.agentUpdates.beginSubscription({
+          subscriptionId: owner.id,
+          // The guard replaces the provider, so the client's provider filter has no say.
+          isProviderVisible: () => true,
+          emit: (message) => {
+            if (message.type === "agent_update") owner.emit(message);
+          },
+        });
+        this.personThreadFeeds.set(owner.id, owner);
+        this.refreshObservationProducers();
+      }
+      const agents = await listing.threads();
+      this.emit({
+        type: "fetch_agents_response",
+        payload: {
+          requestId: request.requestId,
+          ...(owner ? { subscriptionId: owner.responseId } : {}),
+          entries: agents.map((agent) => ({ agent, project: PERSON_ENTRY_PLACEMENT })),
+          pageInfo: PERSON_ONE_PAGE,
+        },
+      });
+      if (owner) this.agentUpdates.flushBootstrapped(owner.id);
+    } catch (error) {
+      await owner?.release();
+      throw error;
+    }
+  }
+
+  /**
+   * A person's workspace list. Its subscription is held here alone: it joins none of
+   * the owner's workspace machinery, so it starts no git observer and builds no
+   * installation-wide descriptor. It carries visibility changes only.
+   */
+  private async listPersonWorkspaces(
+    listing: PersonDirectory,
+    request: Extract<SessionInboundMessage, { type: "fetch_workspaces_request" }>,
+  ): Promise<void> {
+    if (request.subscribe) await this.releasePersonSubscriptions(PERSON_WORKSPACE_FEED);
+    const owner = request.subscribe
+      ? this.delivery.begin(PERSON_WORKSPACE_FEED, request.subscribe.subscriptionId, (id) => {
+          this.personWorkspaceFeeds.delete(id);
+        })
+      : null;
+    try {
+      if (owner) this.personWorkspaceFeeds.set(owner.id, owner);
+      const entries = await listing.workspaces();
+      this.emit({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: request.requestId,
+          ...(owner ? { subscriptionId: owner.responseId } : {}),
+          entries,
+          emptyProjects: [],
+          pageInfo: PERSON_ONE_PAGE,
+        },
+      });
+    } catch (error) {
+      await owner?.release();
+      throw error;
+    }
+  }
+
+  /**
+   * The sharing state's notice that this person's policy was replaced. Open listings
+   * get a removal for what they showed and lost and an upsert for what they gained.
+   */
+  public personVisibilityChanged(before: SharingPolicy, after: SharingPolicy): void {
+    const listing = this.personListing();
+    if (!listing) return;
+    if (this.personThreadFeeds.size === 0 && this.personWorkspaceFeeds.size === 0) return;
+    void listing
+      .changes(before, after)
+      .then((changes) => {
+        for (const owner of this.personThreadFeeds.values()) {
+          for (const message of changes.threads) owner.emit(message);
+        }
+        for (const owner of this.personWorkspaceFeeds.values()) {
+          for (const message of changes.workspaces) owner.emit(message);
+        }
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        this.sessionLogger.error({ err: error }, "Failed to send a person's visibility changes");
+      });
   }
 
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
@@ -3163,7 +3394,7 @@ export class Session {
   }
 
   private isOwnerAccountOrderSend(): boolean {
-    return isOwnerAppClient(this.currentClientType()) && !this.isServicePrincipal();
+    return this.isOwnerAppClientSession() && !this.isServicePrincipal();
   }
 
   /**
@@ -3189,8 +3420,90 @@ export class Session {
     return this.principalId?.startsWith("service:") === true;
   }
 
+  /** A service or sharing principal: never the owner. Sharing sessions reach no handler yet. */
+  private isRestrictedPrincipal(): boolean {
+    return this.isServicePrincipal() || isSharingRestrictedPrincipal(this.principalId);
+  }
+
+  /** The owner's app by declared client type, which a sharing principal never is. */
+  private isOwnerAppClientSession(clientType = this.currentClientType()): boolean {
+    return isOwnerAppClient(clientType) && !isSharingRestrictedPrincipal(this.principalId);
+  }
+
   public allowsOutbound(message: SessionOutboundMessage): boolean {
-    return this.authorization.allowsOutbound(message);
+    return this.permitsOutbound(message);
+  }
+
+  /**
+   * Whether a message may leave this session. For a sharing principal the guard alone
+   * decides: permissions give it nothing, and a message that needs no permission would
+   * otherwise pass.
+   */
+  private permitsOutbound(message: SessionOutboundMessage): boolean {
+    if (!this.sharingRestricted) return this.authorization.allowsOutbound(message);
+    return this.personRefusals.has(message) || this.guardProjection(message) !== null;
+  }
+
+  /** The guard's answer for an outbound message; no guard, or a guard that throws, drops it. */
+  private guardProjection(message: SessionOutboundMessage): SessionOutboundMessage | null {
+    try {
+      return this.personGuard?.projectOutbound(message) ?? null;
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Sharing guard failed on an outbound message");
+      return null;
+    }
+  }
+
+  /**
+   * The guard's version of an outbound message. A message the guard drops is returned
+   * unmarked, and personDelivery refuses everything unmarked.
+   */
+  private projectForPerson(message: SessionOutboundMessage): SessionOutboundMessage {
+    if (this.personRefusals.has(message)) return message;
+    const projected = this.guardProjection(message);
+    if (!projected) return message;
+    this.personProjected.add(projected);
+    return projected;
+  }
+
+  /**
+   * The transport's question for a sharing principal's socket: the message when it is
+   * the guard's own refusal or a guard projection that still holds now, otherwise null.
+   */
+  public personDelivery(message: SessionOutboundMessage): SessionOutboundMessage | null {
+    if (this.personRefusals.has(message)) return message;
+    if (!this.personProjected.has(message)) return null;
+    return this.guardProjection(message) ? message : null;
+  }
+
+  /**
+   * Decides one inbound message for a sharing principal, on freshly read sharing state.
+   * Null is a refusal, including when there is no guard or the guard throws.
+   */
+  private async personDecision(
+    message: SessionInboundMessage,
+  ): Promise<PersonInboundAllowed | null> {
+    if (!this.personGuard || !this.personSessions) return null;
+    try {
+      await this.personSessions.refresh();
+      const decision = this.personGuard.checkInbound(message);
+      return decision.allowed ? decision : null;
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Sharing guard failed on an inbound message");
+      return null;
+    }
+  }
+
+  /**
+   * Sends the one refusal a person ever sees. It bypasses the guard's outbound check so
+   * a signed-out person gets the same answer as a forbidden one. A gateway gets nothing.
+   */
+  private refusePerson(message: SessionInboundMessage): void {
+    if (personIdOfPrincipal(this.principalId) === null) return;
+    const reply = accessDeniedReply(message);
+    if (!reply) return;
+    this.personRefusals.add(reply);
+    this.emit(reply);
   }
 
   /**
@@ -3272,6 +3585,47 @@ export class Session {
 
   public getPermissions(): DaemonPermission[] {
     return this.authorization.listPermissions();
+  }
+
+  /**
+   * The owner's sharing management (docs/sharing.md). The operation itself refuses every
+   * principal but the owner, so the principal goes in exactly as transport admission set
+   * it: no fallback to "owner" for a session without one.
+   */
+  private dispatchSharingManagementMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (!isSharingManagementRequest(msg)) return undefined;
+    const management = this.sharingManagement;
+    if (!management) {
+      // Sharing is off: nothing is constructed, so nothing can answer.
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: "Sharing is not switched on for this daemon",
+          code: "sharing_off",
+        },
+      });
+      return Promise.resolve();
+    }
+    // An invitation lets someone outside read threads, so only the owner's own app, signed
+    // in with the daemon password, may manage sharing: the strict rule worktree storage
+    // uses. A local process holding the daemon's credential file is admitted as the owner
+    // but is not that app, and on a daemon with no password a local process could claim
+    // to be a browser, so a passwordless daemon cannot manage sharing at all.
+    if (this.principalId === "owner" && !this.isOwnerApp(this.delivery.currentSource)) {
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: "Only your own app, signed in with this Host's password, can manage sharing",
+          code: "access_denied",
+        },
+      });
+      return Promise.resolve();
+    }
+    return management.answer(this.principalId, msg).then((response) => this.emit(response));
   }
 
   private dispatchServicePrincipalMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -3423,16 +3777,18 @@ export class Session {
   }
 
   private allowsInboundMessage(message: SessionInboundMessage): boolean | Promise<boolean> {
+    // Permissions give a sharing principal nothing: only a message its guard admitted passes.
+    if (this.sharingRestricted) return this.personAdmitted.has(message);
     if (this.authorization.restrictsOperation(message.type)) return false;
     // Service sessions reach individual agents only through agent grants: daemon-wide
     // workspace.read must not return full snapshots, permission requests or timelines.
     if (
-      this.isServicePrincipal() &&
+      this.isRestrictedPrincipal() &&
       this.agentGrants === null &&
       AGENT_GRANT_OPERATIONS.has(message.type)
     )
       return false;
-    if (this.isServicePrincipal() && this.agentGrants?.handlesInbound(message.type))
+    if (this.isRestrictedPrincipal() && this.agentGrants?.handlesInbound(message.type))
       return this.agentGrants.allowsInbound(message);
     if (this.authorization.allowsInbound(message)) return true;
     // Agent grants authorize only their own operations, on resolved exact agent IDs.
@@ -3467,7 +3823,7 @@ export class Session {
   }
 
   public publishToSource(source: object, message: SessionOutboundMessage): void {
-    if (!this.authorization.allowsOutbound(message)) return;
+    if (!this.permitsOutbound(message)) return;
     this.emitSubscribedEvent(message, source);
   }
 
@@ -3763,6 +4119,7 @@ export class Session {
       this.dispatchScheduleMessage(msg) ??
       this.dispatchGraphRunMessage(msg) ??
       this.dispatchServicePrincipalMessage(msg) ??
+      this.dispatchSharingManagementMessage(msg) ??
       this.speechModelsSession.dispatch(msg)
     );
   }
@@ -3982,7 +4339,7 @@ export class Session {
   ): boolean {
     if (msg.pluginId !== "factory") return false;
     const fields = factoryOwnerOnlyFields(msg.method, msg.input);
-    if (fields.length === 0 || isOwnerAppClient(this.currentClientType())) return false;
+    if (fields.length === 0 || this.isOwnerAppClientSession()) return false;
     const request = (msg.input ?? {}) as { projectId?: unknown; role?: unknown };
     this.sessionLogger.warn(
       {
@@ -4049,7 +4406,7 @@ export class Session {
       return;
     }
     // The frame is the binary form of the response, so it needs the response's permission.
-    if (!this.authorization.allowsOutbound(response)) return;
+    if (!this.permitsOutbound(response)) return;
     if (!this.supports(CLIENT_CAPS.pluginBinaryPayloads) || this.onBinaryMessage === null)
       throw new Error(
         `Update Paseo to receive the binary output of plugin RPC ${request.pluginId}.${request.method}`,
@@ -4101,7 +4458,7 @@ export class Session {
           owner.emit(message);
           return;
         }
-        if (!this.authorization.allowsOutbound(message)) return;
+        if (!this.permitsOutbound(message)) return;
         if (
           !this.supportsForSource(CLIENT_CAPS.pluginBinaryPayloads, owner.source) ||
           this.onBinaryMessage === null
@@ -4302,6 +4659,38 @@ export class Session {
     }
   }
 
+  private async setEventSubscription(
+    msg: Extract<SessionInboundMessage, { type: "session.events.set_subscription.request" }>,
+    source?: object,
+  ): Promise<void> {
+    await this.releasePersonSubscriptions("events");
+    // A sharing session never starts or stops the owner's git observers.
+    const observesGit = msg.events.includes("checkout_status_update") && !this.sharingRestricted;
+    const owner = this.delivery.begin("events", undefined, async (id) => {
+      this.eventSubscriptions.delete(id);
+      this.refreshObservationProducers();
+      if (observesGit) await this.reconcileWorkspaceGitObservers();
+    });
+    this.eventSubscriptions.set(owner.id, {
+      owner,
+      events: new Set(msg.events),
+      notifications: msg.notifications === true,
+    });
+    this.emitForSource(
+      {
+        type: "session.events.set_subscription.response",
+        payload: { requestId: msg.requestId, subscriptionId: owner.responseId },
+      },
+      source,
+    );
+    this.refreshObservationProducers();
+    if (!observesGit) return;
+    await this.reconcileWorkspaceGitObservers().catch(async (error) => {
+      await owner.release();
+      throw error;
+    });
+  }
+
   private dispatchAgentTimelineMessage(
     msg: SessionInboundMessage,
     source?: object,
@@ -4319,32 +4708,8 @@ export class Session {
         return this.handleProviderSubagentListRequest(msg);
       case "agent.provider_subagents.timeline.get.request":
         return this.handleProviderSubagentTimelineRequest(msg, source);
-      case "session.events.set_subscription.request": {
-        const owner = this.delivery.begin("events", undefined, async (id) => {
-          this.eventSubscriptions.delete(id);
-          this.refreshObservationProducers();
-          if (msg.events.includes("checkout_status_update"))
-            await this.reconcileWorkspaceGitObservers();
-        });
-        this.eventSubscriptions.set(owner.id, {
-          owner,
-          events: new Set(msg.events),
-          notifications: msg.notifications === true,
-        });
-        this.emitForSource(
-          {
-            type: "session.events.set_subscription.response",
-            payload: { requestId: msg.requestId, subscriptionId: owner.responseId },
-          },
-          source,
-        );
-        this.refreshObservationProducers();
-        if (!msg.events.includes("checkout_status_update")) return undefined;
-        return this.reconcileWorkspaceGitObservers().catch(async (error) => {
-          await owner.release();
-          throw error;
-        });
-      }
+      case "session.events.set_subscription.request":
+        return this.setEventSubscription(msg, source);
       case "agent.timeline.set_subscription.request": {
         const agentIds = [...new Set(msg.agentIds)].sort();
         const owner = this.subscribeAgentTimelines(agentIds);
@@ -5343,6 +5708,8 @@ export class Session {
   }
 
   public async handleBinaryFrame(binaryFrame: BinaryFrame, source: object): Promise<void> {
+    // No operation open to a sharing principal has a binary form.
+    if (this.sharingRestricted) return;
     if (binaryFrame.kind === "host_route") {
       this.connectedHostSession?.binary(binaryFrame.frame, source);
       return;
@@ -5722,7 +6089,7 @@ export class Session {
         type: "agent.native_session.continue_in_copy.response",
         payload: { requestId: msg.requestId, agentId, accepted: error === null, error },
       });
-    if (this.isServicePrincipal()) {
+    if (this.isRestrictedPrincipal()) {
       // The same scope as an account switch or archive: refused to service principals only.
       respond(msg.agentId, "A service principal cannot continue a thread in a copy.");
       return;
@@ -6100,7 +6467,7 @@ export class Session {
     source?: object,
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
-    if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(labels);
+    if (!this.isOwnerAppClientSession()) assertNoReservedLabels(labels);
     assertMayWriteFolderLabel(labels, this.isOwnerAppAsOwner());
     const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
     if (cleanedNodeUpdates && !this.canMutateExecutionNodes(source)) {
@@ -7205,7 +7572,7 @@ export class Session {
         applyAccountOrder: this.isOwnerAccountOrderSend(),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
-        clearPendingPermissions: true,
+        clearPendingPermissions: !this.isRestrictedPrincipal(),
         logger: this.sessionLogger,
       });
       return { ok: true };
@@ -8186,8 +8553,7 @@ export class Session {
     resolved: { config: { profileId?: string }; intent: { parentAgentId: string | null } },
     labels: Record<string, string> | undefined,
   ): Promise<void> {
-    if (callerAgentId || !isOwnerAppClient(this.currentClientType()))
-      assertNoReservedLabels(labels);
+    if (callerAgentId || !this.isOwnerAppClientSession()) assertNoReservedLabels(labels);
     assertMayWriteFolderLabel(labels, this.isOwnerAppAsOwner());
     return this.sessionPresetFence("session_create_agent", callerAgentId, {
       kind: "launch",
@@ -8237,7 +8603,7 @@ export class Session {
     // be what turns them on, so the check is on the result, not on one field. Lowering, or
     // sending the choice unchanged, needs only the owner's app below.
     this.refuseUnfencedPaidMoves(rest.usageRollover, source);
-    if (!isOwnerAppClient(this.clientTypeFor(source) ?? this.currentClientType())) {
+    if (!this.isOwnerAppClientSession(this.clientTypeFor(source) ?? this.currentClientType())) {
       if (Object.hasOwn(rest, "accountQuotaPolicy"))
         throw new Error("Only the owner's app can change the account quota policy.");
       // An agent or a command-line client must never switch model moves or gateway spending on.
@@ -8291,7 +8657,7 @@ export class Session {
       before: stored.policy ?? null,
       requested,
     };
-    if (!isOwnerAppClient(this.currentClientType())) {
+    if (!this.isOwnerAppClientSession()) {
       this.sessionLogger.warn(fields, "Preset fence setting change refused");
       throw new Error("Only the owner's app can change the preset fence setting.");
     }
@@ -8523,7 +8889,7 @@ export class Session {
   private async handleImportAgentRequest(
     msg: Extract<SessionInboundMessage, { type: "import_agent_request" }>,
   ): Promise<void> {
-    if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(msg.labels);
+    if (!this.isOwnerAppClientSession()) assertNoReservedLabels(msg.labels);
     assertMayWriteFolderLabel(msg.labels, this.isOwnerAppAsOwner());
     const normalized = normalizeImportAgentRequest(msg);
     if ("error" in normalized) {
@@ -9395,7 +9761,7 @@ export class Session {
       }
       // Ratings, picks and pairing tickets are the owner's. Agent bridges, tools and hubs
       // share the daemon credential but never speak for the owner.
-      if (!isOwnerAppClient(this.currentClientType()))
+      if (!this.isOwnerAppClientSession())
         throw new Error("Rate and review previews from the Vorteo app.");
       const ownerAuthorized = this.isAuthenticatedOwnerRequest(source);
       if (msg.scope === "global") {
@@ -9448,7 +9814,7 @@ export class Session {
       const answer = msg.answer.trim();
       if (!answer) throw new Error("Write an answer before sending it.");
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
-      if (!isOwnerAppClient(this.currentClientType()))
+      if (!this.isOwnerAppClientSession())
         throw new Error("Answer open questions from the Vorteo app.");
       await this.assertMaySettleRunQuestion(msg);
       // The reply goes out as soon as the answer is saved. Loading the thread and queueing the
@@ -9520,7 +9886,7 @@ export class Session {
       });
     try {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
-      if (!isOwnerAppClient(this.currentClientType()))
+      if (!this.isOwnerAppClientSession())
         throw new Error("Delete open questions from the Vorteo app.");
       await this.assertMaySettleRunQuestion(msg);
       await ensureUnarchivedAgentLoaded(msg.agentId, {
@@ -10750,7 +11116,7 @@ export class Session {
     search: string,
   ): { query: string; index: TranscriptTextIndex } | undefined {
     if (!agentDirectorySearchesMessages(request)) return undefined;
-    if (this.isServicePrincipal()) {
+    if (this.isRestrictedPrincipal()) {
       throw new SessionRequestError(
         "message_search_forbidden",
         "Searching message text needs an agent grant, which daemon-wide workspace access is not.",
@@ -12782,7 +13148,7 @@ export class Session {
   ): Promise<void> {
     try {
       // Workspace-wide service access does not grant access to every thread's timeline.
-      if (this.isServicePrincipal()) throw new Error("Shared files require a user session.");
+      if (this.isRestrictedPrincipal()) throw new Error("Shared files require a user session.");
       const coverage = { incomplete: false };
       const index = await buildWorkspaceSharedFileIndex({
         threads: this.sharedFilePages(request.workspaceId, coverage),
@@ -13742,6 +14108,18 @@ export class Session {
       isStoredAgentProviderAvailable(record, registeredProviders) &&
       !this.readsHistoryPassively(record.persistence.provider) &&
       !this.agentManager.hasCompleteRetainedTimeline(agentId);
+    if (this.sharingRestricted) {
+      const loads = Boolean(loadsForHistory);
+      return this.readTimelinePassively({
+        agentId,
+        live,
+        record,
+        loads,
+        polling,
+        readSaved,
+        readLive,
+      });
+    }
     if (!live && record && !loadsForHistory) {
       try {
         return await readSaved(record, registeredProviders, polling);
@@ -13776,6 +14154,40 @@ export class Session {
       return readSaved(latest, registeredProviders, polling);
     }
     return readLive(agent);
+  }
+
+  /**
+   * A sharing principal never starts or resumes a provider: it reads a hydrated running
+   * thread or a saved or retained timeline, and every path that would load is refused.
+   */
+  private async readTimelinePassively<T>(params: {
+    agentId: string;
+    live: ManagedAgent | null | undefined;
+    record: StoredAgentRecord | null | undefined;
+    /** True when the saved thread could only be read by loading it through its provider. */
+    loads: boolean;
+    polling: boolean;
+    readSaved: (
+      saved: StoredAgentRecord,
+      registeredProviders: readonly AgentSnapshotPayload["provider"][],
+      polling: boolean,
+    ) => Promise<T>;
+    readLive: (agent: ManagedAgent) => Promise<T>;
+  }): Promise<T> {
+    const { agentId, live, record, loads, polling, readSaved, readLive } = params;
+    if (live) {
+      if (this.agentManager.needsTimelineHydration(agentId)) throw new PersonAccessRefused();
+      return readLive(live);
+    }
+    if (!record || loads) throw new PersonAccessRefused();
+    try {
+      const registeredProviders = this.providerSnapshotManager.listRegisteredProviderIds({
+        enabledOnly: true,
+      });
+      return await readSaved(record, registeredProviders, polling);
+    } catch {
+      throw new PersonAccessRefused();
+    }
   }
 
   private async fetchControlTimeline(
@@ -13913,6 +14325,10 @@ export class Session {
         source,
       );
     } catch (error) {
+      if (error instanceof PersonAccessRefused) {
+        this.refusePerson(msg);
+        return;
+      }
       if (!(error instanceof TimelineHistoryRetryError)) {
         this.sessionLogger.error(
           { err: error, agentId: msg.agentId },
@@ -13993,6 +14409,10 @@ export class Session {
         source,
       );
     } catch (error) {
+      if (error instanceof PersonAccessRefused) {
+        this.refusePerson(msg);
+        return;
+      }
       this.emitForSource(
         {
           type: "agent.timeline.search.response",
@@ -14051,6 +14471,10 @@ export class Session {
         source,
       );
     } catch (error) {
+      if (error instanceof PersonAccessRefused) {
+        this.refusePerson(msg);
+        return;
+      }
       if (!(error instanceof TimelineHistoryRetryError)) {
         this.sessionLogger.error(
           { err: error, agentId: msg.agentId },
@@ -14356,7 +14780,7 @@ export class Session {
 
       const recordOwnerMessage = async () => {
         // Service principals never acquire owner provenance for their messages.
-        if (!msg.origin && !msg.sourceAgentId && !this.isServicePrincipal()) {
+        if (!msg.origin && !msg.sourceAgentId && !this.isRestrictedPrincipal()) {
           await this.ownerEvidence.record({
             taskId: agentId,
             principalId: this.principalId,
@@ -14366,8 +14790,12 @@ export class Session {
           });
         }
       };
+      // Only steering is open to services (agent grants); a sharing principal gets no more.
+      const activeTurnBehavior = isSharingRestrictedPrincipal(this.principalId)
+        ? "steer"
+        : (msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"));
       const prompt = buildAgentPrompt(
-        this.isServicePrincipal() ? this.attributeServiceText(msg.text) : msg.text,
+        this.isRestrictedPrincipal() ? this.attributeServiceText(msg.text) : msg.text,
         msg.images,
         msg.attachments,
       );
@@ -14400,7 +14828,7 @@ export class Session {
                 ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
                 : undefined,
             },
-            activeTurnBehavior: msg.activeTurnBehavior ?? "steer",
+            activeTurnBehavior,
             sessionMode: msg.sessionMode,
             clearPendingPermissions: false,
           });
@@ -14415,12 +14843,12 @@ export class Session {
           agentId,
           prompt,
           messageId: msg.messageId,
-          activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
+          activeTurnBehavior,
           runOptions: msg.origin ? { origin: msg.origin } : undefined,
           sessionMode: msg.sessionMode,
           applyAccountOrder: !msg.origin && this.isOwnerAccountOrderSend(),
           // A service message must not answer the owner's pending approvals for them.
-          clearPendingPermissions: !this.isServicePrincipal(),
+          clearPendingPermissions: !this.isRestrictedPrincipal(),
           logger: this.sessionLogger,
         });
         // The owner's account order held the send: it waits in the thread's queue.
@@ -14443,12 +14871,11 @@ export class Session {
               sourceAgentId: msg.sourceAgentId,
               sourceAgentServerId: msg.sourceAgentServerId,
               sessionMode: msg.sessionMode,
-              activeTurnBehavior:
-                msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+              activeTurnBehavior,
             },
             prepare: async () => {
               // Service messages neither title the agent nor count as owner evidence.
-              if (!msg.sourceAgentId && !this.isServicePrincipal()) {
+              if (!msg.sourceAgentId && !this.isRestrictedPrincipal()) {
                 await this.prepareAgentMessage(agentId, msg.text, msg.origin);
                 await recordOwnerMessage();
               }
@@ -14722,7 +15149,7 @@ export class Session {
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
     const event = sessionEventCategory(message);
     if (!event) return false;
-    if (!this.authorization.allowsOutbound(message)) return true;
+    if (!this.permitsOutbound(message)) return true;
     const delivered = new Set<object>();
     const notified = new Set<object>();
     for (const subscription of this.eventSubscriptions.values()) {
@@ -14767,7 +15194,7 @@ export class Session {
   }
 
   private emit(msg: SessionOutboundMessage): void {
-    if (!this.authorization.allowsOutbound(msg)) return;
+    if (!this.permitsOutbound(msg)) return;
     if (msg.type === "workspace_setup_progress") {
       const { workspaceId, subscriptionId: _subscriptionId, ...snapshot } = msg.payload;
       this.workspaceSetupObservation.publish(workspaceId, snapshot);
@@ -14827,7 +15254,7 @@ export class Session {
   }
 
   private emitBinary(frame: Uint8Array): void {
-    if (!this.onBinaryMessage) {
+    if (!this.onBinaryMessage || this.sharingRestricted) {
       return;
     }
     try {
@@ -14838,6 +15265,7 @@ export class Session {
   }
 
   private async emitBinaryReply(frame: Uint8Array, source?: object): Promise<void> {
+    if (this.sharingRestricted) return;
     if (source && this.onBinaryMessageToSource) {
       this.delivery.authorizeBinaryReply(frame, source);
       await this.onBinaryMessageToSource(source, frame);
@@ -15054,6 +15482,72 @@ function createHostSession(options: SessionOptions, session: Session): Connected
 
 function hostSource(options: SessionOptions): string {
   return options.sourceId ?? "owner";
+}
+
+/** The placement a person's listing entry carries until the guard writes its own over it. */
+const PERSON_ENTRY_PLACEMENT: ProjectPlacementPayload = {
+  projectKey: PERSON_GROUP_ID,
+  projectName: PERSON_GROUP_NAME,
+  workspaceName: null,
+  checkout: {
+    cwd: "",
+    isGit: false,
+    currentBranch: null,
+    remoteUrl: null,
+    worktreeRoot: null,
+    isPaseoOwnedWorktree: false,
+    mainRepoRoot: null,
+  },
+};
+
+/** A person's listing is always complete, so it never has another page. */
+const PERSON_ONE_PAGE = { nextCursor: null, prevCursor: null, hasMore: false };
+
+/** Thrown inside a handler to answer a sharing principal with the guard's opaque refusal. */
+class PersonAccessRefused extends Error {}
+
+/**
+ * What a session holds for a sharing principal. Without a person ID, the sharing state
+ * and a sign-in time there is no guard, and a sharing principal without a guard sends
+ * and receives nothing.
+ */
+/**
+ * The subscription family of a guest's workspace list. Not "workspaces": that family
+ * is what turns on the owner's workspace observers.
+ */
+const PERSON_WORKSPACE_FEED = "person_workspaces";
+
+function isSharingManagementRequest(msg: SessionInboundMessage): msg is SharingManagementRequest {
+  return msg.type.startsWith("sharing.");
+}
+
+function sharingSessionParts(
+  options: Pick<
+    SessionOptions,
+    "principalId" | "personSessions" | "signedInAt" | "sharingManagement"
+  >,
+): {
+  restricted: boolean;
+  personSessions: PersonSessionSource | null;
+  personGuard: PersonSessionGuard | null;
+  management: SharingManagement | null;
+} {
+  const personId = personIdOfPrincipal(options.principalId);
+  const personSessions = options.personSessions ?? null;
+  const personGuard =
+    personId && personSessions && options.signedInAt
+      ? new PersonSessionGuard({
+          personId,
+          signedInAt: options.signedInAt,
+          current: () => personSessions.viewFor(personId),
+        })
+      : null;
+  return {
+    restricted: isSharingRestrictedPrincipal(options.principalId),
+    personSessions,
+    personGuard,
+    management: options.sharingManagement ?? null,
+  };
 }
 
 /**

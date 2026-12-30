@@ -31,7 +31,15 @@ vi.mock("react-native", () => ({
   },
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
-vi.mock("@/screens/settings-screen", () => ({ default: () => null }));
+// The route loads these on demand; the test keeps the real dialogs and skips the Settings screen.
+vi.mock("@/screens/settings-screen-lazy", async () => {
+  const dialogs = await import("./shared-profile-dialog");
+  return {
+    LazySettingsScreen: () => null,
+    LazySharedProfileDialog: dialogs.SharedProfileDialog,
+    LazyProfileStatusDialog: dialogs.ProfileStatusDialog,
+  };
+});
 vi.mock("@/components/adaptive-modal-sheet", () => ({
   AdaptiveModalSheet: ({ children }: { children: ReactNode }) => children,
 }));

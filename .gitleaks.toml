@@ -37,6 +37,13 @@ paths = [
 ]
 regexes = ['''^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$''']
 
+# The first-paint snapshot test uses this literal word to prove that credentials are never saved.
+[[allowlists]]
+targetRules = ["curl-auth-header"]
+condition = "AND"
+paths = ['''(^|/)packages/app/src/runtime/hot-start-cache\.test\.ts$''']
+regexes = ['''^SECRET_TOKEN$''']
+
 # Persistent credentials are private even when their contents use an unknown format.
 [[rules]]
 id = "credential-state-file"

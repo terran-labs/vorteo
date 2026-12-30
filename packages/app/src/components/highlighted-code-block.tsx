@@ -20,6 +20,7 @@ import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { hoverGroup, hoverStyle, revealOnGroupHover } from "@/styles/hover";
 import { highlightToKeyedLines, type KeyedLine } from "@/utils/highlight-cache";
+import { useHighlightReady } from "@/utils/highlight-loader";
 import {
   markdownCopyCodeBlockDataSet,
   markdownCopyDataSet,
@@ -99,9 +100,13 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
     [language],
   );
 
+  const highlightReady = useHighlightReady();
   const keyedLines = useMemo<KeyedLine[] | null>(
-    () => highlightToKeyedLines(renderedCode, fenceLanguageToExtension(language)),
-    [renderedCode, language],
+    () =>
+      highlightReady
+        ? highlightToKeyedLines(renderedCode, fenceLanguageToExtension(language))
+        : null,
+    [highlightReady, renderedCode, language],
   );
 
   const isCompact = useIsCompactFormFactor();

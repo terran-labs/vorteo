@@ -138,6 +138,8 @@ class FakeDaemonClient {
   public connectCalls = 0;
   public ensureConnectedCalls = 0;
   public connectionVerifications = 0;
+  public foregroundEnsureConnectedCalls = 0;
+  public backgroundNotifications = 0;
   public reconnectEnabledChanges: boolean[] = [];
   public fetchAgentsCalls: FetchAgentsOptions[] = [];
   public fetchAgentsResponses: Array<
@@ -223,9 +225,14 @@ class FakeDaemonClient {
     });
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  notifyBackgrounded(): void {
+    this.backgroundNotifications += 1;
+  }
+
+  ensureConnected(options?: { verify?: boolean; foreground?: boolean }): void {
     this.ensureConnectedCalls += 1;
     if (options?.verify) this.connectionVerifications += 1;
+    if (options?.foreground) this.foregroundEnsureConnectedCalls += 1;
     if (this.state.status !== "connected") {
       this.setConnectionState({ status: "connected" });
     }
@@ -2065,7 +2072,10 @@ describe("HostRuntimeStore", () => {
       expect(clientB.reconnectEnabledChanges.at(-1)).toBe(true);
       expect(clientA.ensureConnectedCalls).toBe(1);
       expect(clientA.connectionVerifications).toBe(1);
+      expect(clientA.foregroundEnsureConnectedCalls).toBe(1);
+      expect(clientA.backgroundNotifications).toBeGreaterThanOrEqual(1);
       expect(clientB.connectionVerifications).toBe(1);
+      expect(clientB.foregroundEnsureConnectedCalls).toBe(1);
       expect(clientB.ensureConnectedCalls).toBe(1);
       expect(store.getSnapshot(hostA.serverId)?.connectionStatus).toBe("online");
       expect(store.getSnapshot(hostB.serverId)?.connectionStatus).toBe("online");
@@ -2074,6 +2084,85 @@ describe("HostRuntimeStore", () => {
       store.syncHosts([]);
     },
   );
+
+  it("clears probe backoff on foreground resume and dials the last-good connection directly", async () => {
+    const deadLan: HostConnection = {
+      id: "direct:192.168.1.99:6767",
+      type: "directTcp",
+      endpoint: "192.168.1.99:6767",
+    };
+    const tailscaleGood: HostConnection = {
+      id: "direct:m2.tailnet:6767",
+      type: "directTcp",
+      endpoint: "m2.tailnet:6767",
+    };
+    const host = makeHost({
+      serverId: "srv_multi_route",
+      label: "M2 Host",
+      connections: [deadLan, tailscaleGood],
+    });
+
+    const probedConnectionIds: string[] = [];
+    const createdConnectionIds: string[] = [];
+    const initialClient = new FakeDaemonClient();
+    initialClient.setConnectionState({ status: "connected" });
+    const dialedClient = new FakeDaemonClient();
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: ({ connection }) => {
+          createdConnectionIds.push(connection.id);
+          return dialedClient as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ connection }) => {
+          probedConnectionIds.push(connection.id);
+          throw new Error("probe should not block foreground dial of last-good connection");
+        },
+        getClientId: async () => "cid_test_multi_route",
+      },
+    });
+
+    store.syncHosts([host], {
+      initialConnectionByServerId: new Map([
+        [
+          host.serverId,
+          {
+            connectionId: tailscaleGood.id,
+            existingClient: initialClient as unknown as DaemonClient,
+          },
+        ],
+      ]),
+    });
+    await waitForHostOnline(store, host.serverId);
+
+    // Simulate losing the active client while probe backoff is populated (e.g. after 30s backoff).
+    initialClient.setConnectionState({ status: "disconnected", reason: "doze" });
+    const controller = (
+      store as unknown as {
+        controllers: Map<
+          string,
+          {
+            activeClient: DaemonClient | null;
+            connectionLastProbedAt: Map<string, number>;
+          }
+        >;
+      }
+    ).controllers.get(host.serverId)!;
+    controller.connectionLastProbedAt.set(deadLan.id, performance.now());
+    controller.connectionLastProbedAt.set(tailscaleGood.id, performance.now());
+    controller.activeClient = null;
+    probedConnectionIds.length = 0;
+
+    // Foreground wake clears probe backoff and dials the last-good Tailscale route directly.
+    store.setAppVisible(true);
+    expect(controller.connectionLastProbedAt.size).toBe(0);
+    await waitForHostOnline(store, host.serverId);
+    expect(createdConnectionIds).toEqual([tailscaleGood.id]);
+    expect(probedConnectionIds).toEqual([]);
+
+    store.syncHosts([]);
+  });
   beforeEach(async () => {
     await AsyncStorage.clear();
     await AsyncStorage.setItem(

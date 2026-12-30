@@ -123,9 +123,9 @@ const styles = StyleSheet.create((theme) => ({
     letterSpacing: -0.4,
   },
   countThree: {
-    fontSize: 7.5,
-    lineHeight: 9,
-    letterSpacing: -0.5,
+    fontSize: 6.75,
+    lineHeight: 8.5,
+    letterSpacing: -0.6,
   },
   stateCutout: {
     position: "absolute",

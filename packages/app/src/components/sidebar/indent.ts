@@ -15,8 +15,16 @@ export function sidebarIndent(level: number, inset = SIDEBAR_ROW_INSET): number 
   return inset + level * SIDEBAR_INDENT_UNIT;
 }
 
+/**
+ * Shifts a row surface right by `level` hierarchy units so its hover and selected background
+ * highlight starts at its indent level (matching Pinned rows), while preserving `inset` inside
+ * the highlight before the leading icon.
+ */
 export function sidebarIndentStyle(level: number, inset = SIDEBAR_ROW_INSET) {
-  return inlineUnistylesStyle({ paddingLeft: sidebarIndent(level, inset) });
+  return inlineUnistylesStyle({
+    marginLeft: level * SIDEBAR_INDENT_UNIT,
+    paddingLeft: inset,
+  });
 }
 
 /** Shifts a whole block, such as a project inside root folders, by `levels` units. */

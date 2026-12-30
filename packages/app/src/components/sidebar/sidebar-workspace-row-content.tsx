@@ -37,7 +37,7 @@ import { memo, useContext, useMemo, useState, type ReactElement, type ReactNode 
 import { Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Pin } from "lucide-react-native";
-import { sidebarIndent } from "@/components/sidebar/indent";
+import { SIDEBAR_INDENT_UNIT, SIDEBAR_ROW_INSET } from "@/components/sidebar/indent";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
@@ -663,19 +663,14 @@ function WorkspaceStatusRing({
 }
 
 export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
-  // Project children sit one hierarchy level inside the project heading. Keep the
-  // full-width row background while making the parent-child hierarchy visible.
-  projectIndented: { paddingLeft: sidebarIndent(1) },
-  // How far a workspace row sits inside the group header above it — a project row or a
-  // status group header. Both groupings share this one indent, so every grouped workspace row
-  // in the sidebar sits on the same rail regardless of how the list is grouped. Pinned rows
-  // indent from the Pinned header the same way.
-  //
-  // It is row padding rather than a margin on the list, because the row's hover and selected
-  // backgrounds have to keep spanning the group's full width. Indenting the container instead
-  // pulls the highlight in with the content and the row stops lining up with its header.
+  // Project children sit one hierarchy level inside the project heading, with their hover and
+  // selected surface indented to match Pinned rows.
+  projectIndented: { marginLeft: SIDEBAR_INDENT_UNIT, paddingLeft: SIDEBAR_ROW_INSET },
+  // How far a docked status row sits inside its group header, with its hover and selected
+  // surface indented at that same offset.
   rowIndented: {
-    paddingLeft: theme.spacing[2] + theme.spacing[2],
+    marginLeft: theme.spacing[2],
+    paddingLeft: theme.spacing[2],
   },
   rowRight: {
     flexDirection: "row",

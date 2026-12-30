@@ -169,16 +169,22 @@ async function settleFailure(
   route.onFailed(new Error(unsavedMessage(what, unsaved)));
 }
 
+export const OFFLINE_QUEUED_ANSWER = Symbol("offline-queued-answer");
+
 /**
  * Gives an answer, or deletes the question when `input` is null. `send` resolves with the saved
- * version if the Host returned one, and calls `leaving` just before the answer itself goes out:
- * a failure before that is known not to have reached the Host.
+ * version if the Host returned one, `OFFLINE_QUEUED_ANSWER` if held for reconnect delivery, and
+ * calls `leaving` just before the answer itself goes out: a failure before that is known not to
+ * have reached the Host.
  */
 export async function giveAnswer(
   route: AnswerRoute,
   questionId: string,
   input: AnswerInput | null,
-  send: (question: AgentQuestion, leaving: () => void) => Promise<AgentQuestion | undefined>,
+  send: (
+    question: AgentQuestion,
+    leaving: () => void,
+  ) => Promise<AgentQuestion | typeof OFFLINE_QUEUED_ANSWER | undefined>,
 ): Promise<void> {
   const question = hold(route, questionId, input);
   if (!question) return;
@@ -187,6 +193,7 @@ export async function giveAnswer(
     const saved = await send(question, () => {
       sent = true;
     });
+    if (saved === OFFLINE_QUEUED_ANSWER) return;
     confirmAnswer(route, questionId, saved);
   } catch (error) {
     await settleFailure(route, question, { input, error, sent });

@@ -8,11 +8,13 @@ import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
+  selectAgentTimelineState,
   useSessionStore,
   type Agent,
   type ProjectDescriptor,
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
+import { hotStartCache, type HotStartCaptureInput } from "@/runtime/hot-start-cache";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { AgentDirectoryReplica, type AgentLifecycleToken } from "./agent-replica";
 import {
@@ -123,6 +125,7 @@ export interface DirectoryCheckpointStorage {
     checkpoint?: DirectoryCheckpoint,
   ): void;
   replaceDirectoryBaseline?(serverId: string, directory: CachedDirectory): void;
+  clearStaleAgentMarks?(serverId: string, agentIds?: readonly string[]): void;
 }
 
 export interface RefreshAgentDirectoryInput {
@@ -164,6 +167,9 @@ export class DirectorySync {
   private readonly abortSessionWaits = new Set<() => void>();
   private cacheLoad: Promise<void> | null = null;
   private cacheAccepted = false;
+  private hotStartApplied = false;
+  private readonly hotStartCapture: () => HotStartCaptureInput | null;
+  private focusedAgentUnsubscribe: (() => void) | null = null;
   private revision = 0;
   private workspaceRevision = 0;
   private readonly routeDemandIds = new Set<string>();
@@ -180,6 +186,7 @@ export class DirectorySync {
   private workspaceGenerationReady: Promise<void> | null = null;
   private resolveWorkspaceGenerationReady: (() => void) | null = null;
   private readonly rejectedAgentSyncGenerations = new Set<string>();
+  private readonly staleCachedAgentIds = new Set<string>();
 
   constructor(
     private readonly serverId: string,
@@ -188,13 +195,31 @@ export class DirectorySync {
       markAgentLoading: () => void;
       markAgentReady: () => void;
       markAgentError: (error: string) => void;
+      onCriticalSyncSettled?: () => void;
     },
     private readonly checkpoints?: DirectoryCheckpointStorage,
   ) {
-    const persist = (mutations: readonly DirectoryReplicaMutation[]) =>
+    const persist = (mutations: readonly DirectoryReplicaMutation[]) => {
       this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
+      this.scheduleHotStartWrite();
+    };
     this.agents = new AgentDirectoryReplica(serverId, callbacks.onAgentStoppedRunning, persist);
     this.workspaces = new WorkspaceDirectoryReplica(serverId);
+    this.hotStartCapture = () => this.captureHotStartInput();
+    if (this.checkpoints) {
+      hotStartCache.registerHostCapture(this.serverId, this.hotStartCapture);
+      this.focusedAgentUnsubscribe = useSessionStore.subscribe(
+        (state) => state.sessions[this.serverId]?.focusedAgentId ?? null,
+        (focusedAgentId, previousFocusedAgentId) => {
+          if (focusedAgentId && focusedAgentId !== previousFocusedAgentId) {
+            this.scheduleHotStartWrite();
+          }
+        },
+      );
+      // Seed synchronously at construction time when the session already exists so first render
+      // paints cached workspaces, threads, open questions, and active timeline at t=0ms.
+      this.seedHotStartSync();
+    }
   }
 
   connectionChanged(connection: DirectoryConnection): boolean {
@@ -275,6 +300,9 @@ export class DirectorySync {
     this.flushAbortedTransactions();
     this.abortPendingSessionWaits();
     this.finishWorkspaceGenerationWait();
+    this.focusedAgentUnsubscribe?.();
+    this.focusedAgentUnsubscribe = null;
+    hotStartCache.unregisterHostCapture(this.serverId, this.hotStartCapture);
     this.scriptStatusDemand.clear();
     this.releaseSubscriptions();
     this.releaseScriptStatusEvents();
@@ -411,6 +439,7 @@ export class DirectorySync {
         if (this.subscriptionGeneration === subscriptionGeneration) {
           this.satisfiedDemandSource = source;
         }
+        this.callbacks.onCriticalSyncSettled?.();
         return undefined;
       })
       .finally(() => {
@@ -464,17 +493,125 @@ export class DirectorySync {
     this.workspaces.commitCachedWorkspace(cached.workspace, cached.project);
   }
 
+  private seedHotStartSync(): void {
+    if (this.hotStartApplied || this.cacheAccepted || !this.checkpoints) return;
+    const session = useSessionStore.getState().sessions[this.serverId];
+    if (!session) return;
+    this.hotStartApplied = true;
+    if (session.hasHydratedAgents && session.hasHydratedWorkspaces) return;
+    const snapshot = hotStartCache.readHostSync(this.serverId);
+    if (!snapshot) return;
+    if (!session.hasHydratedAgents && snapshot.agents.size > 0) {
+      this.agents.commitHotStart(snapshot.agents);
+    }
+    if (
+      !session.hasHydratedWorkspaces &&
+      (snapshot.workspaces.size > 0 || snapshot.projects.size > 0)
+    ) {
+      this.workspaces.commitHotStart({
+        workspaces: snapshot.workspaces,
+        projects: snapshot.projects,
+      });
+    }
+    if (snapshot.activeTimeline && snapshot.activeTimeline.items.length > 0) {
+      const latest = useSessionStore.getState().sessions[this.serverId];
+      const { agentId, items } = snapshot.activeTimeline;
+      const timelineState = selectAgentTimelineState(latest, agentId);
+      const hasHead = (latest?.agentStreamHead.get(agentId)?.length ?? 0) > 0;
+      if (timelineState.status === "cold" && !hasHead) {
+        useSessionStore.getState().applyAgentTimelineResponseState(this.serverId, agentId, {
+          items,
+          head: [],
+          range: null,
+          older: "none",
+          newer: false,
+          synchronized: false,
+          acknowledgedClientMessageIds: [],
+        });
+      }
+    }
+  }
+
+  private selectHotStartActiveTimeline(
+    session: NonNullable<ReturnType<typeof useSessionStore.getState>["sessions"][string]>,
+  ): HotStartCaptureInput["activeTimeline"] {
+    const readCombined = (agentId: string) => {
+      const tail = session.agentStreamTail.get(agentId) ?? [];
+      const head = session.agentStreamHead.get(agentId) ?? [];
+      return head.length > 0 ? [...tail, ...head] : tail;
+    };
+    const focusedId = session.focusedAgentId;
+    const focused = focusedId ? session.agents.get(focusedId) : undefined;
+    if (focusedId && focused && !focused.archivedAt) {
+      const items = readCombined(focusedId);
+      if (items.length > 0) return { agentId: focusedId, items };
+    }
+    let bestAgentId: string | null = null;
+    let bestActivity = -1;
+    for (const [agentId, tail] of session.agentStreamTail) {
+      if (tail.length === 0) continue;
+      const agent = session.agents.get(agentId);
+      if (!agent || agent.archivedAt) continue;
+      const activity = agent.lastActivityAt.getTime();
+      if (activity >= bestActivity) {
+        bestActivity = activity;
+        bestAgentId = agentId;
+      }
+    }
+    return bestAgentId ? { agentId: bestAgentId, items: readCombined(bestAgentId) } : null;
+  }
+
+  private captureHotStartInput(): HotStartCaptureInput | null {
+    const session = useSessionStore.getState().sessions[this.serverId];
+    if (!session) return null;
+    const activeTimeline = this.selectHotStartActiveTimeline(session);
+    const isEmpty =
+      session.workspaces.size === 0 &&
+      session.projects.size === 0 &&
+      session.agents.size === 0 &&
+      !activeTimeline;
+    // Never wipe a saved startup copy before the Host has confirmed an empty directory.
+    if (isEmpty && !session.hasHydratedWorkspaces && !session.hasHydratedAgents) {
+      return null;
+    }
+    return {
+      workspaces: session.workspaces,
+      projects: session.projects,
+      agents: session.agents,
+      focusedAgentId: session.focusedAgentId,
+      activeTimeline,
+    };
+  }
+
+  private scheduleHotStartWrite(): void {
+    if (!this.checkpoints) return;
+    hotStartCache.scheduleWrite(this.serverId, this.hotStartCapture);
+  }
+
   private loadCachedDirectory(): Promise<void> {
     const checkpoints = this.checkpoints;
     if (!checkpoints) return Promise.resolve();
+    this.seedHotStartSync();
     this.cacheLoad ??= (async () => {
       const revision = this.revision;
       const cached = await checkpoints.readDirectory(this.serverId);
       if (this.cacheAccepted) return;
       if (!useSessionStore.getState().sessions[this.serverId]) return;
-      this.agents.commitCached(cached.agents);
-      this.workspaces.commitCached(cached);
-      if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
+      const startupOnly = {
+        agents: this.agents.commitCached(cached.agents),
+        ...this.workspaces.commitCached(cached),
+      };
+      if (cached.staleAgentIds?.length) {
+        for (const agentId of cached.staleAgentIds) this.staleCachedAgentIds.add(agentId);
+      }
+      if (this.revision === revision) {
+        // A row archived just before the app closed can remain in the startup copy after the saved
+        // checkpoint moved past it. Changes since then would never remove it; a full list does.
+        this.cursors = { ...cached.checkpoint };
+        if (startupOnly.agents) delete this.cursors.agents;
+        if (startupOnly.workspaces) delete this.cursors.workspaces;
+        if (startupOnly.projects) delete this.cursors.projects;
+      }
       this.cacheAccepted = true;
     })();
     return this.cacheLoad;
@@ -564,10 +701,17 @@ export class DirectorySync {
         throw new DirectoryRefreshSupersededError("agent completion was superseded");
       }
       this.revision += 1;
+      const staleRefreshIds = this.reconcileStaleCachedAgentIds(
+        completion.snapshot,
+        completion.deltas,
+      );
       const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas);
       this.persistAgentCursors(completion.snapshot, completion.deltas);
       this.persistCheckpoint();
       this.callbacks.markAgentReady();
+      if (staleRefreshIds.length > 0) {
+        void this.refreshStaleCachedAgents(client, source, staleRefreshIds);
+      }
       return { agents, subscriptionId: completion.snapshot.subscriptionId };
     } catch (error) {
       const deltas = this.agentTransactions.fail(transaction);
@@ -740,6 +884,7 @@ export class DirectorySync {
       ...this.workspaces.snapshot(),
       checkpoint: this.cursors,
     });
+    this.scheduleHotStartWrite();
     if (this.getOnlineConnection()) await this.connectWorkspaceLabels();
   }
 
@@ -756,6 +901,7 @@ export class DirectorySync {
   acceptWorkspaces(workspaces: readonly WorkspaceDescriptor[]): void {
     const mutations = this.workspaces.acceptWorkspaces(workspaces);
     this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
+    if (mutations.length > 0) this.scheduleHotStartWrite();
   }
 
   archiveAgent(agentId: string, archivedAt: string): void {
@@ -769,11 +915,13 @@ export class DirectorySync {
   acceptProject(project: ProjectDescriptor): void {
     const mutations = this.workspaces.acceptProject(project);
     this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
+    if (mutations.length > 0) this.scheduleHotStartWrite();
   }
 
   removeWorkspace(workspaceId: string): void {
     const mutations = this.workspaces.removeWorkspaceSnapshot(workspaceId);
     this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
+    if (mutations.length > 0) this.scheduleHotStartWrite();
   }
 
   markWorkspacesHydrated(hydrated: boolean): void {
@@ -1154,6 +1302,7 @@ export class DirectorySync {
   private applyWorkspaceDelta(delta: WorkspaceDirectoryDelta): void {
     const mutations = this.workspaces.applyDelta(delta);
     this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
+    if (mutations.length > 0) this.scheduleHotStartWrite();
   }
 
   private persistWorkspaceChanges(
@@ -1175,6 +1324,7 @@ export class DirectorySync {
       else if (previous.projects.has(id)) mutations.push({ kind: "project", type: "delete", id });
     }
     this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
+    if (mutations.length > 0) this.scheduleHotStartWrite();
   }
 
   private recordAgentSync(
@@ -1275,6 +1425,59 @@ export class DirectorySync {
     for (const delta of this.agentTransactions.abort())
       this.agents.applyDelta(delta, { summary: this.agentSubscriptionIsSummary });
     for (const delta of this.workspaceTransactions.abort()) this.applyWorkspaceDelta(delta);
+  }
+
+  private reconcileStaleCachedAgentIds(
+    snapshot: AgentSnapshot,
+    deltas: readonly AgentDirectoryDelta[],
+  ): string[] {
+    if (this.staleCachedAgentIds.size === 0) return [];
+    if (snapshot.syncMode !== "changes") {
+      this.staleCachedAgentIds.clear();
+      this.checkpoints?.clearStaleAgentMarks?.(this.serverId);
+      return [];
+    }
+    const covered: string[] = [];
+    for (const entry of snapshot.entries) covered.push(entry.agent.id);
+    for (const removal of snapshot.syncRemovals) covered.push(removal.id);
+    for (const delta of deltas) {
+      covered.push(delta.kind === "remove" ? delta.agentId : delta.agent.id);
+    }
+    if (covered.length > 0) {
+      for (const id of covered) this.staleCachedAgentIds.delete(id);
+      this.checkpoints?.clearStaleAgentMarks?.(this.serverId, covered);
+    }
+    return [...this.staleCachedAgentIds];
+  }
+
+  private async refreshStaleCachedAgents(
+    client: DaemonClient,
+    source: DirectorySourceToken,
+    agentIds: readonly string[],
+  ): Promise<void> {
+    if (typeof client.fetchAgent !== "function") return;
+    const CONCURRENCY = 4;
+    let cursor = 0;
+    const runWorker = async (): Promise<void> => {
+      while (cursor < agentIds.length) {
+        if (!this.isCurrent(client, source)) return;
+        const agentId = agentIds[cursor]!;
+        cursor += 1;
+        try {
+          const fetched = await client.fetchAgent(agentId);
+          if (!this.isCurrent(client, source)) return;
+          this.staleCachedAgentIds.delete(agentId);
+          this.checkpoints?.clearStaleAgentMarks?.(this.serverId, [agentId]);
+          if (fetched?.agent) {
+            this.agents.acceptFetchedAgentDetail(fetched.agent);
+          }
+        } catch {
+          // Leave in staleCachedAgentIds so a subsequent reconnect can retry.
+        }
+      }
+    };
+    const workerCount = Math.min(CONCURRENCY, agentIds.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   }
 
   private abortPendingSessionWaits(): void {

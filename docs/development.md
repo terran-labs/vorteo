@@ -1059,14 +1059,58 @@ The setup script honors `XDG_CACHE_HOME` and `PLAYWRIGHT_BROWSERS_PATH`; use `--
 `packages/app` exports a single-page Expo web app and deploys the `dist/`
 directory to Cloudflare Pages with `npm run deploy:web --workspace=@getpaseo/app`.
 
-PWA install metadata lives in `packages/app/public/manifest.json` and is linked
-from `packages/app/public/index.html`. Keep the install icons in `public/` so
+PWA install metadata lives in `packages/app/public/manifest-vorteo-<hash>.json`.
+`packages/app/public/index.html` selects the manifest for the saved theme
+and shows the themed emblem before the startup diagnostics finish loading.
+Keep the install icons in `public/` so
 Cloudflare serves them from stable root URLs after `expo export`.
 
-Do not add service-worker caching casually. Vorteo is a live control surface for
-agents, and an aggressive service worker can strand installed users on stale web
-code. If offline behavior becomes a product requirement, add it deliberately
-with an update strategy and test the installed-app upgrade path.
+Published web builds register the content-hashed worker in
+`packages/app/public/push-worker-<hash>.js` (`WEB_PUSH_WORKER_URL` in
+`packages/app/src/web-push/browser.ts`) for Web Push and atomic PWA app-shell
+caching. Any edit to the worker requires renaming it to match its 16-hex
+SHA-256 prefix (verified by `packages/app/src/web-push/browser.test.ts`) and
+preserving these upgrade invariants (verified in real Chromium by
+`packages/app/src/web-push/app-shell-worker.upgrade.test.ts`):
+
+1. **Atomic shell and script commits.** After claiming clients on activation,
+   the worker spends up to ten seconds fetching `/` and its dependencies so
+   the second open can start offline. The same checks apply on refresh.
+   A refreshed HTML shell is stored only
+   after every `/_expo/static/` script and stylesheet it references is fetched
+   and cached. Before serving a cached shell, the worker verifies every
+   referenced asset is still present so a Host install that deletes older
+   release files never leaves the app blank.
+2. **Strict MIME checks on static assets.** Responses under `/_expo/static/`
+   are cached only when `response.ok` and their `content-type` matches
+   JavaScript or CSS (never `text/html` SPA fallbacks).
+3. **Network-first reloads and manual redirects.** Browser reloads
+   (`cache: "reload"` or `"no-cache"`), `StaleInterfaceNotice` reloads, and
+   `?interface=` switches bypass the cached shell. All navigation fetches
+   forward the `Accept` header (so coordinator `wantsPage` detects HTML
+   requests) and use `redirect: "manual"`, returning 3xx responses to the
+   browser without ever caching a redirected response.
+4. **Live Dev eviction.** When the server returns any page carrying
+   `vorteo-live-dev-marker` or `vorteo-live-revision`, the worker deletes the
+   cached static shell and declines to cache it so the next open loads Live Dev
+   or the requested safe-mode fallback cleanly. Localhost origins bypass
+   caching entirely.
+5. **On-demand chunk retention and stale-chunk recovery.** Cached lazy chunks
+   are retained up to a bounded cap instead of being pruned on every refresh.
+   Only a `404` or a `200 text/html` fallback for a missing script or stylesheet
+   clears the shell and triggers a recovery reload. The worker limits recovery
+   to once per page URL in 30 seconds. Network errors and gateway errors
+   (`502`, `503`, `504`) leave the page in place even if the error body is HTML.
+6. **Fonts and install assets.** The worker caches hashed appearance stylesheets,
+   WOFF2 fonts, manifests and icons on first use. It serves subsequent requests
+   from cache only when the MIME type matches the asset. Query variants such as
+   `?startup-required` go to the network.
+7. **Frozen images.** A separate cache holds up to 80 same-origin images from
+   versioned snapshot files and immutable question media and thumbnail responses.
+   It accepts only PNG, JPEG, WebP, GIF and SVG. Recent views protect images
+   from eviction while the worker runs. After a restart, eviction uses insertion
+   order until images are viewed again. Range requests, redirects, JSON and
+   HTML never enter this cache.
 
 ## Expo troubleshooting
 

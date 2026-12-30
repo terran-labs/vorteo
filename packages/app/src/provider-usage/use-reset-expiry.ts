@@ -3,6 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { ProviderResetView } from "@getpaseo/protocol/provider-reset";
 import { useFetchQueries } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostDeferredReady } from "@/runtime/reconnect-priority";
 import { useSessionStore } from "@/stores/session-store";
 import { providerResetQueryOptions } from "./reset-query";
 import { soonestExpiringReset, type ExpiringReset } from "./reset-state";
@@ -25,11 +26,12 @@ export function useExpiringResets(
   const hostId = serverId ?? "";
   const client = useHostRuntimeClient(hostId);
   const connected = useHostRuntimeIsConnected(hostId);
+  const deferredReady = useHostDeferredReady(hostId);
   const supported = useSessionStore(
     (state) => state.sessions[hostId]?.serverInfo?.features?.providerResetManagement === true,
   );
   const clientGeneration = useSessionStore((state) => state.sessions[hostId]?.clientGeneration);
-  const enabled = Boolean(active && client && connected && supported);
+  const enabled = Boolean(active && client && connected && supported && deferredReady);
   const inputs = useMemo(
     () =>
       providerIds.map((providerId) =>

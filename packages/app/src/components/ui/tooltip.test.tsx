@@ -223,6 +223,18 @@ describe("TooltipTrigger", () => {
     expect(changed).toHaveBeenLastCalledWith(true);
     send("mouseout");
     expect(changed).toHaveBeenLastCalledWith(false);
+    // Even if the browser drops pointerleave/mouseout on a touch+trackpad device, moving the
+    // mouse over another element closes a non-touch-tapped tooltip immediately.
+    send("pointerover", "mouse");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    const moveAway = new window.MouseEvent("pointermove", {
+      bubbles: true,
+      clientX: 400,
+      clientY: 400,
+    });
+    Object.defineProperty(moveAway, "pointerType", { value: "mouse" });
+    act(() => document.body.dispatchEvent(moveAway));
+    expect(changed).toHaveBeenLastCalledWith(false);
   });
   it.each(["wide touch", "compact"])("shows pointer hover labels on a %s screen", (mode) => {
     touchState.enabled = mode === "wide touch";

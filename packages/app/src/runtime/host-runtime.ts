@@ -1,3 +1,19 @@
+import { removeCachedHostFeatures } from "@/runtime/host-feature-cache";
+import {
+  cancelIdleThreadPrefetch,
+  IDLE_PREFETCH_TIMELINE_LIMIT,
+  scheduleIdleThreadPrefetch,
+  selectIdlePrefetchAgentIds,
+} from "@/runtime/idle-prefetch";
+import {
+  cancelOfflineOutboxRetry,
+  flushOfflineOutboxForServer,
+  scheduleOfflineOutboxRetry,
+} from "@/offline-outbox/flush";
+import { useOfflineOutboxStore } from "@/offline-outbox/store";
+import { readDataSaver } from "@/network-preferences";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { reconnectPriority } from "@/runtime/reconnect-priority";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
 import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import {
@@ -111,6 +127,7 @@ import {
 } from "@/timeline/viewed-timeline-sync";
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
+import { clearCachedMedia } from "@/web-push/browser";
 import { revokePushNotifications } from "@/push-notifications";
 import { getDeviceDictationRecordingStore } from "@/dictation/device-recording-store";
 import { createAppWebSocketFactory } from "./websocket-factory";
@@ -786,6 +803,7 @@ export class HostRuntimeController {
   private started = false;
   private connectionFirstSeenAt = new Map<string, number>();
   private connectionLastProbedAt = new Map<string, number>();
+  private lastGoodConnectionId: string | null = null;
   private switchCandidateConnectionId: string | null = null;
   private switchCandidateHitCount = 0;
   private clientIdPromise: Promise<string> | null = null;
@@ -928,7 +946,39 @@ export class HostRuntimeController {
     await this.runProbeCycleNow();
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  notifyBackgrounded(): void {
+    this.activeClient?.notifyBackgrounded?.();
+  }
+
+  ensureConnected(options?: { verify?: boolean; foreground?: boolean }): void {
+    if (options?.foreground) {
+      // Clear probe backoff so returning to the app never waits on a 30s probe cooldown.
+      this.connectionLastProbedAt.clear();
+      if (this.activeClient) {
+        this.activeClient.ensureConnected(options);
+        return;
+      }
+      const preferredId = this.lastGoodConnectionId;
+      if (
+        preferredId &&
+        !this.authRejectedConnectionIds.has(preferredId) &&
+        findConnectionById(this.host, preferredId)
+      ) {
+        void this.switchToConnection({ connectionId: preferredId });
+        return;
+      }
+      if (
+        this.host.connections.length === 1 &&
+        !this.authRejectedConnectionIds.has(this.host.connections[0]!.id)
+      ) {
+        void this.switchToConnection({ connectionId: this.host.connections[0]!.id });
+        return;
+      }
+      if (this.host.connections.length > 0) {
+        void this.runProbeCycleNow();
+      }
+      return;
+    }
     this.activeClient?.ensureConnected(options);
   }
 
@@ -1595,6 +1645,11 @@ export class HostRuntimeController {
           : {}),
       });
       if (authFailure) {
+        try {
+          await clearCachedMedia();
+        } catch {
+          /* Best-effort media cache purge on sign-out/auth rejection. */
+        }
         const probes = new Map(this.snapshot.probeByConnectionId);
         probes.set(connection.id, { status: "unavailable", latencyMs: null });
         this.updateSnapshot({ probeByConnectionId: probes });
@@ -1627,7 +1682,10 @@ export class HostRuntimeController {
           void failConnection(new DaemonAuthenticationError(client.authFailureReason));
           return;
         }
-        if (state.status === "connected") this.learnRelaySecurity(client, connection.id);
+        if (state.status === "connected") {
+          this.lastGoodConnectionId = connection.id;
+          this.learnRelaySecurity(client, connection.id);
+        }
         this.applyConnectionEvent({ type: "client_state", state, lastError: client.lastError });
         this.updateSnapshot({
           ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
@@ -1786,6 +1844,7 @@ export class HostRuntimeStore {
   private directorySyncByServer = new Map<string, DirectorySync>();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
+  private appVisible = true;
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
   private bootPromise: Promise<void> | null = null;
   private registryLoad: Promise<void> | null = null;
@@ -2093,6 +2152,7 @@ export class HostRuntimeStore {
     rekeyMap(this.lastConnectionStatusByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
     this.replicaCache.reconcileServerId(oldServerId, newServerId);
+    useOfflineOutboxStore.getState().rekeyServerEntries(oldServerId, newServerId);
     projectIconCache.reconcileServerId(oldServerId, newServerId);
     this.directorySyncByServer.get(oldServerId)?.dispose();
     this.directorySyncByServer.delete(oldServerId);
@@ -2104,6 +2164,7 @@ export class HostRuntimeStore {
         markAgentLoading: () => controller.markAgentDirectorySyncLoading(),
         markAgentReady: () => controller.markAgentDirectorySyncReady(),
         markAgentError: (error) => controller.markAgentDirectorySyncError(error),
+        onCriticalSyncSettled: () => reconnectPriority.markCriticalDirectoryReady(newServerId),
       },
       this.replicaCache,
     );
@@ -2480,6 +2541,10 @@ export class HostRuntimeStore {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     // Unsent dictation audio is private to the host it was recorded for.
     await getDeviceDictationRecordingStore().deleteForServer(serverId);
+    removeCachedHostFeatures(serverId);
+    useOfflineOutboxStore.getState().clearServerEntries(serverId);
+    cancelOfflineOutboxRetry(serverId);
+    reconnectPriority.clearHost(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
@@ -2682,6 +2747,7 @@ export class HostRuntimeStore {
           markAgentLoading: () => controller.markAgentDirectorySyncLoading(),
           markAgentReady: () => controller.markAgentDirectorySyncReady(),
           markAgentError: (error) => controller.markAgentDirectorySyncError(error),
+          onCriticalSyncSettled: () => reconnectPriority.markCriticalDirectoryReady(host.serverId),
         },
         this.replicaCache,
       );
@@ -2828,17 +2894,82 @@ export class HostRuntimeStore {
       this.connectionStatusStartedAtByServer.set(serverId, Date.now());
     }
     this.lastConnectionStatusByServer.set(serverId, snapshot.connectionStatus);
+    if (snapshot.connectionStatus !== "online") {
+      reconnectPriority.markHostDisconnected(serverId);
+    }
     const didTransitionOnline =
       snapshot.connectionStatus === "online" && previousStatus !== "online";
     if (didTransitionOnline) {
+      const epoch = `${snapshot.clientGeneration}:${snapshot.connectionEpoch}`;
+      reconnectPriority.beginCriticalHydration(serverId, epoch);
       useSessionStore.getState().bumpHistorySyncGeneration(serverId);
-      // Checkout git data is push-driven; pushes emitted while disconnected are gone for
-      // good (the daemon dedupes by snapshot fingerprint). Mark the caches stale so active
-      // queries refetch now and evicted ones on their next mount.
-      void invalidateCheckoutGitQueriesForServer(queryClient, serverId);
-      invalidateServerDataQueriesAfterReconnect({ queryClient, serverId });
-      void queryClient.invalidateQueries({ queryKey: schedulesQueryBaseKey });
+      // Critical path runs immediately (directory deltas, active timeline, active diff/terminals).
+      invalidateServerDataQueriesAfterReconnect({ queryClient, serverId, priority: "critical" });
+      // Heavy git, provider snapshot, pairing offer, and schedule refreshes run after critical
+      // directory hydration settles (or after the bounded 1.2s ceiling) so reconnect never stalls.
+      reconnectPriority.scheduleAfterCriticalHydration(serverId, () => {
+        // Checkout git data is push-driven; pushes emitted while disconnected are gone for
+        // good (the daemon dedupes by snapshot fingerprint). Mark the caches stale so active
+        // queries refetch now and evicted ones on their next mount.
+        void invalidateCheckoutGitQueriesForServer(queryClient, serverId);
+        invalidateServerDataQueriesAfterReconnect({ queryClient, serverId, priority: "deferred" });
+        void queryClient.invalidateQueries({ queryKey: schedulesQueryBaseKey });
+        this.flushOfflineOutbox(serverId);
+        scheduleIdleThreadPrefetch({
+          serverId,
+          isOnline: () => this.getSnapshot(serverId)?.connectionStatus === "online",
+          isVisible: () => this.appVisible,
+          isDataSaver: () => readDataSaver(),
+          selectCandidates: (recentlyPrefetchedAt, now) => {
+            const session = useSessionStore.getState().sessions[serverId];
+            if (!session) return [];
+            const loadedTimelineAgentIds = new Set<string>();
+            for (const [agentId, items] of session.agentStreamTail) {
+              if (items.length > 0) loadedTimelineAgentIds.add(agentId);
+            }
+            for (const [agentId, items] of session.agentStreamHead) {
+              if (items.length > 0) loadedTimelineAgentIds.add(agentId);
+            }
+            return selectIdlePrefetchAgentIds({
+              serverId,
+              agents: session.agents,
+              pinnedWorkspaceOrder: useSidebarOrderStore.getState().pinnedWorkspaceOrder,
+              loadedTimelineAgentIds,
+              recentlyPrefetchedAt,
+              now,
+            });
+          },
+          prefetchAgent: async (agentId) => {
+            await this.fetchAgentTimeline(serverId, agentId, {
+              limit: IDLE_PREFETCH_TIMELINE_LIMIT,
+            });
+          },
+        });
+      });
     }
+  }
+
+  flushOfflineOutbox(serverId: string): void {
+    const onlineClient = this.getSnapshot(serverId)?.client ?? null;
+    if (!onlineClient || this.getSnapshot(serverId)?.connectionStatus !== "online") return;
+    void flushOfflineOutboxForServer({
+      serverId,
+      client: onlineClient,
+      isOnline: () => this.getSnapshot(serverId)?.connectionStatus === "online",
+    });
+  }
+
+  scheduleOfflineOutboxRetry(serverId: string): void {
+    if (this.getSnapshot(serverId)?.connectionStatus !== "online") return;
+    scheduleOfflineOutboxRetry(serverId, () => {
+      const onlineClient = this.getSnapshot(serverId)?.client ?? null;
+      if (!onlineClient || this.getSnapshot(serverId)?.connectionStatus !== "online") return;
+      return flushOfflineOutboxForServer({
+        serverId,
+        client: onlineClient,
+        isOnline: () => this.getSnapshot(serverId)?.connectionStatus === "online",
+      });
+    });
   }
 
   applyAgentTurnLiveness(
@@ -2944,21 +3075,28 @@ export class HostRuntimeStore {
     return earliestServerId;
   }
 
-  ensureConnectedAll(options?: { verify?: boolean }): void {
+  ensureConnectedAll(options?: { verify?: boolean; foreground?: boolean }): void {
     for (const controller of this.controllers.values()) {
       controller.ensureConnected(options);
     }
   }
 
   setAppVisible(visible: boolean): void {
+    this.appVisible = visible;
     // Keep normal reconnect backoff running while hidden, for as long as the OS
     // lets us execute. Foregrounding bypasses that backoff without closing healthy sockets.
     if (!visible) {
+      for (const serverId of this.controllers.keys()) {
+        cancelIdleThreadPrefetch(serverId);
+      }
+      for (const controller of this.controllers.values()) {
+        controller.notifyBackgrounded();
+      }
       void this.replicaCache.flush();
       return;
     }
 
-    this.ensureConnectedAll({ verify: true });
+    this.ensureConnectedAll({ verify: true, foreground: true });
   }
 
   runProbeCycleNow(serverId?: string): Promise<void> {

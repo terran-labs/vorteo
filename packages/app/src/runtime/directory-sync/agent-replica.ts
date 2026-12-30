@@ -38,6 +38,8 @@ export class AgentDirectoryReplica {
   private readonly directoryRevisions = new Map<string, symbol>();
   private readonly members = new Set<string>();
   private readonly pendingCacheReads = new Set<string>();
+  private readonly hotStartIds = new Set<string>();
+  private readonly liveRemovedIds = new Set<string>();
   private readonly storeProjection: AgentStoreProjection;
 
   constructor(
@@ -65,18 +67,45 @@ export class AgentDirectoryReplica {
     return this.captureTimeline(agentId);
   }
 
-  commitCached(agents: Map<string, Agent>): void {
-    const merged = this.storeProjection.commitCached(agents);
+  commitHotStart(agents: Map<string, Agent>): void {
+    if (agents.size === 0) return;
+    const existing = this.storeProjection.snapshot();
+    for (const agentId of agents.keys()) {
+      if (!existing.has(agentId) && !this.liveRemovedIds.has(agentId)) {
+        this.hotStartIds.add(agentId);
+      }
+    }
+    const merged = this.storeProjection.commitCached(agents, {
+      excludedIds: this.liveRemovedIds,
+    });
     this.members.clear();
     for (const agentId of merged.keys()) {
       this.members.add(agentId);
     }
   }
 
+  /** Returns whether threads that only the startup copy listed are still shown. */
+  commitCached(agents: Map<string, Agent>): boolean {
+    const merged = this.storeProjection.commitCached(agents, {
+      replaceableIds: this.hotStartIds,
+      excludedIds: this.liveRemovedIds,
+    });
+    const startupOnly = [...this.hotStartIds].some((id) => merged.has(id) && !agents.has(id));
+    this.hotStartIds.clear();
+    this.liveRemovedIds.clear();
+    this.members.clear();
+    for (const agentId of merged.keys()) {
+      this.members.add(agentId);
+    }
+    return startupOnly;
+  }
+
   commitCachedAgent(token: AgentLifecycleToken, agent: Agent): boolean {
     this.pendingCacheReads.delete(token.agentId);
     if (token.version !== (this.lifecycleVersions.get(token.agentId) ?? 0)) return false;
-    if (this.members.has(agent.id)) return false;
+    if (this.members.has(agent.id) && !this.hotStartIds.has(agent.id)) return false;
+    this.hotStartIds.delete(agent.id);
+    this.liveRemovedIds.delete(agent.id);
     this.members.add(agent.id);
     this.storeProjection.accept(agent);
     this.storeProjection.publishActivity(agent);
@@ -116,6 +145,8 @@ export class AgentDirectoryReplica {
         : timelineAgent.finishedHelperSince,
     };
     const accepted = this.storeProjection.accept(normalized);
+    this.hotStartIds.delete(accepted.id);
+    this.liveRemovedIds.delete(accepted.id);
     this.members.add(accepted.id);
     this.storeProjection.replacePendingPermissions(accepted);
     this.storeProjection.publishActivity(accepted);
@@ -130,9 +161,13 @@ export class AgentDirectoryReplica {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
     const result = this.storeProjection.applyDelta(delta, options);
     if (delta.kind === "remove") {
+      this.hotStartIds.delete(delta.agentId);
+      this.liveRemovedIds.add(delta.agentId);
       this.members.delete(delta.agentId);
       this.advance(delta.agentId);
     } else {
+      this.hotStartIds.delete(delta.agent.id);
+      this.liveRemovedIds.delete(delta.agent.id);
       this.members.add(delta.agent.id);
       if (!before) this.advance(delta.agent.id);
       if (Date.parse(delta.agent.updatedAt) === result.agent?.updatedAt.getTime()) {
@@ -152,7 +187,28 @@ export class AgentDirectoryReplica {
     if (agent.updatedAt.getTime() === accepted.updatedAt.getTime()) {
       this.directoryRevisions.set(accepted.id, Symbol());
     }
+    this.hotStartIds.delete(accepted.id);
+    this.liveRemovedIds.delete(accepted.id);
     this.members.add(accepted.id);
+    this.persist([this.agentUpsert(accepted)]);
+    return accepted;
+  }
+
+  acceptFetchedAgentDetail(payload: AgentSnapshotPayload): Agent {
+    const normalized = applyLegacyDaemonWorkspaceOwnership({
+      serverId: this.serverId,
+      agent: normalizeAgentSnapshot(payload, this.serverId),
+    });
+    const accepted = this.storeProjection.accept(normalized);
+    this.hotStartIds.delete(accepted.id);
+    this.liveRemovedIds.delete(accepted.id);
+    this.members.add(accepted.id);
+    this.directoryRevisions.set(accepted.id, Symbol());
+    this.storeProjection.replacePendingPermissions(accepted);
+    this.storeProjection.publishActivity(accepted);
+    if (accepted.archivedAt) {
+      clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: accepted.id });
+    }
     this.persist([this.agentUpsert(accepted)]);
     return accepted;
   }
@@ -183,6 +239,8 @@ export class AgentDirectoryReplica {
     }
     this.members.clear();
     this.pendingCacheReads.clear();
+    this.hotStartIds.clear();
+    this.liveRemovedIds.clear();
     // A cursor refresh carries untouched cached rows forward without confirming their lists.
     for (const agentId of nextIds) {
       this.members.add(agentId);
@@ -247,6 +305,7 @@ export class AgentDirectoryReplica {
   }
 
   archive(agentId: string, archivedAt: string): void {
+    this.hotStartIds.delete(agentId);
     this.advance(agentId);
     const archived = this.storeProjection.archive(agentId, archivedAt);
     if (archived) this.persist([this.agentUpsert(archived)]);
@@ -254,6 +313,8 @@ export class AgentDirectoryReplica {
   }
 
   remove(agentId: string): void {
+    this.hotStartIds.delete(agentId);
+    this.liveRemovedIds.add(agentId);
     this.members.delete(agentId);
     this.advance(agentId);
     this.storeProjection.remove(agentId);
@@ -267,6 +328,7 @@ export class AgentDirectoryReplica {
     const wasRunning = this.storeProjection.get(agentId)?.turn.phase === "open";
     const accepted = this.storeProjection.applyTurn(agentId, transition);
     if (!accepted) return;
+    this.hotStartIds.delete(agentId);
     this.persist([this.agentUpsert(accepted)]);
     if (wasRunning && accepted.turn.phase === "idle") this.onStoppedRunning(agentId);
   }

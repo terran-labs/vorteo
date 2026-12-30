@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useIsDockedChrome } from "@/appearance/shape";
+import { sidebarIndentStyle } from "@/components/sidebar/indent";
 import { SIDEBAR_LEADING_HOVER_GROUP } from "@/components/sidebar/leading-slot";
 import { ThreadOutlineRow, type ThreadRowDisclosure } from "@/components/sidebar/thread-outline";
 import type { OpenThread } from "@/components/sidebar/thread-outline-model";
@@ -520,10 +521,11 @@ function FloatingFolderThreadLine({
     () => [
       styles.row,
       styles.rowGroup,
+      indentLevel > 0 && sidebarIndentStyle(indentLevel, 0),
       !selected && styles.rowHoverable,
       selected && styles.rowSelected,
     ],
-    [selected],
+    [indentLevel, selected],
   );
   const line = {
     serverId,
@@ -557,7 +559,13 @@ function FloatingFolderThreadLine({
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
       <View ref={renameRef} style={styles.line}>
-        <WorkspaceThreadLine {...line} selected={selected} disclosure={fold} rowOwnsSurface />
+        <WorkspaceThreadLine
+          {...line}
+          indentLevel={0}
+          selected={selected}
+          disclosure={fold}
+          rowOwnsSurface
+        />
       </View>
       {inlineControls}
       {overlayMenu}

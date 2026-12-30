@@ -33,6 +33,9 @@ export function useSidebarStructure(): SidebarStructure {
   const serverInfo = useSessionStore((state) =>
     serverId ? state.sessions[serverId]?.serverInfo : undefined,
   );
+  const cachedThreadFolders = useSessionStore((state) =>
+    serverId ? state.sessions[serverId]?.cachedServerFeatures?.threadFolders : undefined,
+  );
   const answeredHosts = useSessionStore(
     useShallow((state) => hosts.map((host) => Boolean(state.sessions[host.serverId]?.serverInfo))),
   );
@@ -92,7 +95,8 @@ export function useSidebarStructure(): SidebarStructure {
     }
   }, [serverId, authorityKind, threadFolders, onlineEpoch]);
 
-  const remembered = serverId ? readRememberedStructure(memory, serverId) : undefined;
+  const remembered =
+    (serverId ? readRememberedStructure(memory, serverId) : undefined) ?? cachedThreadFolders;
   return sidebarStructure({ demo, authority, remembered });
 }
 

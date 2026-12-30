@@ -24,7 +24,10 @@ function workspaceRow(page: Page, workspaceId: string) {
 }
 
 function pinnedSection(page: Page) {
-  return page.getByTestId("global-pinned-card");
+  // Ignore the fading skeleton copy during initial reveal so strict assertions match only the live card.
+  return page.locator(
+    '[data-testid="global-pinned-card"]:not([data-testid="sidebar-reveal-skeleton"] *)',
+  );
 }
 
 // Opens the workspace so it becomes the active route selection, which is what the shortcut acts on.
@@ -215,7 +218,7 @@ test.describe("Pin workspace shortcut", () => {
       await expect(pinnedSection(page)).toBeVisible({ timeout: 10_000 });
 
       // Collapsing Pinned hides its copy; the row stays in its project since 8c1575df3.
-      await page.getByTestId("global-pinned-card-toggle").click();
+      await pinnedSection(page).getByTestId("global-pinned-card-toggle").click();
       await expectSidebarRowFoldedAway(pinnedWorkspaceRow(page, workspace.workspaceId));
       await expect(workspaceRow(page, workspace.workspaceId)).toHaveCount(1);
 

@@ -3,14 +3,31 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build, privateWrite, run, shellQuote, writeJson } from "./primitives.mjs";
+import { build, InstallerError, privateWrite, run, shellQuote, writeJson } from "./primitives.mjs";
 
 export const INSTALLATION_SKILL = "scripts/installation-skills/installation-maintenance/SKILL.md";
 export const AGENT_SCRIPT = "scripts/installation-agent.mjs";
 export const SUPERVISOR_ENTRYPOINT = "packages/server/dist/scripts/supervisor-entrypoint.js";
+export const SESSION_HOST_ENTRYPOINT = "packages/server/dist/scripts/session-host-entrypoint.js";
 export const COORDINATOR_ENTRYPOINT =
   "packages/server/dist/server/server/execution-installation/main.js";
 export const WEB_DIST = "packages/server/dist/server/web-ui";
+
+/**
+ * Refuses to switch the Host release link to a release without the session host entrypoint
+ * while the installation's session host job plist is installed. Mirrors
+ * `createSessionHostReleaseGuard` in the coordinator.
+ */
+export function assertSessionHostReleaseSupported({ coordinatorService, manager, release }) {
+  if (existsSync(path.join(release, SESSION_HOST_ENTRYPOINT))) return;
+  const sessionHost = `${coordinatorService.replace(/\.installation$/, "")}.session-host`;
+  if (existsSync(manager.file(sessionHost))) {
+    throw new InstallerError(
+      `Remove the session host job first: release ${path.basename(release)} has no session host support.`,
+      "Turn off durable sessions, wait until the session host runs no sessions, remove the session host job from Installation controls, then try again.",
+    );
+  }
+}
 /**
  * In each built release, beside the installer's stamp: one JSON line per TypeScript compile,
  * naming the compiler, its version and any fallback (scripts/compile-typescript.mjs). It

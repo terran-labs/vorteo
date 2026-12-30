@@ -386,13 +386,14 @@ test("renders Pinned as a collapsible top section matching History, Schedules, a
     .element()
     .querySelector("[dir='auto']");
   const pinnedTitle = page.getByTestId("global-pinned-card-toggle-title").element();
+  // The tile's count bubble is text too, so find the title by its words.
   const questionsTitle = [...questionsGridRow.element().querySelectorAll("[dir='auto']")].find(
     (element) => element.textContent === "Questions",
   );
 
   expect(historyText).not.toBeNull();
   expect(schedulesText).not.toBeNull();
-  expect(questionsTitle).not.toBeNull();
+  expect(questionsTitle).toBeDefined();
   const historyFontSize = getComputedStyle(historyText!).fontSize;
   expect(getComputedStyle(schedulesText!).fontSize).toBe(historyFontSize);
   expect(getComputedStyle(pinnedTitle).fontSize).toBe(historyFontSize);

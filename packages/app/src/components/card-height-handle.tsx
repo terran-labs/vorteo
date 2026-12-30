@@ -23,7 +23,7 @@ const DOUBLE_PRESS_MS = 350;
  * returns the card to automatic sizing.
  *
  * The `divider` placement covers a rule above a section instead, so dragging up grows the section
- * below it. Touch layouts show a small grip there because they have no hover highlight.
+ * below it. No resting grab handle is drawn; users hover (fine pointer) or touch and drag the edge.
  */
 export function CardHeightHandle({
   height,
@@ -35,13 +35,10 @@ export function CardHeightHandle({
   testID,
   placement = "bottom",
   minHeight = CARD_MIN_RESIZE_HEIGHT,
-  grip = false,
 }: {
   placement?: "bottom" | "divider";
   /** Shortest height a drag can leave. */
   minHeight?: number;
-  /** Always draw a small grip, for surfaces where the strip would otherwise be invisible. */
-  grip?: boolean;
   /** The card's current rendered height, where a drag starts. */
   height: number;
   maxHeight: number;
@@ -148,9 +145,6 @@ export function CardHeightHandle({
         pointerEvents="none"
         style={[styles.highlight, divider && styles.dividerHighlight, highlightStyle]}
       />
-      {grip || (divider && !finePointer) ? (
-        <View pointerEvents="none" style={[styles.touchGrip, grip && styles.bottomGrip]} />
-      ) : null}
     </View>
   );
   return isWeb ? target : <GestureDetector gesture={gesture}>{target}</GestureDetector>;
@@ -188,14 +182,6 @@ const styles = StyleSheet.create((theme) => ({
   touchTarget: { height: 20 },
   touchDividerTarget: { top: -10 },
   dividerHighlight: { marginBottom: 0 },
-  touchGrip: {
-    position: "absolute",
-    width: 28,
-    height: 4,
-    borderRadius: 999,
-    backgroundColor: theme.colors.foregroundExtraMuted,
-  },
-  bottomGrip: { bottom: 2, opacity: 0.6 },
   highlight: {
     width: "100%",
     height: 2,
@@ -264,7 +250,6 @@ export function DraggedCardHeightHandle({
   maxHeight,
   placement,
   minHeight,
-  grip,
 }: {
   card: ReturnType<typeof useDraggedCardHeight>;
   cardKey: string | undefined;
@@ -272,7 +257,6 @@ export function DraggedCardHeightHandle({
   maxHeight: number;
   placement?: "bottom" | "divider";
   minHeight?: number;
-  grip?: boolean;
 }) {
   if (!card.active || cardKey === undefined) return null;
   return (
@@ -285,7 +269,6 @@ export function DraggedCardHeightHandle({
       onReset={card.reset}
       placement={placement}
       minHeight={minHeight}
-      grip={grip}
       testID={`${cardKey}-height-handle`}
     />
   );

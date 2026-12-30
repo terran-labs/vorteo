@@ -86,11 +86,46 @@ export const SERVICE_ALLOWED_OPERATIONS: ReadonlySet<string> = new Set([
   "subscription.release.request",
 ]);
 
+const NO_OPERATIONS: ReadonlySet<string> = new Set();
+
+/**
+ * Principal prefixes reserved for sharing (docs/sharing.md). The permission system
+ * gives a session under either prefix nothing: several operations need no permission
+ * at all, so an empty permission list alone would not close them. The person session
+ * guard is the only thing that opens an operation to `person:`, and it runs in the
+ * session before this restriction is consulted. `gateway:` has no guard and stays closed.
+ */
+const SHARING_PRINCIPAL_PREFIXES = ["person:", "gateway:"];
+
+/**
+ * True for people and gateways. Neither is the owner, and each is treated at least
+ * as restrictively as a service principal wherever the server asks who is calling.
+ */
+export function isSharingRestrictedPrincipal(principalId: string | null | undefined): boolean {
+  return SHARING_PRINCIPAL_PREFIXES.some((prefix) => principalId?.startsWith(prefix) === true);
+}
+
 /** Service sessions reach only allowlisted operations, never path-addressed, routed or owner-state ones. */
 export function sessionRestrictionsFor(
   principalId: string | null | undefined,
 ): SessionRestrictions | undefined {
-  return principalId?.startsWith("service:")
-    ? { allowedInbound: SERVICE_ALLOWED_OPERATIONS, deniedInbound: SERVICE_DENIED_OPERATIONS }
-    : undefined;
+  if (principalId?.startsWith("service:"))
+    return { allowedInbound: SERVICE_ALLOWED_OPERATIONS, deniedInbound: SERVICE_DENIED_OPERATIONS };
+  if (isUnrestrictedPrincipal(principalId)) return undefined;
+  return { allowedInbound: NO_OPERATIONS, deniedInbound: NO_OPERATIONS };
+}
+
+/**
+ * The principals whose sessions are bounded by permissions alone: the owner, a Hub
+ * relationship, and a plugin socket, which is admitted as the owner and carries no
+ * session principal. Every other spelling, including `Person:x` or a prefix added
+ * later, may send nothing until it is reviewed here.
+ */
+function isUnrestrictedPrincipal(principalId: string | null | undefined): boolean {
+  return (
+    principalId === null ||
+    principalId === undefined ||
+    principalId === "owner" ||
+    principalId.startsWith("hub:")
+  );
 }

@@ -17,6 +17,7 @@ import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { extensionFromPath, highlightToKeyedLines } from "@/utils/highlight-cache";
+import { useHighlightReady } from "@/utils/highlight-loader";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
@@ -147,13 +148,14 @@ function useDetailStyles(
 }
 
 function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefined {
+  const highlightReady = useHighlightReady();
   return useMemo(() => {
     if (!detail || detail.type !== "edit") return undefined;
     const diffLines = detail.unifiedDiff
       ? parseUnifiedDiff(detail.unifiedDiff)
       : buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
-    return highlightDiffLines(diffLines, detail.filePath);
-  }, [detail]);
+    return highlightReady ? highlightDiffLines(diffLines, detail.filePath) : diffLines;
+  }, [detail, highlightReady]);
 }
 
 interface ShellDetailProps {
@@ -233,9 +235,13 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
+  const highlightReady = useHighlightReady();
   const keyedLines = useMemo(
-    () => (filePath ? highlightToKeyedLines(content, extensionFromPath(filePath)) : null),
-    [content, filePath],
+    () =>
+      highlightReady && filePath
+        ? highlightToKeyedLines(content, extensionFromPath(filePath))
+        : null,
+    [content, filePath, highlightReady],
   );
   const body = (
     <ScrollView

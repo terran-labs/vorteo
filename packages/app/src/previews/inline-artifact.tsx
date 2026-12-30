@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -130,7 +131,14 @@ function ThreadArtifactsProvider({
 }) {
   const supported = usePreviewsSupported(serverId);
   const [activated, setActivated] = useState(!lazy);
-  const { data: gallery, refetch } = usePreviewsGallery(serverId, agentId, supported && activated);
+  const { data: gallery } = usePreviewsGallery(serverId, agentId, supported && activated);
+  const openAttemptRef = useRef(0);
+  useEffect(
+    () => () => {
+      openAttemptRef.current += 1;
+    },
+    [],
+  );
   const agentWorkspaceId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
@@ -189,6 +197,7 @@ function ThreadArtifactsProvider({
     return true;
   });
   const openLink = useStableEvent(async (versionId: string) => {
+    const attempt = (openAttemptRef.current += 1);
     setActivated(true);
     const cached = gallery?.versions.find((version) => version.id === versionId);
     // Live service links are never embedded: they open in the browser like any other link.
@@ -204,11 +213,15 @@ function ThreadArtifactsProvider({
       return;
     }
     try {
-      const { data } = await refetch({ throwOnError: true });
-      if (!data) throw new Error("Could not load the workspace artifacts.");
+      // Fetch directly instead of awaiting observer.refetch({ throwOnError: true }): shared
+      // query invalidations or overlapping clicks can cancel TanStack Query's retryer with
+      // CancelledError even though the daemon call itself succeeded.
+      const data = await actions.fetchGallery();
+      if (attempt !== openAttemptRef.current) return;
       const version = requireArtifactVersion(data, versionId);
       if (!openInPlace(version)) enlarge(version);
     } catch (error) {
+      if (attempt !== openAttemptRef.current) return;
       reportError(error);
     }
   });

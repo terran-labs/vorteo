@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from "expo-router";
 import { useHostRouteServerId } from "@/navigation/host-route-context";
-import { FactoryOverview } from "@/screens/factory/overview";
+import { LazyFactoryOverview as FactoryOverview } from "@/screens/factory/overview-lazy";
 
 export default function FactoryOverviewRoute() {
   const serverId = useHostRouteServerId();

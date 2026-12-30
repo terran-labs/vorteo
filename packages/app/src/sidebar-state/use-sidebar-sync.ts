@@ -1,5 +1,6 @@
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
+import { hostSupportsEffectiveFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import AsyncStorage from "@/storage/app-storage";
 import { useEffect, useState } from "react";
@@ -144,13 +145,13 @@ export function useSidebarSync(): void {
     (state) =>
       !demo &&
       serverId !== undefined &&
-      state.sessions[serverId]?.serverInfo?.features?.sidebarFolders === true,
+      hostSupportsEffectiveFeature(state.sessions[serverId], "sidebarFolders"),
   );
   const threadFoldersSupported = useSessionStore(
     (state) =>
       !demo &&
       serverId !== undefined &&
-      state.sessions[serverId]?.serverInfo?.features?.threadFolders === true,
+      hostSupportsEffectiveFeature(state.sessions[serverId], "threadFolders"),
   );
   const folderPlacesPerMachine = useSessionStore((state) => {
     if (demo || serverId === undefined) return "unsupported" as const;

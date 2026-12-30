@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { closeSync, openSync, writeSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -6,6 +7,7 @@ import { spawn } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { isPlatform } from "../src/test-utils/platform.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
+import { createStdioLogRotator } from "./supervisor.js";
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const supervisorPath = fileURLToPath(new URL("./supervisor.ts", import.meta.url));
@@ -491,5 +493,152 @@ describe("supervisor durable logging", () => {
     expect(result.code).toBe(0);
     expect(result.log).toContain("line after daemon.log is writable\n");
     expect(result.log).toContain('"reason":"log_recovery_probe"');
+  });
+
+  test("caps and copy-rotates redirected host.log without breaking O_APPEND writes", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "paseo-host-log-rotator-"));
+    const hostLog = path.join(tempDir, "host.log");
+    const fd = openSync(hostLog, "a", 0o600);
+    try {
+      const rotator = createStdioLogRotator({
+        env: { VORTEO_HOST_LOG_PATH: hostLog },
+        fds: [fd],
+        maxBytes: 4_096,
+        maxBackups: 2,
+      });
+
+      const firstBatch = Buffer.from("A".repeat(5_000));
+      writeSync(fd, firstBatch);
+      rotator.observeBytes(firstBatch.length);
+
+      expect((await stat(hostLog)).size).toBe(0);
+      expect((await readFile(`${hostLog}.1`, "utf8")).length).toBe(4_096);
+
+      // Next O_APPEND write starts cleanly at offset 0 and rotates .1 -> .2 on second overflow.
+      const secondBatch = Buffer.from("B".repeat(4_500));
+      writeSync(fd, secondBatch);
+      rotator.observeBytes(secondBatch.length);
+
+      expect((await stat(hostLog)).size).toBe(0);
+      expect((await readFile(`${hostLog}.1`, "utf8")).startsWith("B")).toBe(true);
+      expect((await readFile(`${hostLog}.2`, "utf8")).startsWith("A")).toBe(true);
+
+      const finalLine = Buffer.from("tail-after-rotate\n");
+      writeSync(fd, finalLine);
+      expect(await readFile(hostLog, "utf8")).toBe("tail-after-rotate\n");
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  test("resolves installed <root>/logs/host.log from <root>/state/host/daemon.log without env var", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-installed-layout-"));
+    const stateHostDir = path.join(root, "state", "host");
+    const logsDir = path.join(root, "logs");
+    await mkdir(stateHostDir, { recursive: true });
+    await mkdir(logsDir, { recursive: true });
+    const daemonLog = path.join(stateHostDir, "daemon.log");
+    const hostLog = path.join(logsDir, "host.log");
+    const fd = openSync(hostLog, "a", 0o600);
+    try {
+      const rotator = createStdioLogRotator({
+        logFile: { path: daemonLog, rotate: { maxSize: "10M", maxFiles: 10 } },
+        env: {},
+        fds: [fd],
+        maxBytes: 4_096,
+        maxBackups: 2,
+      });
+
+      const payload = Buffer.from("X".repeat(2_000) + "Y".repeat(4_096));
+      writeSync(fd, payload);
+      rotator.checkNow();
+
+      expect((await stat(hostLog)).size).toBe(0);
+      expect(await readFile(`${hostLog}.1`, "utf8")).toBe("Y".repeat(4_096));
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  test("never truncates host.log when no candidate path matches or backup write fails", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-no-truncate-"));
+    const unmatchedLog = path.join(root, "unmatched.log");
+    const unmatchedFd = openSync(unmatchedLog, "a", 0o600);
+    const blockedLog = path.join(root, "blocked.log");
+    const blockedFd = openSync(blockedLog, "a", 0o600);
+    try {
+      // Case 1: descriptor does not match any candidate path -> must NOT truncate.
+      writeSync(unmatchedFd, Buffer.from("U".repeat(5_000)));
+      const unmatchedRotator = createStdioLogRotator({
+        logFile: {
+          path: path.join(root, "state", "host", "daemon.log"),
+          rotate: { maxSize: "10M", maxFiles: 10 },
+        },
+        env: {},
+        fds: [unmatchedFd],
+        maxBytes: 4_096,
+        maxBackups: 2,
+      });
+      unmatchedRotator.checkNow();
+      expect((await stat(unmatchedLog)).size).toBe(5_000);
+
+      // Case 2: backup target (<log>.1) cannot be rotated or overwritten -> must NOT truncate.
+      await mkdir(`${blockedLog}.1`);
+      await mkdir(`${blockedLog}.2`);
+      await writeFile(path.join(`${blockedLog}.2`, "keep"), "x");
+      writeSync(blockedFd, Buffer.from("B".repeat(5_000)));
+      const blockedRotator = createStdioLogRotator({
+        env: { VORTEO_HOST_LOG_PATH: blockedLog },
+        fds: [blockedFd],
+        maxBytes: 4_096,
+        maxBackups: 2,
+      });
+      blockedRotator.checkNow();
+      expect((await stat(blockedLog)).size).toBe(5_000);
+    } finally {
+      closeSync(unmatchedFd);
+      closeSync(blockedFd);
+    }
+  });
+
+  test("disables further rotation with one warning when truncating host.log fails", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-truncate-fail-"));
+    const hostLog = path.join(root, "host.log");
+    const fd = openSync(hostLog, "a", 0o600);
+    const warnings: string[] = [];
+    let truncateAttempts = 0;
+    try {
+      const rotator = createStdioLogRotator({
+        env: { VORTEO_HOST_LOG_PATH: hostLog },
+        fds: [fd],
+        maxBytes: 4_096,
+        maxBackups: 2,
+        onWarning: (message) => warnings.push(message),
+        truncateFile: () => {
+          truncateAttempts += 1;
+          throw new Error("EACCES: truncate denied");
+        },
+      });
+
+      writeSync(fd, Buffer.from("A".repeat(5_000)));
+      rotator.checkNow();
+      expect(truncateAttempts).toBe(1);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("Disabling host.log rotation");
+      expect(await readFile(`${hostLog}.1`, "utf8")).toBe("A".repeat(4_096));
+
+      // Overwrite the backup sentinel and append more log data; later checks must not
+      // retry rotation, rewrite the backup, or emit duplicate warnings.
+      await writeFile(`${hostLog}.1`, "sentinel");
+      writeSync(fd, Buffer.from("B".repeat(5_000)));
+      rotator.observeBytes(5_000);
+      rotator.checkNow();
+
+      expect(truncateAttempts).toBe(1);
+      expect(warnings).toHaveLength(1);
+      expect(await readFile(`${hostLog}.1`, "utf8")).toBe("sentinel");
+    } finally {
+      closeSync(fd);
+    }
   });
 });

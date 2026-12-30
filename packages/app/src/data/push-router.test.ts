@@ -1097,6 +1097,36 @@ describe("server data push router", () => {
     expect(queryClient.getQueryState(otherProviderKey)?.isInvalidated).toBe(false);
   });
 
+  it("separates critical and deferred reconnect invalidations by priority", () => {
+    const queryClient = new QueryClient();
+    const serverId = "server-priority";
+    const providerKey = providersSnapshotQueryKey(serverId);
+    const daemonConfigKey = daemonConfigQueryKey(serverId);
+    const pairingOfferKey = daemonPairingOfferQueryKey(serverId);
+    const diffKey = checkoutDiffQueryKey(serverId, "/repo", "uncommitted", undefined, false);
+    const terminalKey = buildTerminalsQueryKey(serverId, "/repo", "workspace-a");
+
+    queryClient.setQueryData(providerKey, { entries: [], generatedAt: "now", requestId: "p" });
+    queryClient.setQueryData(daemonConfigKey, daemonConfig);
+    queryClient.setQueryData(pairingOfferKey, { relayEnabled: false, url: "" });
+    queryClient.setQueryData(diffKey, { cwd: "/repo", files: [], error: null, requestId: "d" });
+    queryClient.setQueryData(terminalKey, { cwd: "/repo", terminals: [], requestId: "t" });
+
+    invalidateServerDataQueriesAfterReconnect({ queryClient, serverId, priority: "critical" });
+
+    expect(queryClient.getQueryState(diffKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(terminalKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(providerKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(daemonConfigKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(false);
+
+    invalidateServerDataQueriesAfterReconnect({ queryClient, serverId, priority: "deferred" });
+
+    expect(queryClient.getQueryState(providerKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(daemonConfigKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(true);
+  });
+
   it("marks unmounted workspace hash announcements stale without fetching, while keeping active and home scopes live", async () => {
     const queryClient = new QueryClient();
     const serverId = "server-1";

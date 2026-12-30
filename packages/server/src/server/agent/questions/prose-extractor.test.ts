@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentQuestion, QuestionMutation } from "@getpaseo/protocol/agent-questions";
 import { z } from "zod";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
-import { generateStructuredAgentResponseWithFallback } from "../agent-response-loop.js";
+import * as responseLoop from "../agent-response-loop.js";
+import { ProviderQuotaExhaustedError } from "../quota-error.js";
 import { AgentStorage } from "../agent-storage.js";
 import type {
   AgentClient,
@@ -23,7 +24,6 @@ import {
   evaluateProseQuestionStageA,
   extractCompletedTurnForProseCheck,
   hasNewTurnTriggerAfterSeq,
-  limitToOneModelCall,
   normalizeExtractedQuestionToAskMutation,
   stripNonProseForQuestionScan,
   type OpenQuestionSummary,
@@ -812,7 +812,7 @@ describe("Prose question Stage B extraction and filing", () => {
     } as unknown as AgentManager;
 
     await expect(
-      generateStructuredAgentResponseWithFallback({
+      responseLoop.generateStructuredAgentResponseWithFallback({
         manager: managerStub,
         providers: [
           { provider: "claude", model: "claude-haiku-4-5" },
@@ -893,16 +893,90 @@ describe("Prose question safety limits", () => {
       ).toBe(true);
     }
   });
+});
 
-  it("makes at most one model call per extraction even when another provider could follow", async () => {
-    let calls = 0;
-    const runner = limitToOneModelCall(async () => {
-      calls += 1;
-      throw new Error("unusable output");
+describe("Prose question provider selection", () => {
+  it.each([
+    { first: "out", expected: ["second"] },
+    { first: "held", expected: ["second"] },
+    { first: "at floor", expected: ["second"] },
+    { first: "refused", expected: ["first", "second"] },
+    { first: "both refused", expected: ["first", "second"] },
+    { first: "malformed", expected: ["first"] },
+    { first: "healthy", expected: ["first"] },
+  ])("bounds model calls when the first account is $first", async ({ first, expected }) => {
+    const logger = createTestLogger();
+    const agentManager = new AgentManager({ clients: {}, logger });
+    vi.spyOn(agentManager, "supportsToolLessLaunch").mockReturnValue(true);
+    vi.spyOn(agentManager, "getProviderAvailability").mockImplementation(async (provider) => ({
+      provider,
+      available: true,
+      error: null,
+    }));
+    vi.spyOn(agentManager, "isAccountQuotaAllowed").mockImplementation(async (provider) => {
+      if (provider === "first" && first === "out")
+        return { allowed: false, source: "usage_telemetry" };
+      if (provider === "first" && first === "held") return { allowed: false, source: "usage_hold" };
+      return { allowed: true };
     });
-    await expect(runner()).rejects.toThrow("unusable output");
-    await expect(runner()).rejects.toThrow(/one model call/);
-    expect(calls).toBe(1);
+    const run = vi
+      .spyOn(responseLoop, "generateStructuredAgentResponse")
+      .mockResolvedValue({ asksOwnerDecision: false, questions: [] });
+    if (first === "refused")
+      run.mockRejectedValueOnce(new ProviderQuotaExhaustedError("Weekly limit"));
+    if (first === "both refused") run.mockRejectedValue(new Error("Provider unavailable"));
+    if (first === "malformed")
+      run.mockRejectedValue(
+        new responseLoop.StructuredAgentResponseError("Invalid response", {
+          lastResponse: "invalid",
+          validationErrors: [],
+        }),
+      );
+    try {
+      const extractor = createProseQuestionExtractor({
+        agentManager,
+        providerSnapshotManager: {
+          listProviders: async () =>
+            ["first", "second", "third"].map((provider) => ({
+              provider,
+              enabled: true,
+              status: "ready" as const,
+              models: [
+                { provider, id: "gpt-5.6-luna", label: "Luna" },
+                { provider, id: "gpt-5.4-mini", label: "Mini" },
+              ],
+            })),
+        },
+        readDaemonConfig: () => ({
+          questionExtraction: { enabled: true },
+          accountOrderMoves: { enabled: true, afterLast: "wait" },
+          providers: { first: { moveOnAtPct: 10 } },
+        }),
+        readUsage: () => ({
+          fetchedAt: new Date().toISOString(),
+          providers: [
+            {
+              providerId: "first",
+              displayName: "First",
+              status: "available",
+              planLabel: null,
+              fetchedAt: new Date().toISOString(),
+              windows: [
+                { id: "weekly", label: "Week", remainingPct: first === "at floor" ? 10 : 80 },
+              ],
+            },
+          ],
+        }),
+        logger,
+      });
+      const failed = first === "both refused" || first === "malformed";
+      expect((await extractor.inspectTurn(makeTurnInput())).status).toBe(
+        failed ? "failed_open" : "skipped_no_decision",
+      );
+      expect(run.mock.calls.map(([options]) => options.agentConfig.provider)).toEqual(expected);
+    } finally {
+      run.mockRestore();
+    }
   });
 });
 
@@ -919,7 +993,8 @@ describe("Prose question switch", () => {
           return [];
         },
       },
-      readDaemonConfig: () => ({ questionExtraction }),
+      readDaemonConfig: () => ({ questionExtraction, providers: {} }),
+      readUsage: () => null,
       logger,
     });
     const input = makeTurnInput({ assistantReply: "Should I ship the release tonight?" });

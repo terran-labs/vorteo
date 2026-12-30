@@ -1,5 +1,6 @@
 import { useShallow } from "zustand/shallow";
 import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-flow-store";
+import { hostSupportsEffectiveFeature } from "@/runtime/host-features";
 import {
   useSessionStore,
   type SessionState,
@@ -19,9 +20,14 @@ interface EffectiveWorkspaceStatus {
  * without this a finished terminal could be lost beside a finished sub-thread.
  */
 export function reportsFinishedTerminals(
-  session: { serverInfo?: SessionState["serverInfo"] } | undefined,
+  session:
+    | {
+        serverInfo?: SessionState["serverInfo"];
+        cachedServerFeatures?: SessionState["cachedServerFeatures"];
+      }
+    | undefined,
 ): boolean {
-  return session?.serverInfo?.features?.workspaceTerminalFinished === true;
+  return hostSupportsEffectiveFeature(session, "workspaceTerminalFinished");
 }
 
 interface EffectiveWorkspaceStatusInput {

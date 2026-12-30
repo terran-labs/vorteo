@@ -37,6 +37,7 @@ import { getEventCoordinates, isKeyboardEvent } from "@dnd-kit/utilities";
 import { LiftedDragCard } from "./drag-reorder/wobble-overlay";
 import { useDampedDragScroll } from "./drag-reorder/use-damped-drag-scroll.web";
 import { getDragActivationConstraints } from "./drag-reorder";
+import { SIDEBAR_ROW_INSET } from "./sidebar/indent";
 import { useShallowStableRecord, useStableListenerRecord } from "./drag-reorder/stable-records";
 import type {
   DraggableListDropTarget,
@@ -125,7 +126,7 @@ const LINE_THICKNESS = 2;
 
 type TreeIndicator =
   | { kind: "line"; top: number; left: number }
-  | { kind: "into"; top: number; height: number };
+  | { kind: "into"; top: number; left: number; height: number };
 
 interface TreeGesture<P> {
   activeKey: string;
@@ -154,7 +155,7 @@ function sameIndicator(left: TreeIndicator | null, right: TreeIndicator | null):
     return left.top === right.top && left.left === right.left;
   }
   if (left.kind === "into" && right.kind === "into") {
-    return left.top === right.top && left.height === right.height;
+    return left.top === right.top && left.left === right.left && left.height === right.height;
   }
   return false;
 }
@@ -237,7 +238,14 @@ function indicatorFor<P extends DraggableTreePlacement>(input: {
     const node = placement.container === null ? undefined : nodes.get(placement.container);
     if (!node) return null;
     const rect = node.getBoundingClientRect();
-    return { kind: "into", top: rect.top - containerTop, height: rect.height };
+    const targetDepth = Math.max(0, placement.depth - 1);
+    const baseMargin = Math.max(0, input.baseInset - SIDEBAR_ROW_INSET);
+    return {
+      kind: "into",
+      top: rect.top - containerTop,
+      left: baseMargin + targetDepth * input.indentUnit,
+      height: rect.height,
+    };
   }
   const left = input.baseInset + placement.depth * input.indentUnit;
   const below = placement.lineBeforeKey === null ? undefined : nodes.get(placement.lineBeforeKey);
@@ -348,7 +356,10 @@ function TreeDropIndicator({
     return (
       <View
         pointerEvents="none"
-        style={[styles.into, { top: indicator.top, height: indicator.height }]}
+        style={[
+          styles.into,
+          { top: indicator.top, left: indicator.left, height: indicator.height },
+        ]}
         testID="draggable-tree-into"
       />
     );

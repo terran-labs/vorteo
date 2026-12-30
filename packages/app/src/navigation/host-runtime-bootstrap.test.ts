@@ -427,4 +427,85 @@ describe("host runtime app lifecycle", () => {
       expect(subscribed).toBe(false);
     },
   );
+
+  it("listens to web wake events, coalesces bursts within 50ms, and ignores wake events while hidden", () => {
+    const visibility: boolean[] = [];
+    const docListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<() => void>>();
+    let visibilityState = "visible";
+    let clock = 1_000;
+
+    const makeTarget = (map: Map<string, Set<() => void>>) => ({
+      addEventListener: (type: string, fn: () => void) => {
+        const set = map.get(type) ?? new Set<() => void>();
+        set.add(fn);
+        map.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        map.get(type)?.delete(fn);
+      },
+    });
+    const emit = (map: Map<string, Set<() => void>>, type: string) => {
+      for (const fn of map.get(type) ?? []) fn();
+    };
+
+    const dispose = bindHostRuntimeAppState(
+      { setAppVisible: (visible) => visibility.push(visible) },
+      {
+        currentState: "active",
+        addEventListener: () => ({ remove: () => {} }),
+      },
+      {
+        window: makeTarget(winListeners),
+        document: {
+          ...makeTarget(docListeners),
+          get visibilityState() {
+            return visibilityState;
+          },
+        },
+        now: () => clock,
+        coalesceMs: 50,
+      },
+    );
+
+    expect(visibility).toEqual([true]);
+
+    // Burst of Android wake events within 10ms fires immediately once and coalesces duplicates.
+    emit(docListeners, "visibilitychange");
+    clock += 5;
+    emit(docListeners, "resume");
+    clock += 5;
+    emit(winListeners, "pageshow");
+    clock += 5;
+    emit(winListeners, "focus");
+    clock += 5;
+    emit(winListeners, "online");
+    expect(visibility).toEqual([true, true]);
+
+    // Past the 50ms window, another wake signal fires immediately.
+    clock += 60;
+    emit(winListeners, "online");
+    expect(visibility).toEqual([true, true, true]);
+
+    // Going hidden fires false and suppresses window focus/online until visible again.
+    visibilityState = "hidden";
+    emit(docListeners, "visibilitychange");
+    emit(winListeners, "focus");
+    emit(winListeners, "pageshow");
+    emit(docListeners, "resume");
+    expect(visibility).toEqual([true, true, true, false]);
+
+    // Returning to visible resets the coalesce latch and wakes immediately.
+    visibilityState = "visible";
+    emit(docListeners, "visibilitychange");
+    expect(visibility).toEqual([true, true, true, false, true]);
+
+    // Dispose removes every registered web listener.
+    dispose();
+    expect(docListeners.get("visibilitychange")?.size).toBe(0);
+    expect(docListeners.get("resume")?.size).toBe(0);
+    expect(winListeners.get("pageshow")?.size).toBe(0);
+    expect(winListeners.get("focus")?.size).toBe(0);
+    expect(winListeners.get("online")?.size).toBe(0);
+  });
 });

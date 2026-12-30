@@ -353,7 +353,7 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
         const { verdict, write } = await writing(() =>
           claims.take(claim.item, generationOf(claim)),
         );
-        if (verdict.kind === "taken") keep(claim, write, verdict.expiresAtMs);
+        if (verdict.kind === "taken" && !closed) keep(claim, write, verdict.expiresAtMs);
         return verdict;
       });
     },
@@ -368,7 +368,7 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
           drop(claim);
           return false;
         }
-        keep(claim, write, verdict.expiresAtMs);
+        if (!closed) keep(claim, write, verdict.expiresAtMs);
         return true;
       });
     },
@@ -398,9 +398,11 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     },
     release(claim) {
       drop(claim);
+      if (closed) return Promise.resolve();
       return inTurn(claim, async () => {
         // A take or a resume that was under way may have kept it again.
         drop(claim);
+        if (closed) return;
         await claimsOf(claim).release(claim.item, generationOf(claim));
       });
     },

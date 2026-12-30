@@ -598,7 +598,16 @@ export function useFolderRowControls({
   );
   const renderFolderMenu = useCallback(
     (
-      { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
+      {
+        project,
+        space,
+        hasPlace,
+        folder,
+        pinned,
+        hasChildren,
+        collapsed,
+        includeNewThread,
+      }: FolderMenuRow,
       state?: FolderMenuState,
     ) => (
       <FolderMenu
@@ -610,6 +619,7 @@ export function useFolderRowControls({
         actions={menuActions}
         onRequest={handlers.onMenuRequest}
         onNew={handlers.onNew}
+        includeNewThread={includeNewThread}
         onFailed={onFailed}
         project={project}
         space={space}

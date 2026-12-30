@@ -340,3 +340,244 @@ test("a provider without selection support never receives a requested credit", a
   await service.confirm("primary", "first", prepared.operation!.operationId);
   expect(attempts[0]?.creditId).toBeUndefined();
 });
+
+test("caches provider reset reads, deduplicates concurrent reads, and refreshes stale-while-revalidate", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-reset-cache-"));
+  directories.push(directory);
+  let now = 100_000;
+  let sessionOpens = 0;
+  let count = 3;
+  let releasePendingRead: (() => void) | null = null;
+  const service = new ProviderResetService({
+    store: new ResetCreditStore(directory),
+    logger: pino({ level: "silent" }),
+    readCacheTtlMs: 60_000,
+    readStaleTtlMs: 300_000,
+    now: () => now,
+    refreshUsage: async () => {},
+    getClient: () => ({
+      openResetCreditSession: async () => {
+        sessionOpens += 1;
+        return {
+          canRedeem: true,
+          canSelectCredit: false,
+          read: async () => {
+            if (releasePendingRead) {
+              await new Promise<void>((resolve) => {
+                const done = releasePendingRead;
+                releasePendingRead = null;
+                done?.();
+                setTimeout(resolve, 10);
+              });
+            }
+            return {
+              status: "available",
+              accountId: "acc",
+              accountLabel: null,
+              availableCount: count,
+              credits: null,
+            };
+          },
+          consume: async () => "reset",
+          dispose: async () => {},
+        };
+      },
+    }),
+  });
+
+  // Concurrent cold reads share a single provider session.
+  const [first, second] = await Promise.all([service.read("codex"), service.read("codex")]);
+  expect(sessionOpens).toBe(1);
+  expect(first.snapshot).toMatchObject({ availableCount: 3 });
+  expect(second.snapshot).toMatchObject({ availableCount: 3 });
+
+  // Warm read within TTL serves immediately without opening another session.
+  count = 5;
+  now += 30_000;
+  const warm = await service.read("codex");
+  expect(sessionOpens).toBe(1);
+  expect(warm.snapshot).toMatchObject({ availableCount: 3 });
+
+  // Stale-while-revalidate (past 60s, within 300s) returns immediately and refreshes asynchronously.
+  now += 40_000;
+  const staleImmediate = await service.read("codex");
+  expect(staleImmediate.snapshot).toMatchObject({ availableCount: 3 });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(sessionOpens).toBe(2);
+  const refreshed = await service.read("codex");
+  expect(refreshed.snapshot).toMatchObject({ availableCount: 5 });
+});
+
+test("an in-flight read started before prepare/confirm cannot repopulate stale credits into the cache", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-reset-race-"));
+  directories.push(directory);
+  let now = 100_000;
+  let availableCount = 1;
+  let resolveSlowRead: (() => void) | null = null;
+  let readCallCount = 0;
+
+  const service = new ProviderResetService({
+    store: new ResetCreditStore(directory),
+    logger: pino({ level: "silent" }),
+    readCacheTtlMs: 60_000,
+    readStaleTtlMs: 300_000,
+    now: () => now,
+    refreshUsage: async () => {},
+    getClient: () => ({
+      openResetCreditSession: async () => ({
+        canRedeem: true,
+        canSelectCredit: false,
+        read: async () => {
+          readCallCount += 1;
+          const capturedCount = availableCount;
+          if (readCallCount === 1) {
+            await new Promise<void>((resolve) => {
+              resolveSlowRead = resolve;
+            });
+          }
+          return {
+            status: "available",
+            accountId: "acc",
+            accountLabel: null,
+            availableCount: capturedCount,
+            credits: null,
+          };
+        },
+        consume: async () => {
+          availableCount = 0;
+          return "reset";
+        },
+        dispose: async () => {},
+      }),
+    }),
+  });
+
+  // Start a slow read while 1 credit is still available.
+  const slowReadPromise = service.read("codex");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(resolveSlowRead).not.toBeNull();
+
+  // Prepare and confirm spend the credit while the first read is still in flight.
+  const prepared = await service.prepare("codex", "acc");
+  await service.confirm("codex", "acc", prepared.operation!.operationId);
+
+  // Now let the pre-reset read resolve; it must NOT overwrite the post-reset cache (0 credits).
+  resolveSlowRead!();
+  await slowReadPromise;
+
+  const afterRace = await service.read("codex");
+  expect(afterRace.snapshot).toMatchObject({ availableCount: 0 });
+});
+
+test("a read started after confirm/prepare entry but before the outcome settles cannot overwrite the settled cache", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-reset-mid-confirm-race-"));
+  directories.push(directory);
+  let now = 200_000;
+  let availableCount = 1;
+  let releaseConsume: (() => void) | null = null;
+  let releaseMidRead: (() => void) | null = null;
+  let sessionIndex = 0;
+
+  const service = new ProviderResetService({
+    store: new ResetCreditStore(directory),
+    logger: pino({ level: "silent" }),
+    readCacheTtlMs: 60_000,
+    readStaleTtlMs: 300_000,
+    now: () => now,
+    refreshUsage: async () => {},
+    getClient: () => ({
+      openResetCreditSession: async () => {
+        const mySession = ++sessionIndex;
+        return {
+          canRedeem: true,
+          canSelectCredit: false,
+          read: async () => {
+            const captured = availableCount;
+            // Session 3 is the mid-confirm read that starts after confirm bumped entry generation
+            // but before consume() finishes spending the credit.
+            if (mySession === 3) {
+              await new Promise<void>((resolve) => {
+                releaseMidRead = resolve;
+              });
+            }
+            return {
+              status: "available",
+              accountId: "acc",
+              accountLabel: null,
+              availableCount: captured,
+              credits: null,
+            };
+          },
+          consume: async () => {
+            await new Promise<void>((resolve) => {
+              releaseConsume = resolve;
+            });
+            availableCount = 0;
+            return "reset";
+          },
+          dispose: async () => {},
+        };
+      },
+    }),
+  });
+
+  // Session 1: prepare the reset.
+  const prepared = await service.prepare("codex", "acc");
+
+  // Session 2: start confirm (bumps entry generation, pauses inside consume before credit is spent).
+  const confirmPromise = service.confirm("codex", "acc", prepared.operation!.operationId);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(releaseConsume).not.toBeNull();
+
+  // Session 3: start a concurrent read right after confirm's entry invalidation while credit is still 1.
+  const midReadPromise = service.read("codex");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(releaseMidRead).not.toBeNull();
+
+  // Let confirm spend the credit and invalidate the cache on settlement.
+  releaseConsume!();
+  await confirmPromise;
+
+  // Now let the mid-confirm read finish; it must NOT put the spent credit (1) back in cache.
+  releaseMidRead!();
+  await midReadPromise;
+
+  const cachedAfter = await service.read("codex");
+  expect(cachedAfter.snapshot).toMatchObject({ availableCount: 0 });
+});
+
+test("a read right after confirm queries the provider freshly rather than serving a cached confirm view", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-reset-post-confirm-read-"));
+  directories.push(directory);
+  let failRead = false;
+
+  const service = new ProviderResetService({
+    store: new ResetCreditStore(directory),
+    logger: pino({ level: "silent" }),
+    refreshUsage: async () => {},
+    getClient: () => ({
+      openResetCreditSession: async () => ({
+        canRedeem: true,
+        canSelectCredit: false,
+        read: async () => {
+          if (failRead) throw new Error("provider-down");
+          return {
+            status: "available",
+            accountId: "acc",
+            accountLabel: null,
+            availableCount: 1,
+            credits: null,
+          };
+        },
+        consume: async () => "reset",
+        dispose: async () => {},
+      }),
+    }),
+  });
+
+  const prepared = await service.prepare("codex", "acc");
+  await service.confirm("codex", "acc", prepared.operation!.operationId);
+
+  failRead = true;
+  await expect(service.read("codex")).rejects.toThrow("provider-down");
+});

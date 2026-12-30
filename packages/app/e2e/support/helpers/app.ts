@@ -34,6 +34,17 @@ export const gotoHome = async (page: Page) => {
 /** Where Settings opens on a wide window: its first section. Phones stay on the section list. */
 export const DESKTOP_SETTINGS_URL = /\/settings\/profiles$/;
 
+/**
+ * Waits for the Settings screen, which loads its code the first time it opens. Its address
+ * changes before the screen arrives, so a check made straight after the address can miss it.
+ */
+export const waitForSettingsScreen = async (page: Page) => {
+  const screen = page.locator(
+    '[data-testid="settings-sidebar"], [data-testid="settings-scroll-page"], [data-testid^="settings-tools-drillin-"]',
+  );
+  await expect(screen.filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+};
+
 export const openSettings = async (page: Page) => {
   if ((page.viewportSize()?.width ?? 1280) < 600) {
     const menu = page.getByTestId("menu-button").filter({ visible: true }).first();
@@ -70,6 +81,7 @@ export const openSettings = async (page: Page) => {
     await settingsButton.click();
   }
   await expect(page).toHaveURL(/\/settings(?:\/profiles)?$/);
+  await waitForSettingsScreen(page);
 };
 
 export const setWorkingDirectory = async (page: Page, directory: string) => {

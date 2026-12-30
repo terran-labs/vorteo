@@ -37,6 +37,10 @@ export class WorkspaceDirectoryReplica {
   private workspaces = new Map<string, WorkspaceDescriptor>();
   private projects = new Map<string, ProjectDescriptor>();
   private workspaceIdsByProject = new Map<string, Set<string>>();
+  private readonly hotStartWorkspaceIds = new Set<string>();
+  private readonly hotStartProjectIds = new Set<string>();
+  private readonly liveRemovedWorkspaceIds = new Set<string>();
+  private readonly liveRemovedProjectIds = new Set<string>();
 
   constructor(private readonly serverId: string) {}
 
@@ -47,17 +51,79 @@ export class WorkspaceDirectoryReplica {
     return this.upsertWorkspace(normalizeWorkspaceDescriptor(delta.workspace));
   }
 
-  commitCached(input: {
+  commitHotStart(input: {
     workspaces: Map<string, WorkspaceDescriptor>;
     projects: Map<string, ProjectDescriptor>;
   }): void {
-    // Only a live snapshot can confirm an empty directory.
     if (input.workspaces.size === 0 && input.projects.size === 0) return;
+    const nextWorkspaces = new Map(this.workspaces);
+    for (const [id, workspace] of input.workspaces) {
+      if (this.workspaces.has(id) || this.liveRemovedWorkspaceIds.has(id)) continue;
+      nextWorkspaces.set(id, workspace);
+      this.hotStartWorkspaceIds.add(id);
+    }
+    const nextProjects = new Map(this.projects);
+    for (const [id, project] of input.projects) {
+      if (this.projects.has(id) || this.liveRemovedProjectIds.has(id)) continue;
+      nextProjects.set(id, project);
+      this.hotStartProjectIds.add(id);
+    }
+    this.replace({ workspaces: nextWorkspaces, projects: nextProjects });
+    if (nextWorkspaces.size > 0 || nextProjects.size > 0) {
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(this.serverId, true);
+    }
+  }
+
+  /**
+   * Returns which directories still show rows that only the startup copy listed. The saved
+   * checkpoint does not describe those rows, so the caller must ask the Host for a full list.
+   */
+  commitCached(input: {
+    workspaces: Map<string, WorkspaceDescriptor>;
+    projects: Map<string, ProjectDescriptor>;
+  }): { workspaces: boolean; projects: boolean } {
+    // Only a live snapshot can confirm an empty directory.
+    if (input.workspaces.size === 0 && input.projects.size === 0) {
+      return {
+        workspaces: this.hotStartWorkspaceIds.size > 0,
+        projects: this.hotStartProjectIds.size > 0,
+      };
+    }
+    const nextWorkspaces = new Map<string, WorkspaceDescriptor>();
+    for (const [id, workspace] of input.workspaces) {
+      if (this.liveRemovedWorkspaceIds.has(id)) continue;
+      nextWorkspaces.set(id, workspace);
+    }
+    const incomingWorkspacesNonEmpty = nextWorkspaces.size > 0;
+    for (const [id, workspace] of this.workspaces) {
+      // Allow IndexedDB to replace hot-start-only workspaces, while preserving live updates.
+      if (incomingWorkspacesNonEmpty && this.hotStartWorkspaceIds.has(id)) continue;
+      nextWorkspaces.set(id, workspace);
+    }
+    const nextProjects = new Map<string, ProjectDescriptor>();
+    for (const [id, project] of input.projects) {
+      if (this.liveRemovedProjectIds.has(id)) continue;
+      nextProjects.set(id, project);
+    }
+    const incomingProjectsNonEmpty = nextProjects.size > 0;
+    for (const [id, project] of this.projects) {
+      if (incomingProjectsNonEmpty && this.hotStartProjectIds.has(id)) continue;
+      nextProjects.set(id, project);
+    }
+    const startupOnly = {
+      workspaces: !incomingWorkspacesNonEmpty && this.hotStartWorkspaceIds.size > 0,
+      projects: !incomingProjectsNonEmpty && this.hotStartProjectIds.size > 0,
+    };
+    this.hotStartWorkspaceIds.clear();
+    this.hotStartProjectIds.clear();
+    this.liveRemovedWorkspaceIds.clear();
+    this.liveRemovedProjectIds.clear();
     this.replace({
-      workspaces: new Map([...input.workspaces, ...this.workspaces]),
-      projects: new Map([...input.projects, ...this.projects]),
+      workspaces: nextWorkspaces,
+      projects: nextProjects,
     });
     useSessionStore.getState().setHasWorkspaceDirectorySnapshot(this.serverId, true);
+    return startupOnly;
   }
 
   commitCachedWorkspace(
@@ -65,7 +131,13 @@ export class WorkspaceDirectoryReplica {
     project: ProjectDescriptor | undefined,
   ): void {
     if (shouldSuppressWorkspaceForLocalArchive({ serverId: this.serverId, workspace })) return;
-    if (project) this.setProject(project);
+    if (project) {
+      this.hotStartProjectIds.delete(project.projectId);
+      this.liveRemovedProjectIds.delete(project.projectId);
+      this.setProject(project);
+    }
+    this.hotStartWorkspaceIds.delete(workspace.id);
+    this.liveRemovedWorkspaceIds.delete(workspace.id);
     this.setWorkspace(workspace);
   }
 
@@ -73,6 +145,10 @@ export class WorkspaceDirectoryReplica {
     snapshot: WorkspaceDirectorySnapshot,
     deltas: readonly WorkspaceDirectoryDelta[],
   ): DirectoryReplicaMutation[] {
+    this.hotStartWorkspaceIds.clear();
+    this.hotStartProjectIds.clear();
+    this.liveRemovedWorkspaceIds.clear();
+    this.liveRemovedProjectIds.clear();
     this.replace(snapshot);
     const mutations = deltas.flatMap((delta) => this.applyDelta(delta));
     useSessionStore.getState().setHasHydratedWorkspaces(this.serverId, true);
@@ -93,11 +169,15 @@ export class WorkspaceDirectoryReplica {
   }
 
   acceptProject(project: ProjectDescriptor): DirectoryReplicaMutation[] {
+    this.hotStartProjectIds.delete(project.projectId);
+    this.liveRemovedProjectIds.delete(project.projectId);
     this.setProject(project);
     return [{ kind: "project", type: "upsert", id: project.projectId, value: project }];
   }
 
   removeWorkspaceSnapshot(workspaceId: string): DirectoryReplicaMutation[] {
+    this.hotStartWorkspaceIds.delete(workspaceId);
+    this.liveRemovedWorkspaceIds.add(workspaceId);
     this.deleteWorkspace(workspaceId);
     return [{ kind: "workspace", type: "delete", id: workspaceId }];
   }
@@ -139,10 +219,14 @@ export class WorkspaceDirectoryReplica {
       const mutations: DirectoryReplicaMutation[] = [
         { kind: "project", type: "delete", id: delta.projectId },
       ];
+      this.hotStartProjectIds.delete(delta.projectId);
+      this.liveRemovedProjectIds.add(delta.projectId);
       this.projects.delete(delta.projectId);
       useSessionStore.getState().removeProject(this.serverId, delta.projectId);
       for (const workspaceId of this.workspaceIdsByProject.get(delta.projectId) ?? []) {
         if (this.workspaces.get(workspaceId)?.projectMembership) continue;
+        this.hotStartWorkspaceIds.delete(workspaceId);
+        this.liveRemovedWorkspaceIds.add(workspaceId);
         this.deleteWorkspace(workspaceId);
         mutations.push({ kind: "workspace", type: "delete", id: workspaceId });
       }
@@ -150,6 +234,8 @@ export class WorkspaceDirectoryReplica {
     }
 
     const project = normalizeProjectDescriptor(delta.project);
+    this.hotStartProjectIds.delete(project.projectId);
+    this.liveRemovedProjectIds.delete(project.projectId);
     this.setProject(project);
     const mutations: DirectoryReplicaMutation[] = [
       { kind: "project", type: "upsert", id: project.projectId, value: project },
@@ -177,16 +263,22 @@ export class WorkspaceDirectoryReplica {
       kind: "remove";
     },
   ): DirectoryReplicaMutation[] {
+    this.hotStartWorkspaceIds.delete(delta.id);
+    this.liveRemovedWorkspaceIds.add(delta.id);
     this.deleteWorkspace(delta.id);
     const mutations: DirectoryReplicaMutation[] = [
       { kind: "workspace", type: "delete", id: delta.id },
     ];
     if (delta.emptyProject) {
       const project = normalizeProjectDescriptor(delta.emptyProject);
+      this.hotStartProjectIds.delete(project.projectId);
+      this.liveRemovedProjectIds.delete(project.projectId);
       this.setProject(project);
       mutations.push({ kind: "project", type: "upsert", id: project.projectId, value: project });
     }
     if (delta.removedProjectId) {
+      this.hotStartProjectIds.delete(delta.removedProjectId);
+      this.liveRemovedProjectIds.add(delta.removedProjectId);
       this.projects.delete(delta.removedProjectId);
       useSessionStore.getState().removeProject(this.serverId, delta.removedProjectId);
       mutations.push({ kind: "project", type: "delete", id: delta.removedProjectId });
@@ -200,10 +292,14 @@ export class WorkspaceDirectoryReplica {
 
   private upsertWorkspace(workspace: WorkspaceDescriptor): DirectoryReplicaMutation[] {
     if (shouldSuppressWorkspaceForLocalArchive({ serverId: this.serverId, workspace })) {
+      this.hotStartWorkspaceIds.delete(workspace.id);
+      this.liveRemovedWorkspaceIds.add(workspace.id);
       if (!this.workspaces.has(workspace.id)) return [];
       this.deleteWorkspace(workspace.id);
       return [{ kind: "workspace", type: "delete", id: workspace.id }];
     }
+    this.hotStartWorkspaceIds.delete(workspace.id);
+    this.liveRemovedWorkspaceIds.delete(workspace.id);
     this.setWorkspace(workspace);
     return [{ kind: "workspace", type: "upsert", id: workspace.id, value: workspace }];
   }

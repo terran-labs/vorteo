@@ -29,7 +29,9 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { sidebarContainerRowStyles } from "./container-row";
 import { expandGlobalCard, globalCardLayout, SidebarHeightContext } from "./global-card-shell";
 import { SIDEBAR_UNIFIED_BUBBLE_STROKE, SIDEBAR_UNIFIED_ICON_STROKE } from "./icon-metrics";
+import { useGlobalPinnedItems } from "./global-pinned-card";
 import { QuestionsBubbleIcon } from "./questions-bubble-icon";
+import { SidebarRailPinnedPopover } from "./rail-pinned-popover";
 import { DASHBOARD_TITLE } from "./sidebar-page-grid";
 
 const SELECTED_STATE = { selected: true } as const;
@@ -82,6 +84,7 @@ function RailTopIconButton({
   label,
   onPress,
   testID,
+  tooltipDisabled = false,
   children,
 }: {
   active?: boolean;
@@ -89,6 +92,7 @@ function RailTopIconButton({
   label: string;
   onPress: () => void;
   testID: string;
+  tooltipDisabled?: boolean;
   children: ReactNode;
 }) {
   const hoverable = !active;
@@ -101,27 +105,32 @@ function RailTopIconButton({
     ],
     [active, hoverable],
   );
+  const button = (
+    <PressHighlight
+      style={buttonStyle}
+      highlightStyle={sidebarContainerRowStyles.rowPressed}
+      testID={testID}
+      nativeID={testID}
+      collapsable={false}
+      accessible
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      accessibilityState={active ? SELECTED_STATE : IDLE_STATE}
+      onPress={onPress}
+    >
+      <View style={styles.iconWrap}>
+        {children}
+        <RailStateDot state={state} testID={testID} />
+      </View>
+    </PressHighlight>
+  );
   return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <PressHighlight
-          style={buttonStyle}
-          highlightStyle={sidebarContainerRowStyles.rowPressed}
-          testID={testID}
-          nativeID={testID}
-          collapsable={false}
-          accessible
-          accessibilityLabel={label}
-          accessibilityRole="button"
-          accessibilityState={active ? SELECTED_STATE : IDLE_STATE}
-          onPress={onPress}
-        >
-          <View style={styles.iconWrap}>
-            {children}
-            <RailStateDot state={state} testID={testID} />
-          </View>
-        </PressHighlight>
-      </TooltipTrigger>
+    <Tooltip
+      delayDuration={300}
+      enabledOnDesktop={!tooltipDisabled}
+      open={tooltipDisabled ? false : undefined}
+    >
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
       <TooltipContent side="right" align="center" offset={8} testID={`${testID}-tooltip`}>
         <Text style={styles.tooltipText}>{label}</Text>
       </TooltipContent>
@@ -217,12 +226,35 @@ function QuestionsRailGlyph({ count, active }: { count: number; active: boolean 
   );
 }
 
+function renderPinnedRailTrigger(props: {
+  active: boolean;
+  state: StatusBadgeVariant | null;
+  label: string;
+  onPress: () => void;
+  glyph: ReactNode;
+  tooltipDisabled: boolean;
+}) {
+  return (
+    <RailTopIconButton
+      active={props.active}
+      state={null}
+      label={props.label}
+      onPress={props.onPress}
+      tooltipDisabled={props.tooltipDisabled}
+      testID="sidebar-rail-pinned"
+    >
+      {props.glyph}
+    </RailTopIconButton>
+  );
+}
+
 /**
  * Top navigation icons in the minimized compact sidebar between Search and Schedules:
  * Questions (always immediately under Search, using the squared speech-bubble count icon when
  * questions are waiting and the rounder checkmark icon at zero),
- * then Graphs, then Build queue, Live previews, and Dashboard, each carrying its subtle
- * colored state circle when attention or active status applies.
+ * then Pinned (immediately under Questions when items are pinned, opening a floating switcher),
+ * then Graphs, then Build queue, Live previews, and Dashboard. Only Questions and Build queue
+ * draw status circles on the rail; Pinned, Graphs/Factories, and Live previews stay quiet.
  */
 export function SidebarRailTopIcons({
   includeDashboard = true,
@@ -236,6 +268,7 @@ export function SidebarRailTopIcons({
   const { height: windowHeight } = useWindowDimensions();
   const railHeight = useContext(SidebarHeightContext) ?? windowHeight;
   const questions = useGlobalQuestionsSummary();
+  const pinned = useGlobalPinnedItems(false);
   const graphs = useGraphsLink(NO_OPEN_ARG);
   const buildQueue = useBuildQueueLink(NO_OPEN_ARG);
   const livePreviews = useGlobalLivePreviewsSummary();
@@ -264,9 +297,10 @@ export function SidebarRailTopIcons({
       ? `Live previews · ${livePreviews.runningCount} live`
       : "Live previews";
 
+  const pinnedReservedHeight = pinned.count > 0 ? RAIL_BUTTON_HEIGHT : 0;
   const optionalSlots = Math.max(
     0,
-    Math.floor((railHeight - RAIL_BASE_HEIGHT) / RAIL_BUTTON_HEIGHT),
+    Math.floor((railHeight - RAIL_BASE_HEIGHT - pinnedReservedHeight) / RAIL_BUTTON_HEIGHT),
   );
   const optionalIcons: OptionalRailIcon[] = [];
   if (graphs.shown) {
@@ -274,7 +308,6 @@ export function SidebarRailTopIcons({
       key: "graphs",
       icon: Workflow,
       active: graphs.selected,
-      state: graphs.state,
       label: graphs.label,
       onPress: graphs.open,
       testID: "sidebar-rail-graphs",
@@ -295,7 +328,6 @@ export function SidebarRailTopIcons({
     optionalIcons.push({
       key: "live-previews",
       icon: Globe,
-      state: livePreviews.state,
       label: livePreviewsLabel,
       onPress: openLivePreviews,
       testID: "sidebar-rail-live-previews",
@@ -323,6 +355,7 @@ export function SidebarRailTopIcons({
       >
         <QuestionsRailGlyph count={questions.count} active={questionsActive} />
       </RailTopIconButton>
+      <SidebarRailPinnedPopover onExpand={onExpand} renderTrigger={renderPinnedRailTrigger} />
       {optionalIcons.slice(0, optionalSlots).map(({ key, ...item }) => (
         <LucideRailIconButton key={key} {...item} />
       ))}

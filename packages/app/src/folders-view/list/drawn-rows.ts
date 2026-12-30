@@ -40,6 +40,8 @@ export interface FolderMenuRow extends FolderMenuFacts {
   collapsed: boolean;
   /** Something is drawn under the folder, so it can fold. */
   hasChildren: boolean;
+  /** Include New thread (+) inside the menu (used on the focus breadcrumb). */
+  includeNewThread?: boolean;
 }
 
 interface DrawnRow {

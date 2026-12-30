@@ -63,6 +63,10 @@ export class InMemoryAgentTimelineStore {
     return this.requireState(agentId).projection.getRows().map(cloneRow);
   }
 
+  getRowCount(agentId: string): number {
+    return this.states.get(agentId)?.projection.getRowCount() ?? 0;
+  }
+
   getSubmittedUserMessage(agentId: string, clientMessageId: string): AgentTimelineRow | null {
     const row = this.requireState(agentId)
       .projection.getRows()

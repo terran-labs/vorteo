@@ -129,6 +129,8 @@ import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
 } from "@/plugins/client-slash-commands/model";
+import { useOfflineOutboxStore } from "@/offline-outbox/store";
+import { OfflineComposerOutboxBanner } from "@/offline-outbox/outbox-banner";
 import {
   useHostRuntimeAgentDirectoryStatus,
   useHostRuntimeClient,
@@ -1606,6 +1608,7 @@ function ComposerContentImpl({
         text: string,
         attachments: ComposerAttachment[],
         activeTurnBehavior: "interrupt" | "steer",
+        clientMessageId?: string,
       ) => Promise<void>)
     | null
   >(null);
@@ -1659,7 +1662,7 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
+    async (text: string, submitAttachments: ComposerAttachment[], clientMessageId?: string) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
         return onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
@@ -1667,7 +1670,13 @@ function ComposerContentImpl({
       if (!sendAgentMessageRef.current) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      await sendAgentMessageRef.current(agentIdRef.current, text, submitAttachments, "steer");
+      await sendAgentMessageRef.current(
+        agentIdRef.current,
+        text,
+        submitAttachments,
+        "steer",
+        clientMessageId,
+      );
     },
     [cwd, onMessageSent, t],
   );
@@ -1682,6 +1691,7 @@ function ComposerContentImpl({
       text: string,
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
+      clientMessageId?: string,
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1697,6 +1707,7 @@ function ComposerContentImpl({
         encodeImages,
         submission: createMessageSubmissionWriter(serverId),
         activeTurnBehavior,
+        clientMessageId,
         activeTurnId:
           activeTurnBehavior === "steer"
             ? (selectAgentTurnPresentation(
@@ -1797,11 +1808,32 @@ function ComposerContentImpl({
                 clearSentAttachments(heldAttachments);
               }
             : undefined,
-        submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
+        isHostOffline: !isConnected,
+        queueOfflineMessage:
+          !isParentManagedSubmit && agentId
+            ? ({ message, clientMessageId, directSendAttempted }) => {
+                useOfflineOutboxStore.getState().enqueueComposerMessage({
+                  id: clientMessageId,
+                  serverId,
+                  agentId,
+                  text: message,
+                  directSendAttempted,
+                });
+                clearDraft("sent");
+                if (isConnected) {
+                  getHostRuntimeStore().scheduleOfflineOutboxRetry(serverId);
+                }
+              }
+            : undefined,
+        submitMessage: async ({
+          message: submitText,
+          attachments: submitAttachments,
+          clientMessageId,
+        }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          return submitMessage(submitText, submitAttachments);
+          return submitMessage(submitText, submitAttachments, clientMessageId);
         },
         clearDraft,
         setUserInput: replaceUserInput,
@@ -1841,6 +1873,7 @@ function ComposerContentImpl({
       supportsMessageQueue,
       hasExternalContent,
       isAgentRunning,
+      isConnected,
       onMessageSent,
       queueMessage,
       reportActionError,
@@ -2752,6 +2785,16 @@ function ComposerContentImpl({
   }, []);
   const busyRefusal =
     sendFailure?.refusal?.kind === "native_session_busy" ? sendFailure.refusal : null;
+  const restoreOfflineOutboxText = useCallback(
+    (restoredText: string) => {
+      const current = messageInputRef.current?.getText() ?? textSource.getSnapshot();
+      replaceUserInput(current.trim() ? `${restoredText}\n\n${current}` : restoredText);
+    },
+    [replaceUserInput, textSource],
+  );
+  const retryOfflineOutbox = useCallback(() => {
+    getHostRuntimeStore().flushOfflineOutbox(serverId);
+  }, [serverId]);
   const sendErrorNode = useMemo(() => {
     let notice;
     if (busyRefusal && agentId) {
@@ -2790,6 +2833,15 @@ function ComposerContentImpl({
           hasAttachments={selectedAttachments.length > 0}
           intent={ownerCommandIntent}
         />
+        {agentId && !onSubmitMessageRef.current ? (
+          <OfflineComposerOutboxBanner
+            serverId={serverId}
+            agentId={agentId}
+            isOnline={isConnected}
+            onRestoreText={restoreOfflineOutboxText}
+            onRetry={retryOfflineOutbox}
+          />
+        ) : null}
       </>
     );
   }, [
@@ -2798,10 +2850,13 @@ function ComposerContentImpl({
     clearCopiedRefusal,
     commandOutcomeUnknown,
     hasAgent,
+    isConnected,
     isProcessing,
     ownerCommandIntent,
     queuedAt,
+    restoreOfflineOutboxText,
     retryDisabled,
+    retryOfflineOutbox,
     selectedAttachments.length,
     sendDraftAgain,
     sendError,

@@ -617,6 +617,10 @@
       } catch (_) {
         /* Storage may be unavailable; the neutral dark loader remains usable. */
       }
+      // Show the themed emblem even while the rest of the diagnostics script is downloading.
+      document.getElementById("boot-status").hidden = false;
+    </script>
+    <script>
       var bootStarted = Date.now();
       var bootStyles = "not_checked";
       var bootAssets = "Waiting for the interface to start";
@@ -1279,7 +1283,6 @@
         overlay.style.pointerEvents = "none";
         overlay.remove();
       };
-      document.getElementById("boot-status").hidden = false;
     </script>
   </body>
 </html>

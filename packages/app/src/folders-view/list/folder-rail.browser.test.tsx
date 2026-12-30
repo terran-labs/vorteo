@@ -2,7 +2,6 @@ import React, { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { SidebarCanExpandContext } from "@/components/sidebar/sidebar-width";
@@ -76,7 +75,7 @@ afterEach(() => {
   container.remove();
 });
 
-function mountRail(canExpand: boolean) {
+function mountRail(canExpand: boolean, onExpand = vi.fn()) {
   act(() =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
@@ -88,91 +87,83 @@ function mountRail(canExpand: boolean) {
               entries={entries}
               placeNames={placeNames}
               onSelectFolder={select}
+              onExpand={onExpand}
+              previewData={previewData}
             />
           </SidebarCanExpandContext>
         </PortalProvider>
       </QueryClientProvider>,
     ),
   );
-  return page.getByTestId("folder-rail-kitchen");
+  return { trigger: page.getByTestId("sidebar-rail-threads"), onExpand };
 }
 
-it("a rail folder that cannot open is disabled and says why on hover", async () => {
-  const tile = mountRail(false);
-  expect(tile.element().getAttribute("aria-disabled")).toBe("true");
-  await userEvent.hover(tile);
-  await expect
-    .poll(() => document.querySelector('[role="tooltip"]')?.textContent)
-    .toContain("Widen the window");
-  await userEvent.click(tile, { force: true });
-  expect(selected).toEqual([]);
-});
-
-it("a rail folder opens where the sidebar has room", async () => {
-  await userEvent.click(mountRail(true));
-  expect(selected).toEqual(["kitchen"]);
-});
-
-it("hovering a rail folder with preview data opens an interactive contents panel in classic themes", async () => {
+it("replaces individual folder tiles with a single Threads icon that opens an interactive Threads popover", async () => {
   await page.viewport(1280, 800);
-  act(() =>
-    root.render(
-      <QueryClientProvider client={new QueryClient()}>
-        <PortalProvider>
-          <SidebarCanExpandContext value={true}>
-            <FolderRail
-              header={null}
-              footer={null}
-              entries={entries}
-              placeNames={placeNames}
-              onSelectFolder={select}
-              previewData={previewData}
-            />
-          </SidebarCanExpandContext>
-        </PortalProvider>
-      </QueryClientProvider>,
-    ),
-  );
-  const tile = page.getByTestId("folder-rail-kitchen");
-  await userEvent.hover(tile);
-  await expect
-    .poll(() => document.querySelector('[data-testid="folder-rail-preview-kitchen"]')?.textContent)
-    .toContain("Pantry");
-  await userEvent.click(page.getByTestId("folder-rail-show-in-sidebar"));
-  expect(selected).toEqual(["kitchen"]);
-});
+  const { trigger, onExpand } = mountRail(true);
 
-it("keeps the plain folder tooltip in Strata themes", async () => {
-  await page.viewport(1280, 800);
-  const realTheme = UnistylesRuntime.getTheme();
-  vi.spyOn(UnistylesRuntime, "getTheme").mockReturnValue({
-    ...realTheme,
-    appearance: null,
-  });
-  act(() =>
-    root.render(
-      <QueryClientProvider client={new QueryClient()}>
-        <PortalProvider>
-          <SidebarCanExpandContext value={true}>
-            <FolderRail
-              header={null}
-              footer={null}
-              entries={entries}
-              placeNames={placeNames}
-              onSelectFolder={select}
-              previewData={previewData}
-            />
-          </SidebarCanExpandContext>
-        </PortalProvider>
-      </QueryClientProvider>,
-    ),
-  );
-  const tile = page.getByTestId("folder-rail-kitchen");
-  await userEvent.hover(tile);
+  expect(document.querySelector('[data-testid="folder-rail-kitchen"]')).toBeNull();
+  expect(document.querySelector('[data-testid="sidebar-rail-threads-dot"]')).toBeNull();
+
+  await userEvent.click(trigger);
   await expect
-    .poll(() => document.querySelector('[role="tooltip"]')?.textContent)
+    .poll(() => document.querySelector('[data-testid="sidebar-rail-threads-panel"]')?.textContent)
     .toContain("Kitchen");
-  expect(document.querySelector('[data-testid="folder-rail-preview-kitchen"]')).toBeNull();
+
+  // Kitchen starts collapsed in previewFolderNode; clicking it expands Pantry right inside the popover.
+  await userEvent.click(page.getByText("Kitchen"));
+  await expect
+    .poll(() => document.querySelector('[data-testid="sidebar-rail-threads-panel"]')?.textContent)
+    .toContain("Pantry");
+
+  await userEvent.click(page.getByTestId("sidebar-rail-threads-show-in-sidebar"));
+  expect(onExpand).toHaveBeenCalledTimes(1);
+  await expect
+    .poll(() => document.querySelector('[data-testid="sidebar-rail-threads-panel"]'))
+    .toBeNull();
+});
+
+it("disables Show threads in sidebar inside the Threads popover when the window cannot expand", async () => {
+  await page.viewport(1280, 800);
+  const { trigger, onExpand } = mountRail(false);
+
+  await userEvent.click(trigger);
+  await expect
+    .poll(
+      () =>
+        document.querySelector('[data-testid="sidebar-rail-threads-show-in-sidebar"]')?.textContent,
+    )
+    .toContain("Widen the window");
+  const expandButton = page.getByTestId("sidebar-rail-threads-show-in-sidebar");
+  expect(expandButton.element().getAttribute("aria-disabled")).toBe("true");
+  await userEvent.click(expandButton, { force: true });
+  expect(onExpand).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .poll(() => document.querySelector('[data-testid="sidebar-rail-threads-panel"]'))
+    .toBeNull();
+});
+
+it("hides the Threads trigger while folder structure is still loading without preview data", () => {
+  act(() =>
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PortalProvider>
+          <SidebarCanExpandContext value={true}>
+            <FolderRail
+              header={null}
+              footer={null}
+              entries={[]}
+              placeNames={placeNames}
+              onSelectFolder={select}
+            />
+          </SidebarCanExpandContext>
+        </PortalProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  expect(document.querySelector('[data-testid="sidebar-rail-threads"]')).toBeNull();
 });
 
 it("a folder row stays still while threads change, its open card follows, and Enter still folds", async () => {

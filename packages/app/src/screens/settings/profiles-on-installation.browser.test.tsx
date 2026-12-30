@@ -160,6 +160,10 @@ vi.mock("@/runtime/host-features", () => ({
   useHostProjectsRootMap: () => new Map(),
   hostSupportsFeature: () => false,
   selectHostFeature: () => false,
+  effectiveHostFeatures: () => undefined,
+  hostSupportsEffectiveFeature: () => false,
+  selectEffectiveHostFeature: () => false,
+  useEffectiveHostFeatureMap: () => new Map(),
 }));
 vi.mock("@/hooks/use-providers-snapshot", () => {
   const entries = [

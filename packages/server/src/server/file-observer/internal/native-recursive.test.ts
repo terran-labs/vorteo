@@ -487,3 +487,68 @@ test("a file classified with no parent bucket yet still gets its delete emitted"
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("large directory scans yield back to the event loop without losing tracked files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-yield-"));
+  const paths = createObserverPaths(process.platform);
+  const totalFiles = 600;
+  await Promise.all(
+    Array.from({ length: totalFiles }, (_, index) =>
+      writeFile(join(root, `file-${index}.txt`), "x"),
+    ),
+  );
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  let active = true;
+  let now = 0;
+  const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => {
+    now += 10;
+    return now;
+  });
+  const backend = createNativeRecursiveBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: () => undefined,
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_root, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event, onError) => notifications.on(event, onError),
+      };
+    },
+  );
+  try {
+    let interleavedDuringScan = false;
+    let startSettled = false;
+    const startPromise = (async () => {
+      await backend.start();
+      startSettled = true;
+    })();
+    const probe = new Promise<void>((resolveProbe) => {
+      setImmediate(() => {
+        setImmediate(() => {
+          if (!startSettled) interleavedDuringScan = true;
+          resolveProbe();
+        });
+      });
+    });
+    await Promise.all([startPromise, probe]);
+    expect(interleavedDuringScan).toBe(true);
+    expect(backend.getDiagnostics().nativeTrackedFileCount).toBe(totalFiles);
+  } finally {
+    nowSpy.mockRestore();
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

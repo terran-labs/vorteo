@@ -7,6 +7,12 @@ import { isMissingPathError, toError } from "./paths.js";
 
 const MAX_WATCHED_DIRECTORIES = 5_000;
 const RECONCILIATION_DELAY_MS = 50;
+const RECONCILE_YIELD_BUDGET_MS = 8;
+const RECONCILE_YIELD_CHECK_STRIDE = 256;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((done) => setImmediate(done));
+}
 // fs.stat runs on the libuv threadpool, which is four threads and shared by the
 // whole daemon. One stat per native event pins it and unrelated filesystem work
 // stalls. The concurrency limit bounds that.
@@ -198,14 +204,36 @@ class LinuxBackend implements ObservationBackend {
   }
 
   private async reconcile(scopes: string[]): Promise<void> {
+    let sliceStart = performance.now();
+    let count = 0;
     for (const scope of scopes) {
       const snapshot = await this.scan(scope);
       if (!this.host.isActive()) return;
       for (const directory of snapshot.directories) {
         if (!this.watchSnapshotDirectory(directory)) snapshot.directories.delete(directory);
+        count += 1;
+        if (
+          count >= RECONCILE_YIELD_CHECK_STRIDE &&
+          performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+        ) {
+          count = 0;
+          await yieldToEventLoop();
+          if (!this.host.isActive()) return;
+          sliceStart = performance.now();
+        }
       }
       for (const path of snapshot.filesDiscoveredBeforeCoverage) {
         this.host.queueEvent("create", path);
+        count += 1;
+        if (
+          count >= RECONCILE_YIELD_CHECK_STRIDE &&
+          performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+        ) {
+          count = 0;
+          await yieldToEventLoop();
+          if (!this.host.isActive()) return;
+          sliceStart = performance.now();
+        }
       }
       for (const [directory, watcher] of this.watchers) {
         const disappeared =
@@ -217,6 +245,9 @@ class LinuxBackend implements ObservationBackend {
         this.watchers.delete(directory);
         this.host.queueEvent("delete", directory);
       }
+      await yieldToEventLoop();
+      if (!this.host.isActive()) return;
+      sliceStart = performance.now();
     }
   }
 
@@ -246,6 +277,8 @@ class LinuxBackend implements ObservationBackend {
     const directories = new Set<string>([scope]);
     const filesDiscoveredBeforeCoverage = new Set<string>();
     const pending = [scope];
+    let sliceStart = performance.now();
+    let count = 0;
     while (pending.length > 0 && this.host.isActive()) {
       const directory = pending.pop();
       if (!directory) continue;
@@ -258,23 +291,55 @@ class LinuxBackend implements ObservationBackend {
         continue;
       }
       for (const entry of entries) {
-        const child = resolve(directory, entry.name);
-        if (this.host.isIgnored(child)) continue;
-        if (!entry.isDirectory()) {
-          if (!this.watchers.has(directory)) filesDiscoveredBeforeCoverage.add(child);
-          continue;
+        this.recordScannedEntry(
+          directory,
+          entry,
+          directories,
+          filesDiscoveredBeforeCoverage,
+          pending,
+        );
+        count += 1;
+        if (
+          count >= RECONCILE_YIELD_CHECK_STRIDE &&
+          performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+        ) {
+          count = 0;
+          await yieldToEventLoop();
+          if (!this.host.isActive()) return { directories, filesDiscoveredBeforeCoverage };
+          sliceStart = performance.now();
         }
-        directories.add(child);
-        if (directories.size > MAX_WATCHED_DIRECTORIES) {
-          this.host.metrics.directoryLimitFailureCount += 1;
-          throw new Error(
-            `Recursive file observation exceeded ${MAX_WATCHED_DIRECTORIES} directories under ${this.host.root}`,
-          );
-        }
-        pending.push(child);
+      }
+      if (performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS) {
+        count = 0;
+        await yieldToEventLoop();
+        if (!this.host.isActive()) return { directories, filesDiscoveredBeforeCoverage };
+        sliceStart = performance.now();
       }
     }
     return { directories, filesDiscoveredBeforeCoverage };
+  }
+
+  private recordScannedEntry(
+    directory: string,
+    entry: Dirent,
+    directories: Set<string>,
+    filesDiscoveredBeforeCoverage: Set<string>,
+    pending: string[],
+  ): void {
+    const child = resolve(directory, entry.name);
+    if (this.host.isIgnored(child)) return;
+    if (!entry.isDirectory()) {
+      if (!this.watchers.has(directory)) filesDiscoveredBeforeCoverage.add(child);
+      return;
+    }
+    directories.add(child);
+    if (directories.size > MAX_WATCHED_DIRECTORIES) {
+      this.host.metrics.directoryLimitFailureCount += 1;
+      throw new Error(
+        `Recursive file observation exceeded ${MAX_WATCHED_DIRECTORIES} directories under ${this.host.root}`,
+      );
+    }
+    pending.push(child);
   }
 
   private classify(path: string): void {

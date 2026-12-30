@@ -27,6 +27,7 @@ export const SETTINGS_SECTION_IDS = [
   "voice",
   "nodes",
   "projects",
+  "sharing",
   "tools",
   "appearance",
   "chat",
@@ -59,6 +60,8 @@ export interface SettingsAvailability {
   labOnly?: boolean;
   /** Replaced by an installation-wide page when an installation exists. */
   withoutInstallation?: boolean;
+  /** Only while a connected host advertises `features.sharing`: its owner switched sharing on. */
+  sharingOnly?: boolean;
 }
 
 export const SETTINGS_GROUPS = ["AI", "Work", "This Device", "System"] as const;
@@ -172,6 +175,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
       "conversations",
       "archive",
     ],
+  },
+  {
+    // Listed only while a host advertises sharing; see `sharingOnly` on its pane.
+    id: "sharing",
+    group: "Work",
+    label: "Sharing",
+    subtitle: "People · Invitations · Private workspaces",
+    keywords: ["sharing", "share", "invite", "guests", "people", "google", "access", "private"],
   },
   {
     id: "tools",
@@ -384,6 +395,14 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     legacySlugs: ["workspaces.projects", "projects", "workspaces.projectScreens"],
     requiresHost: true,
     keywords: ["projects", "repositories", "folders", "move", "migrate"],
+  },
+  {
+    id: "sharing.people",
+    section: "sharing",
+    label: "Sharing",
+    keywords: ["invite", "invitation", "guest", "revoke", "read-only", "private"],
+    requiresHost: true,
+    sharingOnly: true,
   },
   {
     // Libraries hub (Skills library › & Plugins › drill-ins) sits at the top of Tools & Skills.
@@ -1392,6 +1411,22 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["auto archive", "pull request", "cleanup"],
     scope: environment,
   },
+  {
+    id: "sharing.people.invite",
+    pane: "sharing.people",
+    label: "Google address to invite",
+    hint: "Give one Google account read-only access to a workspace and get the link to send.",
+    keywords: ["invite", "invitation", "link", "guest", "share", "google", "read-only"],
+    scope: environment,
+  },
+  {
+    id: "sharing.people.private",
+    pane: "sharing.people",
+    label: "Private",
+    hint: "Keep a workspace out of a shared folder's audience.",
+    keywords: ["private", "hide", "stop sharing", "shared folder"],
+    scope: environment,
+  },
 
   // Environments
   {
@@ -1704,6 +1739,8 @@ export interface SettingsAvailabilityContext {
   hasInstallation: boolean;
   /** Absent means not a Lab. */
   isLab?: boolean;
+  /** Whether a connected host advertises `features.sharing`. Absent means none does. */
+  sharing?: boolean;
 }
 
 export function isAvailable(
@@ -1724,6 +1761,7 @@ export function isAvailable(
 /** Screens shown only where the installation or the device has asked for them. */
 function isOptedIn(item: SettingsAvailability, context: SettingsAvailabilityContext): boolean {
   if (item.labOnly && !context.isLab) return false;
+  if (item.sharingOnly && !context.sharing) return false;
   return true;
 }
 

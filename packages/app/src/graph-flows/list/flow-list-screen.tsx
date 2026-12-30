@@ -8,7 +8,7 @@ import { PageLayout } from "@/components/page-layout";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { AllFactoriesSection } from "@/screens/factory/overview";
+import { LazyAllFactoriesSection as AllFactoriesSection } from "@/screens/factory/overview-lazy";
 import { flowBoardRoute } from "../board/routes";
 import type { FlowSummary } from "../model/flow-store";
 import { flowRoute } from "../routes";

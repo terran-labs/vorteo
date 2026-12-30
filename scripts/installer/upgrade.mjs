@@ -48,6 +48,7 @@ import { JOURNAL, readEnvFile } from "./detect.mjs";
 import { releaseRevision } from "./host-adoption.mjs";
 import {
   WEB_DIST,
+  assertSessionHostReleaseSupported,
   buildRelease,
   loadServerModules,
   waitForInstallation,
@@ -452,7 +453,7 @@ function conversionSummary(conversion) {
         ]
       : []),
     `Serve the interface from the installed release instead of ${conversion.webDirectory}, which stays on disk. Host source updates and static interface publication into that folder end here`,
-    "Durable provider sessions end and cannot be turned on afterwards in this release: only a coordinator with Host source updates manages the session host job",
+    "Durable provider sessions end during the switch because the old session host job points at the legacy release link; turn them back on in Installation controls afterwards",
     `Stop the coordinator and the Host daemon together for the change. Each attempt keeps every file it replaces or removes in ${conversion.backups}; if either service does not become ready, everything goes back to the previous layout and release`,
   ];
 }
@@ -1374,6 +1375,11 @@ function refreshHostCompanions(s, current) {
 
 async function hostStep(s) {
   assertSupportedDevParticipation(s);
+  assertSessionHostReleaseSupported({
+    coordinatorService: s.install.plan.services.coordinator,
+    manager: s.manager,
+    release: s.plan.release,
+  });
   await assertNoInterfaceUpgrade(s);
   const current = config(s);
   await switchService(s, {

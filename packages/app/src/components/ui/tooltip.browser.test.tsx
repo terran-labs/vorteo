@@ -45,6 +45,31 @@ function IconSwapHarness() {
   );
 }
 
+/** Clicking unmounts one toggle button and mounts a different one at the same coordinates, as collapsing/expanding the sidebar does. */
+function ButtonSwapHarness() {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  return expanded ? (
+    <Tooltip key="collapse" delayDuration={0}>
+      <TooltipTrigger testID="tooltip-collapse" style={triggerStyle} onPress={toggle}>
+        <Text>Collapse</Text>
+      </TooltipTrigger>
+      <TooltipContent>
+        <TooltipText label="Use compact sidebar" />
+      </TooltipContent>
+    </Tooltip>
+  ) : (
+    <Tooltip key="expand" delayDuration={0}>
+      <TooltipTrigger testID="tooltip-expand" style={triggerStyle} onPress={toggle}>
+        <Text>Expand</Text>
+      </TooltipTrigger>
+      <TooltipContent>
+        <TooltipText label="Expand sidebar" />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 describe("Tooltip portal cleanup", () => {
   let root: Root;
   let container: HTMLDivElement;
@@ -192,6 +217,48 @@ describe("Tooltip portal cleanup", () => {
     for (const type of lost) window.removeEventListener(type, swallow, true);
     await userEvent.hover(trigger);
     await expectVisible();
+  });
+
+  it("does not immediately open a replacement button's tooltip at the same click spot until the pointer moves", async () => {
+    flushSync(() => root.render(<ButtonSwapHarness />));
+    const expand = document.querySelector('[data-testid="tooltip-expand"]')!;
+    await userEvent.hover(expand);
+    await expect
+      .poll(() => document.querySelector('[role="tooltip"]')?.textContent)
+      .toBe("Expand sidebar");
+
+    await userEvent.click(expand);
+    await expect
+      .poll(() => document.querySelector('[data-testid="tooltip-collapse"]'))
+      .not.toBeNull();
+    await nextFrame();
+    // Moving nowhere after clicking Expand must not flash "Use compact sidebar".
+    expect(document.querySelectorAll('[role="tooltip"]').length).toBe(0);
+
+    // Moving the pointer away and back opens the new button's tooltip normally.
+    const collapse = document.querySelector('[data-testid="tooltip-collapse"]')!;
+    await userEvent.unhover(collapse);
+    await userEvent.hover(collapse);
+    await expect
+      .poll(() => document.querySelector('[role="tooltip"]')?.textContent)
+      .toBe("Use compact sidebar");
+  });
+
+  it("closes a hover tooltip when the pointer moves away even if pointerleave is dropped", async () => {
+    flushSync(() => root.render(<Harness />));
+    const trigger = document.querySelector('[data-testid="tooltip-trigger"]')!;
+    await userEvent.hover(trigger);
+    await expectVisible();
+
+    const lost = ["pointerout", "pointerleave", "mouseout", "mouseleave"];
+    const swallow = (event: Event) => event.stopImmediatePropagation();
+    for (const type of lost) window.addEventListener(type, swallow, true);
+    try {
+      await userEvent.unhover(trigger);
+      await expectRemoved();
+    } finally {
+      for (const type of lost) window.removeEventListener(type, swallow, true);
+    }
   });
 
   it("keeps a disabled button inert while its wrapper exposes hover and keyboard guidance", async () => {

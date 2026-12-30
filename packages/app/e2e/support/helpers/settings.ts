@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { getServerId } from "./server-id";
-import { openSettings } from "./app";
+import { openSettings, waitForSettingsScreen } from "./app";
 import { expectAppRoute } from "./route-assertions";
 import { buildSettingsRoute } from "@/utils/host-routes";
 import {
@@ -98,9 +98,15 @@ export async function closeSettingsDialog(page: Page): Promise<void> {
   await expect(dialog).toHaveCount(0);
 }
 
+/** Lets a Settings page that is still loading appear before a helper decides where it is. */
+async function settleSettingsScreen(page: Page): Promise<void> {
+  if (/\/settings(?:\/|$)/.test(new URL(page.url()).pathname)) await waitForSettingsScreen(page);
+}
+
 /** Opens the section, and then the pane, that an old settings page name now stands for. */
 export async function revealSettingsLocation(page: Page, slug: string): Promise<void> {
   const target = resolveSettingsTarget(slug);
+  await settleSettingsScreen(page);
   await closeSettingsDialog(page);
   if (
     (page.viewportSize()?.width ?? 1280) < 768 &&
@@ -346,6 +352,7 @@ export async function expectSettingsHeader(page: Page, title: string): Promise<v
 }
 
 export async function openAddHostFlow(page: Page): Promise<void> {
+  await settleSettingsScreen(page);
   if (!(await page.getByTestId("settings-add-host").isVisible())) {
     await closeSettingsDialog(page);
     const section = page.getByTestId("settings-section-connection");
@@ -662,6 +669,7 @@ export async function openHostSection(
   section: HostSection,
 ): Promise<void> {
   if (section === "host") {
+    await settleSettingsScreen(page);
     // Navigate inside the app: a full page load reseeds the host registry and drops added hosts.
     if (!(await page.getByTestId("settings-scroll-page").isVisible())) {
       await openSettings(page);

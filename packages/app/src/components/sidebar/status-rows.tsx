@@ -4,6 +4,7 @@ import { MaintenanceSidebarRow } from "@/execution-installation/maintenance-stat
 import { FolderTidyMaintenanceNotice } from "@/folders-view/dialogs/tidy-notice";
 import { SidebarSyncNotice } from "@/sidebar-state/status";
 import { SidebarGlobalCards } from "./global-cards";
+import { SidebarReconnectingNotice } from "./reconnecting-notice";
 
 /** Status and decisions that stay available when Settings replaces workspace navigation. */
 export function SidebarStatusRows({
@@ -32,6 +33,7 @@ export function SidebarStatusRows({
         <SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />
       )}
       {!rail && includeFolderMaintenance ? <FolderTidyMaintenanceNotice /> : null}
+      <SidebarReconnectingNotice compact={rail} />
       <SidebarSyncNotice compact={rail} />
       {children}
       {surface === "phone-settings" ? null : (

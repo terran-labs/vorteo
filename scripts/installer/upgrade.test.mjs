@@ -1126,6 +1126,26 @@ describe("upgrade", () => {
     },
   );
 
+  test("upgrade-host refuses selecting a target release without session host support while the job plist exists", async () => {
+    const { context, paths } = machine();
+    const sessionHostPlist = path.join(
+      context.home,
+      "Library",
+      "LaunchAgents",
+      `local.vorteo.${ID}.session-host.plist`,
+    );
+    mkdirSync(path.dirname(sessionHostPlist), { recursive: true });
+    writeFileSync(sessionHostPlist, "<plist/>");
+
+    const { plan } = await upgradePlan(context);
+    const { ok, failure } = await apply(context, plan);
+    expect(ok).toBe(false);
+    expect(failure.step).toBe("upgrade-host");
+    expect(failure.message).toContain("Remove the session host job first");
+    expect(describeInstalled(context.root).coordinator.revision).toBe(OLD);
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(paths.release));
+  });
+
   test("no upgrade history is edited while the coordinator cannot be confirmed stopped", async () => {
     let paths;
     const seen = new Set();

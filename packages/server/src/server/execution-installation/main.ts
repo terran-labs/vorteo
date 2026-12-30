@@ -17,7 +17,7 @@ import { createOperationalTelemetry } from "./operational-telemetry.js";
 import { createCoordinatorDispatchNotifier } from "./coordinator-dispatch-notifier.js";
 import { createOperationalStore } from "./operational-telemetry-store.js";
 import { createNativeHelperExecutor } from "./native-helper-executor.js";
-import { createSessionHostExecutor } from "./session-host-job.js";
+import { createSessionHostExecutor, sessionHostExecutorEnabled } from "./session-host-job.js";
 import { createNativeSessionHostPorts } from "./session-host-job-native.js";
 import {
   inspectBootstrapWritableMountRoots,
@@ -131,8 +131,9 @@ if (config.nativeHelper) {
   );
 }
 // The coordinator owns the session host's launchd job wherever Host releases are selected
-// through the current link. The lifecycle queue registers the matching release guard itself.
-if (config.sourceUpdates && config.host.startupValidation && process.platform === "darwin")
+// through a current release link (legacy source updates or installer layout). The lifecycle
+// queue registers the matching release guard itself.
+if (sessionHostExecutorEnabled(config))
   Object.assign(
     executor,
     createSessionHostExecutor({ config, ports: createNativeSessionHostPorts() }),

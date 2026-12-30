@@ -20,7 +20,9 @@ export function useWorkspaceArchiveRedirect(input: WorkspaceArchiveRedirectInput
 
   useEffect(() => {
     if (workspace) {
-      previous.current = { serverId, workspace };
+      // A saved copy can still list a thread that was archived earlier. Only a row the Host has
+      // confirmed counts as open here; otherwise the page shows Restore instead of leaving.
+      if (isConnected && hasHydratedWorkspaces) previous.current = { serverId, workspace };
       return;
     }
     const last = previous.current;

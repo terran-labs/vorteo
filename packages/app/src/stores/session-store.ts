@@ -61,6 +61,7 @@ import {
   type TurnLiveness,
   type TurnPresentation,
 } from "@/timeline/turn-liveness";
+import { persistHostFeatures, readCachedHostFeaturesSync } from "@/runtime/host-feature-cache";
 
 export interface AgentRuntimeInfo {
   provider: AgentProvider;
@@ -503,9 +504,12 @@ export interface SessionState {
 
   // Server metadata (from server_info handshake)
   serverInfo: DaemonServerInfo | null;
+  // Locally persisted feature flags from the last live handshake so cached UI paints before WS hello.
+  cachedServerFeatures: DaemonServerInfo["features"] | null;
 
   // Hydration status
   hasHydratedAgents: boolean;
+  hasAgentDirectorySnapshot: boolean;
   hasHydratedWorkspaces: boolean;
   hasWorkspaceDirectorySnapshot: boolean;
 
@@ -577,6 +581,10 @@ interface SessionStoreActions {
   updateSessionClient: (serverId: string, client: DaemonClient, clientGeneration?: number) => void;
   setViewedTimelineSync: (serverId: string, sync: ViewedTimelineOwner | null) => void;
   updateSessionServerInfo: (serverId: string, info: DaemonServerInfo) => void;
+  setCachedServerFeatures: (
+    serverId: string,
+    features: DaemonServerInfo["features"] | null,
+  ) => void;
 
   // Audio state
   setIsPlayingAudio: (serverId: string, playing: boolean) => void;
@@ -740,6 +748,7 @@ interface SessionStoreActions {
 
   // Hydration
   setHasHydratedAgents: (serverId: string, hydrated: boolean) => void;
+  setHasAgentDirectorySnapshot: (serverId: string, available: boolean) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
   setHasWorkspaceDirectorySnapshot: (serverId: string, available: boolean) => void;
 
@@ -763,7 +772,9 @@ function createInitialSessionState(
     clientGeneration,
     viewedTimelineSync: null,
     serverInfo: null,
+    cachedServerFeatures: readCachedHostFeaturesSync(serverId),
     hasHydratedAgents: false,
+    hasAgentDirectorySnapshot: false,
     hasHydratedWorkspaces: false,
     hasWorkspaceDirectorySnapshot: false,
     isPlayingAudio: false,
@@ -996,12 +1007,17 @@ export const useSessionStore = create<SessionStore>()(
             return prev;
           }
 
+          if (nextFeatures) {
+            persistHostFeatures(serverId, nextFeatures);
+          }
+
           return {
             ...prev,
             sessions: {
               ...prev.sessions,
               [serverId]: {
                 ...session,
+                cachedServerFeatures: nextFeatures ?? session.cachedServerFeatures,
                 serverInfo: {
                   serverId: info.serverId,
                   hostname: nextHostname,
@@ -1018,6 +1034,28 @@ export const useSessionStore = create<SessionStore>()(
                   permissions: info.permissions,
                 },
               },
+            },
+          };
+        });
+      },
+
+      setCachedServerFeatures: (serverId, features) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (
+            !session ||
+            areServerInfoFeaturesEqual(
+              session.cachedServerFeatures ?? undefined,
+              features ?? undefined,
+            )
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, cachedServerFeatures: features },
             },
           };
         });
@@ -1968,14 +2006,39 @@ export const useSessionStore = create<SessionStore>()(
       setHasHydratedAgents: (serverId, hydrated) => {
         set((prev) => {
           const session = prev.sessions[serverId];
-          if (!session || session.hasHydratedAgents === hydrated) {
+          if (!session) {
+            return prev;
+          }
+          const nextSnapshot = hydrated ? true : session.hasAgentDirectorySnapshot;
+          if (
+            session.hasHydratedAgents === hydrated &&
+            session.hasAgentDirectorySnapshot === nextSnapshot
+          ) {
             return prev;
           }
           return {
             ...prev,
             sessions: {
               ...prev.sessions,
-              [serverId]: { ...session, hasHydratedAgents: hydrated },
+              [serverId]: {
+                ...session,
+                hasHydratedAgents: hydrated,
+                hasAgentDirectorySnapshot: nextSnapshot,
+              },
+            },
+          };
+        });
+      },
+
+      setHasAgentDirectorySnapshot: (serverId, available) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session || session.hasAgentDirectorySnapshot === available) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, hasAgentDirectorySnapshot: available },
             },
           };
         });

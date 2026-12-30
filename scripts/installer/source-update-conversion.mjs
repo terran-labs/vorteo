@@ -271,10 +271,11 @@ function clientConfigRefusal(facts) {
 }
 
 /**
- * The session host job, which only a coordinator with Host source updates manages (main.ts).
+ * The legacy session host job points at the pre-conversion Host release link (`current`).
  * The conversion removes it while the Host is stopped, with the durable sessions setting that
- * would make Host workers wait for it. Refused only when the job is loaded without its file,
- * which leaves nothing to keep for a rollback.
+ * would make Host workers wait for it; the owner can install the new session host job targeting
+ * `releases/host-current` in Installation controls afterwards. Refused only when the job is
+ * loaded without its file, which leaves nothing to keep for a rollback.
  */
 async function sessionHostRefusal(facts) {
   const { config, manager, host, paths } = facts;

@@ -5,7 +5,7 @@ import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { router, usePathname } from "expo-router";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Pin, PinOff } from "lucide-react-native";
+import { ChevronDown, ChevronRight, Factory, Pin, PinOff } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -63,9 +63,15 @@ import { factoryOverviewRoute } from "./project-factory-model";
 
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedFactory = withUnistyles(Factory);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const pinIcon = <ThemedPin size={ICON_SIZE.sm} uniProps={mutedColor} />;
 const unpinIcon = <ThemedPinOff size={ICON_SIZE.sm} uniProps={mutedColor} />;
+const expandIcon = <ThemedChevronRight size={ICON_SIZE.sm} uniProps={mutedColor} />;
+const collapseIcon = <ThemedChevronDown size={ICON_SIZE.sm} uniProps={mutedColor} />;
+const factoryOverviewIcon = <ThemedFactory size={ICON_SIZE.sm} uniProps={mutedColor} />;
 // Calm like the Pinned glyph beside it.
 const factoryIcon = <SidebarFactoryIcon calm cssHover />;
 const SELECTED_STATE = { selected: true };
@@ -446,11 +452,11 @@ function FactorySectionMenu({
           {pinned ? t("sidebar.factoryCard.unpin") : t("sidebar.factoryCard.pin")}
         </ContextMenuItem>
       ) : null}
-      <ContextMenuItem onSelect={onToggleCollapsed}>
+      <ContextMenuItem leading={collapsed ? expandIcon : collapseIcon} onSelect={onToggleCollapsed}>
         {collapsed ? t("sidebar.factoryCard.expand") : t("sidebar.factoryCard.collapse")}
       </ContextMenuItem>
       {onOpenOverview ? (
-        <ContextMenuItem onSelect={onOpenOverview}>
+        <ContextMenuItem leading={factoryOverviewIcon} onSelect={onOpenOverview}>
           {t("sidebar.factoryCard.openOverview")}
         </ContextMenuItem>
       ) : null}

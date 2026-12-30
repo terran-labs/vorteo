@@ -506,4 +506,213 @@ describe("run driver", () => {
     const late = await driver.finish(RUN, { ticket: plan, outcome: "done", result: RESULT });
     expect(late.kind).toBe("refused");
   });
+
+  it("drains delayed stopOf graph reads on close(), releases pending finishes safely, and returns terminal ended decisions from advance() and recover()", async () => {
+    // 1) Delayed stopOf() graph read is drained by close() with zero late errors and zero post-close stopStep.
+    await store.create(runStart);
+    const seen1 = outside();
+    const errors1: unknown[] = [];
+    const driver1 = createRunDriver({
+      store,
+      ports: seen1.ports,
+      onError: (_runId, error) => errors1.push(error),
+    });
+    await driver1.advance(RUN);
+    await driver1.settled(RUN);
+    const planTicket = ticketOf(seen1, "Plan");
+    expect(planTicket).toBeDefined();
+
+    const stopGraphGate = Promise.withResolvers<void>();
+    const stopGraphEntered = Promise.withResolvers<void>();
+    let interceptStopGraph = false;
+    let loadCountAfterStop = 0;
+    const baseLoadGraph = seen1.ports.loadGraph;
+    seen1.ports.loadGraph = async (id, version) => {
+      if (interceptStopGraph) {
+        loadCountAfterStop += 1;
+        // First loadGraph after stop is inside stop() appendWhen; second is inside writeDue;
+        // third is inside stopOf() during perform(stop).
+        if (loadCountAfterStop === 3) {
+          stopGraphEntered.resolve();
+          await stopGraphGate.promise;
+        }
+      }
+      return baseLoadGraph(id, version);
+    };
+    interceptStopGraph = true;
+    await driver1.stop(RUN);
+    await stopGraphEntered.promise;
+
+    let closeResolved = false;
+    const closing1 = (async () => {
+      await driver1.close();
+      closeResolved = true;
+    })();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(closeResolved).toBe(false);
+
+    stopGraphGate.resolve();
+    await closing1;
+    expect(closeResolved).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(errors1).toEqual([]);
+    expect(seen1.stops).toEqual([]);
+
+    // 2) Pending finish() awaiting a hung startStep releases cleanly on close() without reading deleted storage.
+    const run2 = "run-pending-finish-close";
+    await store.create({ ...runStart, runId: run2 });
+    const seen2 = outside();
+    const startGate = Promise.withResolvers<void>();
+    const startEntered = Promise.withResolvers<void>();
+    seen2.ports.startStep = async (start) => {
+      startEntered.resolve();
+      await startGate.promise;
+      return { kind: "thread", agentId: `thread-${start.step.name}` };
+    };
+    let rejectReadsAfterClose = false;
+    const wrappedStore = {
+      ...store,
+      read: async (id: string) => {
+        if (rejectReadsAfterClose) throw new Error("storage already deleted after close");
+        return store.read(id);
+      },
+    };
+    const errors2: unknown[] = [];
+    const driver2 = createRunDriver({
+      store: wrappedStore,
+      ports: seen2.ports,
+      onError: (_runId, error) => errors2.push(error),
+    });
+    const adv2 = driver2.advance(run2);
+    await startEntered.promise;
+    const pendingFinish = driver2.finish(run2, {
+      ticket: { place: "0", try: 1, attempt: 1 },
+      outcome: "done",
+      result: RESULT,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    await driver2.close();
+    rejectReadsAfterClose = true;
+    const finishVerdict = await pendingFinish;
+    expect(finishVerdict.kind).toBe("refused");
+    startGate.resolve();
+    await adv2;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(errors2).toEqual([]);
+
+    // 3) advance() and recover() return the post-append terminal ended decision ("Done") without stale null.
+    const run3 = "run-terminal-decision";
+    const oneStepGraph: SavedGraph = {
+      format: 1,
+      id: "one-step",
+      version: 1,
+      name: "One step",
+      changesFiles: false,
+      spendingLimitTokens: null,
+      items: [
+        {
+          kind: "step",
+          name: "Only",
+          brief: "Finish once",
+          doer: { by: "agent-profile", profile: "p", otherAccountThan: null, oneAtATime: false },
+          outcomes: ["done"],
+          again: [],
+          timeLimitMinutes: null,
+          gives: [],
+        },
+      ],
+    };
+    await store.create({ ...runStart, runId: run3, graph: { id: "one-step", version: 1 } });
+    const seen3 = outside();
+    seen3.ports.loadGraph = async () => oneStepGraph;
+    const driver3 = createRunDriver({ store, ports: seen3.ports });
+    await driver3.advance(run3);
+    await driver3.settled(run3);
+    const onlyTicket: Ticket = { place: "0", try: 1, attempt: 1 };
+    // Append finished move directly so we observe advance()'s exact return value on the terminal transition.
+    await store.append(run3, {
+      move: "finished",
+      ticket: onlyTicket,
+      outcome: "done",
+      result: RESULT,
+    });
+    const terminalAdvance = await driver3.advance(run3);
+    expect(terminalAdvance).toEqual({ actions: [], open: [], ended: "Done" });
+    expect(seen3.ends).toEqual(["Done"]);
+
+    const seen4 = outside();
+    seen4.ports.loadGraph = async () => oneStepGraph;
+    const driver4 = createRunDriver({ store, ports: seen4.ports });
+    const terminalRecover = await driver4.recover(run3);
+    expect(terminalRecover).toEqual({ actions: [], open: [], ended: "Done" });
+    expect(seen4.ends).toEqual(["Done"]);
+
+    // 4) Close between the second stopOnce record read settling and stopOf() prevents a late graph load.
+    const run5 = "run-second-stop-lookup-close";
+    await store.create({ ...runStart, runId: run5 });
+    const seen5 = outside();
+    const start5Entered = Promise.withResolvers<void>();
+    const start5Gate = Promise.withResolvers<void>();
+    seen5.ports.startStep = async (start) => {
+      start5Entered.resolve();
+      await start5Gate.promise;
+      return { kind: "thread", agentId: `thread-${start.step.name}` };
+    };
+    const stopStepCalled = Promise.withResolvers<void>();
+    seen5.ports.stopStep = async () => {
+      stopStepCalled.resolve();
+    };
+    let readCallsAfterStop = 0;
+    let interceptSecondRead = false;
+    const secondReadEntered = Promise.withResolvers<void>();
+    const secondReadGate = Promise.withResolvers<void>();
+    const wrappedStore5 = {
+      ...store,
+      read: async (id: string) => {
+        const res = await store.read(id);
+        if (interceptSecondRead && id === run5) {
+          readCallsAfterStop += 1;
+          // In stopOnce: first read is before stopOf(first), second read is after pendingStart.done.
+          if (readCallsAfterStop === 2) {
+            secondReadEntered.resolve();
+            await secondReadGate.promise;
+          }
+        }
+        return res;
+      },
+    };
+    let graphLoadsAfterClose = 0;
+    let closed5 = false;
+    seen5.ports.loadGraph = async () => {
+      if (closed5) {
+        graphLoadsAfterClose += 1;
+        throw new Error("loadGraph must not run after close()");
+      }
+      return reviewed;
+    };
+    const errors5: unknown[] = [];
+    const driver5 = createRunDriver({
+      store: wrappedStore5,
+      ports: seen5.ports,
+      onError: (_runId, error) => errors5.push(error),
+    });
+    const adv5 = driver5.advance(run5);
+    await start5Entered.promise;
+
+    await driver5.stop(run5);
+    await stopStepCalled.promise;
+    interceptSecondRead = true;
+    start5Gate.resolve();
+    await secondReadEntered.promise;
+
+    const close5 = driver5.close();
+    closed5 = true;
+    secondReadGate.resolve();
+    await close5;
+    await adv5;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(graphLoadsAfterClose).toBe(0);
+    expect(errors5).toEqual([]);
+  });
 });

@@ -10,6 +10,7 @@ import {
   FolderPlus,
   MoreVertical,
   Pencil,
+  Plus,
   Trash2,
 } from "lucide-react-native";
 import type { SidebarFolder, SidebarFolderScope } from "@getpaseo/protocol/sidebar-state";
@@ -57,7 +58,7 @@ import {
   useSidebarFolderDialog,
 } from "./actions";
 import { useRemoveSidebarFolder } from "./dialogs";
-import { FOCUS_LABEL } from "@/folders-view/dialogs/words";
+import { FOCUS_LABEL, NEW_THREAD_TITLE } from "@/folders-view/dialogs/words";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import { useSidebarFocusAction, useSidebarRowFocus } from "@/sidebar-focus/context";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
@@ -69,7 +70,9 @@ const ThemedChevronsRight = withUnistyles(ChevronsRight);
 const ThemedFolderPlus = withUnistyles(FolderPlus);
 const ThemedFolderInput = withUnistyles(FolderInput);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedPlus = withUnistyles(Plus);
 const ThemedTrash2 = withUnistyles(Trash2);
+const newThreadIcon = <ThemedPlus size={14} uniProps={mutedColorMapping} />;
 const focusIcon = <ThemedChevronsRight size={14} uniProps={mutedColorMapping} />;
 const newFolderIcon = <ThemedFolderPlus size={14} uniProps={mutedColorMapping} />;
 const moveIcon = <ThemedFolderInput size={14} uniProps={mutedColorMapping} />;
@@ -94,10 +97,12 @@ function FolderMenuItems({
   surface,
   folder,
   scope,
+  onNewThread,
 }: {
   surface: MenuSurface;
   folder: SidebarFolder;
   scope: SidebarFolderScope;
+  onNewThread?: () => void;
 }) {
   const { t } = useTranslation();
   const docked = useIsDockedChrome();
@@ -121,6 +126,15 @@ function FolderMenuItems({
   const removeFolder = useCallback(() => remove(folder.id, folder.name), [remove, folder]);
   return (
     <>
+      {onNewThread ? (
+        <Item
+          leading={newThreadIcon}
+          onSelect={onNewThread}
+          testID={`sidebar-folder-menu-new-thread-${folder.id}`}
+        >
+          {NEW_THREAD_TITLE}
+        </Item>
+      ) : null}
       {!docked && focusAction ? (
         <Item
           leading={focusIcon}
@@ -166,11 +180,13 @@ function FolderMenuItems({
 function FolderKebabMenu({
   folder,
   scope,
+  onNewThread,
   open,
   onOpenChange,
 }: {
   folder: SidebarFolder;
   scope: SidebarFolderScope;
+  onNewThread?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -204,17 +220,34 @@ function FolderKebabMenu({
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={t("sidebar.folders.actions.menu")}>
-        <FolderMenuItems surface="dropdown" folder={folder} scope={scope} />
+        <FolderMenuItems
+          surface="dropdown"
+          folder={folder}
+          scope={scope}
+          onNewThread={onNewThread}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 /** The ⋮ menu of a focused folder, whose own row the focused view hides. */
-export function SidebarFolderMenuButton({ folder }: { folder: SidebarFolder }) {
+export function SidebarFolderMenuButton({
+  folder,
+  onNewThread,
+}: {
+  folder: SidebarFolder;
+  onNewThread?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
-    <FolderKebabMenu folder={folder} scope={folder.scope} open={open} onOpenChange={setOpen} />
+    <FolderKebabMenu
+      folder={folder}
+      scope={folder.scope}
+      onNewThread={onNewThread}
+      open={open}
+      onOpenChange={setOpen}
+    />
   );
 }
 

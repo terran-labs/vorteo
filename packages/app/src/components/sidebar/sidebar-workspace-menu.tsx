@@ -32,6 +32,7 @@ import {
   CircleCheck,
   Copy,
   Factory,
+  FileText,
   FolderInput,
   MoreVertical,
   Import as ImportIcon,
@@ -118,7 +119,9 @@ const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
 const ThemedFolderInput = withUnistyles(FolderInput);
 const ThemedFactory = withUnistyles(Factory);
+const ThemedFileText = withUnistyles(FileText);
 const factoryLeadingIcon = <ThemedFactory size={14} uniProps={foregroundMutedColorMapping} />;
+const instructionsLeadingIcon = <ThemedFileText size={14} uniProps={foregroundMutedColorMapping} />;
 const moveLeadingIcon = <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />;
 
 const importLeadingIcon = <ThemedImport size={14} uniProps={foregroundMutedColorMapping} />;
@@ -615,7 +618,11 @@ function FactoryWorkspaceMenuActions({
   return (
     <>
       {instructionRole && serverId && roleWorkspace ? (
-        <WorkspaceMenuItem surface={surface} onSelect={openInstructions}>
+        <WorkspaceMenuItem
+          surface={surface}
+          leading={instructionsLeadingIcon}
+          onSelect={openInstructions}
+        >
           {t("projectFactory.instructions")}
         </WorkspaceMenuItem>
       ) : null}

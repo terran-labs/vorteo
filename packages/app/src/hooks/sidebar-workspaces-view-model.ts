@@ -350,6 +350,7 @@ export interface SidebarHierarchySession {
   agents: ReadonlyMap<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
   hasHydratedAgents: boolean;
+  hasAgentDirectorySnapshot?: boolean;
   client: SessionState["client"];
   isConnected: boolean;
   supportsWorkspaceTerminals: boolean;
@@ -358,7 +359,10 @@ export interface SidebarHierarchySession {
 type HierarchySessionSource = Pick<
   SessionState,
   "agents" | "workspaces" | "hasHydratedAgents" | "client" | "serverInfo"
->;
+> & {
+  hasAgentDirectorySnapshot?: boolean;
+  cachedServerFeatures?: SessionState["cachedServerFeatures"];
+};
 
 export function selectSidebarHierarchySessions(
   sessions: Record<string, HierarchySessionSource | undefined>,
@@ -373,9 +377,12 @@ export function selectSidebarHierarchySessions(
         agents: session.agents,
         workspaces: session.workspaces,
         hasHydratedAgents: session.hasHydratedAgents,
+        hasAgentDirectorySnapshot: session.hasAgentDirectorySnapshot === true,
         client: session.client,
         isConnected: session.client?.isConnected === true,
-        supportsWorkspaceTerminals: session.serverInfo?.features?.workspaceTerminals === true,
+        supportsWorkspaceTerminals:
+          (session.serverInfo?.features ?? session.cachedServerFeatures)?.workspaceTerminals ===
+          true,
       },
     ];
   });
@@ -395,6 +402,8 @@ export function sidebarHierarchySessionsEqual(
         session.agents === other.agents &&
         session.workspaces === other.workspaces &&
         session.hasHydratedAgents === other.hasHydratedAgents &&
+        (session.hasAgentDirectorySnapshot === true) ===
+          (other.hasAgentDirectorySnapshot === true) &&
         session.client === other.client &&
         session.isConnected === other.isConnected &&
         session.supportsWorkspaceTerminals === other.supportsWorkspaceTerminals
@@ -415,6 +424,10 @@ function retainsNativeProject(workspace: WorkspaceDescriptor): boolean {
   return Boolean(workspace.protected || workspace.systemMembership || workspace.factoryMembership);
 }
 
+function hasAgentDirectoryData(session: SidebarHierarchySession): boolean {
+  return session.hasHydratedAgents || session.hasAgentDirectorySnapshot === true;
+}
+
 export function collectManagedWorkspacePlacements(input: {
   projects: readonly HostProjectListItem[];
   sessions: readonly SidebarHierarchySession[];
@@ -426,7 +439,7 @@ export function collectManagedWorkspacePlacements(input: {
   );
   const placements: ManagedWorkspacePlacement[] = [];
   for (const session of input.sessions) {
-    if (!session.hasHydratedAgents) continue;
+    if (!hasAgentDirectoryData(session)) continue;
     const presentations = getAgentPresentationIndex(session.agents, session.workspaces);
     const agentsByWorkspace = new Map<string, Agent[]>();
     for (const agent of session.agents.values()) {

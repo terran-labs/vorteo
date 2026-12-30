@@ -33,6 +33,11 @@ export interface HostWorkClaimsOptions {
    * keeping Lean off those issues across a daemon restart even before `recover()` finishes.
    */
   recordedIssueItems?: () => Promise<readonly WorkItem[]>;
+  /**
+   * True once the owning daemon service is shutting down. Shutdown gives nothing back, so late
+   * refusal cleanup must not release a remote claim a replacement daemon may already own.
+   */
+  isClosing?: () => boolean;
 }
 
 export interface HostWorkClaims {
@@ -115,18 +120,27 @@ export function createHostWorkClaims(options: HostWorkClaimsOptions): HostWorkCl
   }
 
   function wrap(base: WorkClaims): WorkClaims {
+    const closing = (): boolean => Boolean(options.isClosing?.());
     return {
       async take(item: WorkItem, generation: string): Promise<TakeVerdict> {
         const key = holdKeyOf(item, generation);
         const token = Symbol("take");
         const refusal = await inGuardTurn(async () => {
+          if (closing()) return "Vorteo is shutting down.";
           const whyNot = await checkIssueAllowed(item);
           if (whyNot !== null) return whyNot;
+          if (closing()) return "Vorteo is shutting down.";
           // Tracked independently of TTL expiry until base.take settles.
           inFlight.set(token, item);
           return null;
         });
         if (refusal !== null) return { kind: "refused", reason: refusal };
+        if (closing()) {
+          await inGuardTurn(async () => {
+            inFlight.delete(token);
+          });
+          return { kind: "refused", reason: "Vorteo is shutting down." };
+        }
 
         let verdict: TakeVerdict;
         try {
@@ -150,19 +164,26 @@ export function createHostWorkClaims(options: HostWorkClaimsOptions): HostWorkCl
             held.delete(key);
             return null;
           }
+          if (closing()) {
+            inFlight.delete(token);
+            return "Vorteo is shutting down.";
+          }
           const whyNot = await checkIssueAllowed(item);
           held.set(key, { item, generation, expiresAtMs: verdict.expiresAtMs });
           inFlight.delete(token);
           return whyNot;
         });
         if (lateRefusal !== null) {
-          await base.release(item, generation).then(
-            () =>
-              inGuardTurn(async () => {
-                held.delete(key);
-              }),
-            () => undefined,
-          );
+          // Only release during normal operation; during shutdown a replacement service may own this claim.
+          if (!closing()) {
+            await base.release(item, generation).then(
+              () =>
+                inGuardTurn(async () => {
+                  held.delete(key);
+                }),
+              () => undefined,
+            );
+          }
           return { kind: "refused", reason: lateRefusal };
         }
         return verdict;

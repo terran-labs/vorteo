@@ -1,12 +1,23 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AgentQuestion, QuestionAnswerUpload } from "@getpaseo/protocol/agent-questions";
+import {
+  questionFingerprint,
+  type AgentQuestion,
+  type QuestionAnswerUpload,
+} from "@getpaseo/protocol/agent-questions";
 import type { QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { encodeAttachmentsForSend } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { useOfflineOutboxStore } from "@/offline-outbox/store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { classifyHostError } from "@/utils/error-messages";
 import { clearQuestionDraftAttachments, questionDraftKey } from "./drafts";
-import { confirmAnswer, giveAnswer, type AnswerPlace, type AnswerRoute } from "./give-answer";
+import {
+  confirmAnswer,
+  giveAnswer,
+  OFFLINE_QUEUED_ANSWER,
+  type AnswerPlace,
+  type AnswerRoute,
+} from "./give-answer";
 import {
   findQuestion,
   heldAnswerKey,
@@ -204,6 +215,42 @@ export async function sendQuestionAnswer(target: AnswerTarget, input: AnswerInpu
       });
     if (draftKey) clearQuestionDraftAttachments(draftKey);
     return questions.find((item) => item.id === questionId && item.status !== "open");
+  });
+}
+
+/**
+ * Holds a plain-text question answer optimistically and persists it to the offline outbox so
+ * it delivers automatically as soon as the host reconnects.
+ */
+export async function queueOfflineQuestionAnswer(
+  address: ThreadAddress & { onFailed: (error: unknown) => void },
+  input: AnswerInput,
+): Promise<void> {
+  if (input.attachments?.length) {
+    address.onFailed(new Error("Reconnect to upload attached photos before answering."));
+    return;
+  }
+  const route: AnswerRoute = {
+    ...onThread(address),
+    find: (questionId) => currentQuestion(address.serverId, address.agentId, questionId),
+    refresh: async () => ({}),
+    refused: () => true,
+    onFailed: address.onFailed,
+  };
+  await giveAnswer(route, input.questionId, input, async (question) => {
+    useOfflineOutboxStore.getState().enqueueQuestionAnswer({
+      serverId: address.serverId,
+      agentId: address.agentId,
+      questionId: input.questionId,
+      questionText: question.question,
+      answer: input.answer,
+      source: input.source,
+      optionIds: input.optionIds,
+      note: input.note,
+      shownFingerprint: input.shownFingerprint ?? questionFingerprint(question),
+      draftKey: input.draftKey,
+    });
+    return OFFLINE_QUEUED_ANSWER;
   });
 }
 

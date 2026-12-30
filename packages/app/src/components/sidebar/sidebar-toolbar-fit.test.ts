@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  resolveFloatingScrolledToolbarFit,
   resolveSidebarToolbarBesideWindow,
   sidebarToolbarFit,
   sidebarToolbarButtonSize,
@@ -113,6 +114,49 @@ describe("sidebarToolbarFit", () => {
     expect(sidebarToolbarFit({ availableWidth: 0 })).toBe(0);
     expect(sidebarToolbarFit({ availableWidth: 2000 })).toBe(3);
     expect(sidebarToolbarFit({ availableWidth: Infinity })).toBe(3);
+  });
+
+  it("drops New, then Questions, then Scroll to top as a scrolled floating toolbar narrows", () => {
+    const atWidth = (width: number) =>
+      resolveFloatingScrolledToolbarFit({
+        extraSlots: sidebarToolbarFit({ availableWidth: width }),
+        scrolled: true,
+      });
+    // 170px fits only Collapse, Search and More (3 * 44 + 8 = 140px).
+    expect(atWidth(170)).toEqual({
+      showScrollToTop: false,
+      showQuestions: false,
+      showNew: false,
+    });
+    // 200px fits 4 buttons (184px): drops Questions first, keeps Scroll to top.
+    expect(atWidth(200)).toEqual({
+      showScrollToTop: true,
+      showQuestions: false,
+      showNew: false,
+    });
+    // 260px fits 5 buttons (228px): shows both Scroll to top and Questions, drops New (+).
+    expect(atWidth(260)).toEqual({
+      showScrollToTop: true,
+      showQuestions: true,
+      showNew: false,
+    });
+    // 272px fits all 6 buttons.
+    expect(atWidth(272)).toEqual({
+      showScrollToTop: true,
+      showQuestions: true,
+      showNew: true,
+    });
+    // Unscrolled: Scroll to top and Questions stay hidden; New shows once 1 extra slot fits.
+    expect(
+      resolveFloatingScrolledToolbarFit({
+        extraSlots: sidebarToolbarFit({ availableWidth: 200 }),
+        scrolled: false,
+      }),
+    ).toEqual({
+      showScrollToTop: false,
+      showQuestions: false,
+      showNew: true,
+    });
   });
 });
 

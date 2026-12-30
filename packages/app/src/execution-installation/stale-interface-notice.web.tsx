@@ -112,6 +112,11 @@ function useChangedInterface(): string | null {
 }
 
 function reloadTab() {
+  try {
+    navigator.serviceWorker?.controller?.postMessage({ type: "vorteo:bypass-shell-once" });
+  } catch {
+    // Ignore when no service worker controls this tab.
+  }
   location.reload();
 }
 

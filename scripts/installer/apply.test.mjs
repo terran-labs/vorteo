@@ -813,4 +813,35 @@ describe("lifecycle", () => {
     expect(outcome.status).toBe("succeeded");
     expect(outcome.detail).toMatch(/System project source pointer could not be updated/);
   });
+
+  test("hostRelease refuses a release without session host support while the session host job is installed", async () => {
+    const { context } = machine({ platform: "darwin" });
+    const plan = await planFor(context, { devContainer: false, remote: { mode: "local" } });
+    await apply(plan, context);
+    const sessionHostLabel = `${plan.services.coordinator.replace(/\.installation$/, "")}.session-host`;
+    const plistPath = path.join(
+      context.home,
+      "Library",
+      "LaunchAgents",
+      `${sessionHostLabel}.plist`,
+    );
+    mkdirSync(path.dirname(plistPath), { recursive: true });
+    writeFileSync(plistPath, "<plist/>");
+    const revision = "c".repeat(40);
+    const release = path.join(plan.paths.host, "releases", revision);
+    mkdirSync(release, { recursive: true });
+    writeFileSync(
+      path.join(release, ".installer-release.json"),
+      JSON.stringify({ revision, builtAt: new Date().toISOString() }),
+    );
+    const previousTarget = realpathSync(plan.paths.hostReleaseLink);
+    const outcomeFile = path.join(plan.paths.state, "host-release-session-host-refused.json");
+
+    const ok = await hostRelease(context, { revision, outcome: outcomeFile });
+    expect(ok).toBe(false);
+    expect(realpathSync(plan.paths.hostReleaseLink)).toBe(previousTarget);
+    const outcome = JSON.parse(readFileSync(outcomeFile, "utf8"));
+    expect(outcome.status).toBe("failed");
+    expect(outcome.detail).toMatch(/Remove the session host job first/);
+  });
 });

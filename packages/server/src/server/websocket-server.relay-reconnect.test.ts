@@ -1,6 +1,10 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { loadSharingConfig } from "./sharing/sharing-config.js";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Server as HTTPServer } from "http";
 import type pino from "pino";
 import type { AgentManager } from "./agent/agent-manager.js";
@@ -148,6 +152,9 @@ const sessionMock = vi.hoisted(() => {
     };
     getHostSourceId = () => this.args.sourceId as string;
     allowsInbound = vi.fn(() => true);
+    // As the real session answers for a message its guard did not produce.
+    personDelivery = vi.fn((_message: unknown): unknown => null);
+    personVisibilityChanged = vi.fn();
     allowsPermission = (permission: string) => this.getPermissions().includes(permission);
     publish = vi.fn((message: unknown) => {
       const onMessage = this.args.onMessage as ((message: unknown) => void) | undefined;
@@ -325,6 +332,7 @@ function createServer(options?: {
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
   auth?: { password: string; localCredential: () => string | null };
+  paseoHome?: string;
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -357,7 +365,7 @@ function createServer(options?: {
     }),
     createStub<AgentStorage>({}),
     createStub<DownloadTokenStore>({}),
-    "/tmp/paseo-test",
+    options?.paseoHome ?? "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
     { allowedOrigins: new Set(), startPaused: options?.startPaused },
@@ -601,6 +609,255 @@ describe("relay external socket reconnect behavior", () => {
       await attachRelayAndHello({ server, socket: healthy, clientId: "still-running" });
     } finally {
       await server.close();
+    }
+  });
+
+  /** A server on its own home, so each case owns its sharing store. */
+  function sharingServer() {
+    const paseoHome = mkdtempSync(join(tmpdir(), "sharing-socket-"));
+    const server = createServer({ paseoHome });
+    const dispose = async () => {
+      await server.close();
+      rmSync(paseoHome, { recursive: true, force: true });
+    };
+    return { server, dispose };
+  }
+
+  /** Invites and admits one person through the server's own store, then connects them. */
+  async function connectGuest(server: VoiceAssistantWebSocketServer, subject: string) {
+    const { store } = server.sharing;
+    await store.setWorkspaceSpace("ws-1", null, "owner");
+    const { token } = await store.createInvite(
+      {
+        place: { kind: "workspace", id: "ws-1" },
+        capabilities: ["place.read", "thread.read"],
+        preset: null,
+        groupId: null,
+        emailAllowlist: null,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        maxUses: 1,
+      },
+      { principalId: "owner", canIssue: () => true },
+    );
+    const { person } = await store.redeemInvite(token, {
+      provider: "google",
+      issuer: "https://accounts.google.com",
+      subject,
+      email: `${subject}@example.com`,
+      emailVerified: true,
+      displayName: subject,
+      avatarUrl: null,
+    });
+    const socket = await openGuestSocket(server, person.id, subject);
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+    return { socket, person, session: sessionMock.instances.at(-1)! };
+  }
+
+  /** One more socket for an admitted person, under a client ID of the guest's choosing. */
+  async function openGuestSocket(
+    server: VoiceAssistantWebSocketServer,
+    personId: string,
+    clientId: string,
+  ) {
+    const socket = new MockSocket();
+    await server.attachExternalSocket(
+      socket,
+      { transport: "relay" },
+      { principalId: `person:${personId}`, permissions: [], signedInAt: new Date() },
+    );
+    const capabilities = { owned_subscriptions: true, selective_agent_timeline: true };
+    socket.emit("message", JSON.stringify(createHelloMessage(clientId, { capabilities })));
+    return socket;
+  }
+
+  const pongsOf = (socket: MockSocket) =>
+    socket.sent.filter(
+      (data) => typeof data === "string" && (JSON.parse(data) as { type?: string }).type === "pong",
+    );
+
+  test("a person's socket gets a bare handshake and only what its guard produced", async () => {
+    const { server, dispose } = sharingServer();
+    try {
+      const { socket, session } = await connectGuest(server, "ana");
+      expect(JSON.parse(socket.sent[0] as string)).toEqual({
+        type: "session",
+        message: {
+          type: "status",
+          payload: {
+            status: "server_info",
+            protocolVersion: 1,
+            serverId: expect.any(String),
+            permissions: [],
+            features: { ownedSubscriptions: true, binaryChunkingV1: true },
+          },
+        },
+      });
+
+      // A broadcast, a targeted send and a binary frame the guard never produced: none arrive.
+      const stream = { type: "agent_stream", payload: { agentId: "t-hidden" } };
+      server.broadcast({
+        type: "session",
+        message: { type: "status", payload: { status: "daemon_config_changed", config: {} } },
+      } as never);
+      (session.args.onMessageToSource as (source: object, message: unknown) => void)(
+        socket,
+        stream,
+      );
+      (session.args.onBinaryMessage as (frame: Uint8Array) => void)(new Uint8Array([1, 2, 3]));
+      await Promise.resolve();
+      expect(session.personDelivery).toHaveBeenCalledWith(stream);
+      expect(socket.sent).toHaveLength(1);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test("disabling a person closes their live socket at the change, and no one else's", async () => {
+    const { server, dispose } = sharingServer();
+    try {
+      const ana = await connectGuest(server, "ana");
+      const ben = await connectGuest(server, "ben");
+      await server.sharing.store.disablePerson(ana.person.id, "owner");
+      expect(ana.socket.readyState).toBe(3);
+      expect(ben.socket.readyState).toBe(1);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test("a flood from one person is dropped and then cut off while another is still served", async () => {
+    const { server, dispose } = sharingServer();
+    try {
+      const ana = await connectGuest(server, "ana");
+      const ben = await connectGuest(server, "ben");
+      const ping = JSON.stringify({ type: "ping" });
+      const flood = (count: number) => {
+        for (let sent = 0; sent < count; sent += 1) ana.socket.emit("message", ping);
+      };
+
+      // The clock is frozen here, so the burst is all there is: 60 served, the rest dropped.
+      flood(110);
+      await vi.waitFor(() => expect(pongsOf(ana.socket)).toHaveLength(60));
+      expect(ana.socket.readyState).toBe(1);
+      // Waiting moved the fake clock, so at most one more burst is served before the drops
+      // run long enough to close the socket.
+      flood(400);
+      expect(ana.socket.readyState).toBe(3);
+      expect(pongsOf(ana.socket).length).toBeLessThanOrEqual(120);
+
+      ben.socket.emit("message", ping);
+      await vi.waitFor(() => expect(pongsOf(ben.socket)).toHaveLength(1));
+    } finally {
+      await dispose();
+    }
+  });
+
+  test("more sockets and client IDs buy a person nothing, and a large frame or a chunk closes the socket", async () => {
+    const { server, dispose } = sharingServer();
+    try {
+      const ana = await connectGuest(server, "ana");
+      const sockets = [ana.socket];
+      for (let extra = 1; extra < 8; extra += 1) {
+        sockets.push(await openGuestSocket(server, ana.person.id, `ana-${extra}`));
+      }
+      const greeted = () => sockets.filter((socket) => socket.sent.length > 0);
+      await vi.waitFor(() => expect(greeted()).toHaveLength(8));
+      const ninth = await openGuestSocket(server, ana.person.id, "ana-9");
+      expect(ninth.readyState).toBe(3);
+      expect(ninth.sent).toHaveLength(0);
+
+      // One budget for all eight: 110 pings spread over them are served like 110 on one.
+      const ping = JSON.stringify({ type: "ping" });
+      for (let sent = 0; sent < 110; sent += 1) sockets[sent % 8].emit("message", ping);
+      const pongs = () => sockets.reduce((total, socket) => total + pongsOf(socket).length, 0);
+      await vi.waitFor(() => expect(pongs()).toBeGreaterThanOrEqual(40));
+      await Promise.resolve();
+      expect(pongs()).toBeLessThanOrEqual(60);
+
+      sockets[1].emit("message", JSON.stringify({ type: "ping", pad: "x".repeat(64 * 1024) }));
+      expect(sockets[1].readyState).toBe(3);
+      sockets[2].emit("message", Buffer.from([0x31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+      expect(sockets[2].readyState).toBe(3);
+      expect(sockets[3].readyState).toBe(1);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test("a person cycling client IDs holds at most eight sessions", async () => {
+    const { server, dispose } = sharingServer();
+    try {
+      const ana = await connectGuest(server, "ana");
+      // Each closed socket leaves its session waiting out the reconnect grace.
+      ana.socket.close();
+      for (let cycled = 1; cycled < 8; cycled += 1) {
+        const socket = await openGuestSocket(server, ana.person.id, `cycled-${cycled}`);
+        await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+        socket.close();
+      }
+      const ninth = await openGuestSocket(server, ana.person.id, "cycled-9");
+      await vi.waitFor(() => expect(ninth.readyState).toBe(3));
+      expect(ninth.sent).toHaveLength(0);
+      // Another person is not counted against it.
+      const ben = await connectGuest(server, "ben");
+      expect(ben.socket.readyState).toBe(1);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test("without a usable sharing configuration nothing is built and no sharing flag is advertised", async () => {
+    const paseoHome = mkdtempSync(join(tmpdir(), "sharing-off-"));
+    const logger = createLogger();
+    const server = createServer({ paseoHome, logger });
+    try {
+      // No file: off, silently. The daemon then builds nothing and advertises nothing.
+      expect(await loadSharingConfig(paseoHome, logger)).toBeNull();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(asInternals<{ sharingRuntime: unknown }>(server).sharingRuntime).toBeNull();
+      const info = await attachRelayAndHello({ server, socket: new MockSocket(), clientId: "c" });
+      expect((info as { features?: Record<string, unknown> }).features?.sharing).toBeUndefined();
+      expect(existsSync(join(paseoHome, "sharing", "gateway-link.sock"))).toBe(false);
+
+      // Enabled without a credential hash, then a complete file anyone in the group
+      // could rewrite: each is off, with one warning.
+      const file = join(paseoHome, "sharing", "config.json");
+      // Sharing needs a Unix socket path and file modes, so a Windows Host stays off.
+      if (process.platform === "win32") return;
+      const complete = {
+        enabled: true,
+        googleClientId: "client.apps.googleusercontent.com",
+        gatewayCredentialHash: "0".repeat(64),
+      };
+      mkdirSync(join(paseoHome, "sharing"), { recursive: true });
+      writeFileSync(file, JSON.stringify({ ...complete, gatewayCredentialHash: undefined }));
+      chmodSync(file, 0o600);
+      expect(await loadSharingConfig(paseoHome, logger)).toBeNull();
+      writeFileSync(file, JSON.stringify(complete));
+      chmodSync(file, 0o660);
+      expect(await loadSharingConfig(paseoHome, logger)).toBeNull();
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      chmodSync(file, 0o600);
+      expect(await loadSharingConfig(paseoHome, logger)).toMatchObject({
+        linkSocketMode: 0o600,
+        publicOrigin: null,
+      });
+      // The share address is an https origin and nothing else, or sharing stays off.
+      writeFileSync(
+        file,
+        JSON.stringify({ ...complete, publicOrigin: "https://share.example.com" }),
+      );
+      expect(await loadSharingConfig(paseoHome, logger)).toMatchObject({
+        publicOrigin: "https://share.example.com",
+      });
+      writeFileSync(
+        file,
+        JSON.stringify({ ...complete, publicOrigin: "https://share.example.com/x" }),
+      );
+      expect(await loadSharingConfig(paseoHome, logger)).toBeNull();
+    } finally {
+      await server.close();
+      rmSync(paseoHome, { recursive: true, force: true });
     }
   });
 

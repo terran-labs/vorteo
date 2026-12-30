@@ -36,17 +36,18 @@ Use this index to find the document that owns your task. Read relevant subjects 
 
 ## Protocol, security & connectivity
 
-| Doc                                                   | What's in it                                                                             |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [SECURITY.md](../SECURITY.md)                         | Relay threat model, end-to-end encryption, DNS rebinding and agent auth                  |
-| [Daemon permissions](permissions.md)                  | Semantic permissions, principals, service credentials, agent grants and tool-less agents |
-| [RPC namespacing](rpc-namespacing.md)                 | Dotted WebSocket RPC names and `.request`/`.response`/`.update` shapes                   |
-| [Protocol compatibility](protocol-compatibility.md)   | App/daemon version drift, capability gating and `COMPAT` tagging                         |
-| [Protocol validation](protocol-validation.md)         | `zod-aot` inbound WebSocket validation and schema-purity rules                           |
-| [Connected hosts](connected-hosts.md)                 | Daemon-owned outbound host connections, routing and authority boundaries                 |
-| [Vorteo Hub](hub.md)                                  | Opt-in daemon-to-Hub connection, authorization, persistence and lifecycle                |
-| [Public Hub security](../public-docs/hub/security.md) | Hub trust boundaries, untrusted triggers, provider controls and output authority         |
-| [Relay endpoint security](relay-endpoint-security.md) | Noise `NK` protected relay session, legacy NaCl fallback and enforcement flags           |
+| Doc                                                   | What's in it                                                                              |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [SECURITY.md](../SECURITY.md)                         | Relay threat model, end-to-end encryption, DNS rebinding and agent auth                   |
+| [Daemon permissions](permissions.md)                  | Semantic permissions, principals, service credentials, agent grants and tool-less agents  |
+| [Sharing](sharing.md)                                 | Design contract for sharing places with signed-in people: capabilities, grants, isolation |
+| [RPC namespacing](rpc-namespacing.md)                 | Dotted WebSocket RPC names and `.request`/`.response`/`.update` shapes                    |
+| [Protocol compatibility](protocol-compatibility.md)   | App/daemon version drift, capability gating and `COMPAT` tagging                          |
+| [Protocol validation](protocol-validation.md)         | `zod-aot` inbound WebSocket validation and schema-purity rules                            |
+| [Connected hosts](connected-hosts.md)                 | Daemon-owned outbound host connections, routing and authority boundaries                  |
+| [Vorteo Hub](hub.md)                                  | Opt-in daemon-to-Hub connection, authorization, persistence and lifecycle                 |
+| [Public Hub security](../public-docs/hub/security.md) | Hub trust boundaries, untrusted triggers, provider controls and output authority          |
+| [Relay endpoint security](relay-endpoint-security.md) | Noise `NK` protected relay session, legacy NaCl fallback and enforcement flags            |
 
 ## Agents, providers, plugins & workflows
 

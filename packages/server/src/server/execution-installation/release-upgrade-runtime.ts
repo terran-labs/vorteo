@@ -61,6 +61,10 @@ import {
   type ReleaseUpdatePorts,
 } from "./release-updates.js";
 import { RestartRequestError, type InstallationRestarts } from "./restarts.js";
+import {
+  assertReleaseSelectionAllowed,
+  SessionHostReleaseRefused,
+} from "./release-selection-guard.js";
 import { createReleaseBookkeeping } from "./release-bookkeeping.js";
 import { managedServices, runCommand, type CommandRunner } from "./service-control.js";
 import {
@@ -931,8 +935,15 @@ export function createReleaseUpgradeRuntime(input: {
     const link = config.deployment?.hostReleaseLink;
     if (!directHostUpgrades(config) || !link)
       return "Rolling back needs a Host the installer builds. This Host updates through Host source updates, which cannot install an older commit.";
-    if (installerRevision(path.join(path.dirname(link), commit)) !== commit)
+    const candidate = path.join(path.dirname(link), commit);
+    if (installerRevision(candidate) !== commit)
       return `The Host release of ${commit.slice(0, 12)} is no longer installed, so it cannot be selected again.`;
+    try {
+      assertReleaseSelectionAllowed({ link, candidate });
+    } catch (error) {
+      if (error instanceof SessionHostReleaseRefused) return error.message;
+      throw error;
+    }
     return null;
   }
 

@@ -9,6 +9,7 @@ import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { DEFAULT_MONO_FONT_STACK } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { tokenizeToLines } from "@/utils/highlight-cache";
+import { useHighlightReady } from "@/utils/highlight-loader";
 import { CHANGED_LINE_INDICES, PREVIEW_AFTER, PREVIEW_BEFORE } from "./preview-snippet";
 
 // Snippets are TypeScript; the cache keys grammar selection off the extension.
@@ -113,9 +114,13 @@ function makeRow(
 // appear once as context; a changed line emits a "-" removed row (from BEFORE)
 // followed by a "+" added row (from AFTER). Tokens are precomputed with stable
 // keys so the renderer never keys off an array index.
-function buildUnifiedRows(): UnifiedRow[] {
-  const beforeLines = tokenizeToLines(PREVIEW_BEFORE.join("\n"), PREVIEW_EXTENSION);
-  const afterLines = tokenizeToLines(PREVIEW_AFTER.join("\n"), PREVIEW_EXTENSION);
+function buildUnifiedRows(highlightReady: boolean): UnifiedRow[] {
+  const beforeLines = highlightReady
+    ? tokenizeToLines(PREVIEW_BEFORE.join("\n"), PREVIEW_EXTENSION)
+    : null;
+  const afterLines = highlightReady
+    ? tokenizeToLines(PREVIEW_AFTER.join("\n"), PREVIEW_EXTENSION)
+    : null;
   const rows: UnifiedRow[] = [];
   for (let index = 0; index < PREVIEW_BEFORE.length; index += 1) {
     if (CHANGED_LINE_INDICES.has(index)) {
@@ -150,7 +155,8 @@ function markerStyle(type: RowType) {
 // inline styles for live-while-typing feedback on the code font.
 export function AppearancePreview({ overrides, fontScale }: AppearancePreviewProps) {
   const { t } = useTranslation();
-  const rows = useMemo(() => buildUnifiedRows(), []);
+  const highlightReady = useHighlightReady();
+  const rows = useMemo(() => buildUnifiedRows(highlightReady), [highlightReady]);
   const contentOverride = useMemo(
     () => buildContentOverride(overrides, fontScale),
     [overrides, fontScale],

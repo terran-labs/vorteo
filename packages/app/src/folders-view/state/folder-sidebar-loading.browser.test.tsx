@@ -349,3 +349,63 @@ test("a thread holds the threads it started, folded until opened, and can be foc
   await expect.element(page.getByText("Unrelated work")).not.toBeInTheDocument();
   await expect.element(page.getByText("Design the relay")).toBeVisible();
 });
+
+test("paints warm cached directory snapshot rows immediately without loading bars while host reconnects", async () => {
+  await page.viewport(1280, 800);
+  const hostSpace = makeSpace("ws-cached", "Vorteo", "/work/vorteo");
+  const hostEntry = createSidebarWorkspaceEntry({ serverId: HOST_SERVER, workspace: hostSpace });
+  const workspaceEntries = new Map([[hostEntry.workspaceKey, hostEntry]]);
+  const cachedParent = makeAgent(HOST_SERVER, hostSpace.id, "cached-parent", "Mobile Resume Lead");
+  const cachedChild = makeAgent(
+    HOST_SERVER,
+    hostSpace.id,
+    "cached-child",
+    "Hidden Subagent",
+    "cached-parent",
+  );
+
+  const store = useSessionStore.getState();
+  store.initializeSession(HOST_SERVER, null);
+  store.setWorkspaces(HOST_SERVER, new Map([[hostSpace.id, hostSpace]]));
+  store.setAgents(
+    HOST_SERVER,
+    new Map([
+      [cachedParent.id, cachedParent],
+      [cachedChild.id, cachedChild],
+    ]),
+  );
+  // Warm ReplicaCache directory snapshot restored, live hydration still pending.
+  store.setHasWorkspaceDirectorySnapshot(HOST_SERVER, true);
+  store.setHasAgentDirectorySnapshot(HOST_SERVER, true);
+  store.setHasHydratedWorkspaces(HOST_SERVER, false);
+  store.setHasHydratedAgents(HOST_SERVER, false);
+
+  modelState.hasPendingHostLoad = true;
+  mount = document.createElement("div");
+  mount.style.cssText = "width:320px;height:640px;display:flex";
+  document.body.appendChild(mount);
+  const componentRoot = createRoot(mount);
+  root = componentRoot;
+
+  await act(async () =>
+    componentRoot.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PortalProvider>
+          <ToastProvider>
+            <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+              <FolderSidebarList
+                workspaceEntries={workspaceEntries}
+                projects={[]}
+                projectNames={new Map()}
+              />
+            </FolderSidebarProvider>
+          </ToastProvider>
+        </PortalProvider>
+      </QueryClientProvider>,
+    ),
+  );
+
+  await expect.element(page.getByText("Mobile Resume Lead")).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-agent-list-skeleton")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Hidden Subagent")).not.toBeInTheDocument();
+});

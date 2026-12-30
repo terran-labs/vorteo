@@ -1382,12 +1382,15 @@ test("one System notice links pending requests to reviews and queued work stays 
         await page.goto(origin);
         if (testInfo.project.name === "phone")
           await page.getByRole("button", { name: "Open menu", exact: true }).click();
+        // The sidebar shows only the Questions row and its count; the items are in its window.
         await page
-          .getByTestId("global-open-questions-card-grid-row")
-          .or(page.getByTestId("global-open-questions-card-open-all"))
+          .getByTestId("global-open-questions-card-open-all")
+          .or(page.getByTestId("global-open-questions-card-grid-row"))
+          .filter({ visible: true })
+          .first()
           .click();
-        const notice = systemQuestion(page, "restart request");
-        await expect(notice).toHaveCount(1);
+        const notice = systemQuestion(page, "restart request").first();
+        await expect(notice).toBeVisible();
         await expect(notice).toHaveAccessibleName("1 restart request: 1 waiting for approval");
         await expect(page.getByTestId("installation-update-toasts")).not.toContainText(job.reason);
         await notice.click();

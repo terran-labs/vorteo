@@ -49,11 +49,26 @@ export async function searchCommandCenter(panel: Locator, query: string) {
 }
 
 export async function warmCommandCenterRows(page: Page) {
-  // FlatList fills its overscan window in timed batches after the first visible frame.
-  await page.waitForTimeout(600);
-  await page.evaluate(() => {
-    globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
-  });
+  // FlatList fills its overscan window in timed batches after the first visible frame, and a slow
+  // runner can still be adding rows after any fixed delay. Wait for half a second without a draw,
+  // which also leaves the profile empty for the update under test.
+  await expect(async () => {
+    await page.evaluate(() => {
+      globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
+    });
+    await page.waitForTimeout(500);
+    expect(await readCommandCenterRowRenders(page)).toEqual({});
+  }).toPass({ intervals: [0], timeout: 20_000 });
+}
+
+function readCommandCenterRowRenders(page: Page) {
+  return page.evaluate(() =>
+    Object.fromEntries(
+      Object.entries(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).filter(([id]) =>
+        id.startsWith("CommandCenterResultRow:"),
+      ),
+    ),
+  );
 }
 
 export async function expectOnlyCommandCenterRowRendered(page: Page, resultId: string) {
@@ -63,13 +78,7 @@ export async function expectOnlyCommandCenterRowRendered(page: Page, resultId: s
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       ),
   );
-  const renders = await page.evaluate(() =>
-    Object.fromEntries(
-      Object.entries(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).filter(([id]) =>
-        id.startsWith("CommandCenterResultRow:"),
-      ),
-    ),
-  );
+  const renders = await readCommandCenterRowRenders(page);
   expect(renders).toEqual({ [`CommandCenterResultRow:${resultId}`]: { render: 1 } });
 }
 

@@ -282,6 +282,7 @@ function WorkspaceLabelCreatePage({
       </View>
       <MenuSeparator />
       <MenuItem
+        leading={CREATE_LEADING}
         disabled={offline || !normalizeWorkspaceLabelName(name)}
         status={pending ? "pending" : "idle"}
         pendingLabel={t("workspaceLabels.creating")}

@@ -1,10 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   extensionFromPath,
   highlightToKeyedLines,
+  isHighlightLanguageSupported,
   MAX_HIGHLIGHT_CHARS,
   tokenizeToLines,
 } from "./highlight-cache";
+import { loadHighlightModule } from "./highlight-loader";
+
+beforeAll(async () => {
+  await loadHighlightModule();
+});
 
 describe("extensionFromPath", () => {
   it("extracts a lowercased extension regardless of absolute/relative path", () => {
@@ -61,5 +67,10 @@ describe("highlightToKeyedLines", () => {
 
   it("returns null when highlighting is unavailable", () => {
     expect(highlightToKeyedLines("text", null)).toBeNull();
+  });
+
+  it("checks language support without loading parsers", () => {
+    expect(isHighlightLanguageSupported("src/index.ts")).toBe(true);
+    expect(isHighlightLanguageSupported("src/notes.unknownext")).toBe(false);
   });
 });

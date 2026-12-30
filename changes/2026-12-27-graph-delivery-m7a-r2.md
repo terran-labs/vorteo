@@ -1,9 +1,0 @@
-### Fixes
-
-- Harden Milestone 7 Slice 7A (`feat/graph-delivery-m7a` Round 2): align `DEFAULT_DELIVERY_REQUIRED_CHECKS` with `.github/rulesets/main.json` (`changes`, `format`, `lint`, `typecheck`, `scan`), bind `delivery-install-request` completion to the exact requested `merge_commit` and persist `install_request_id` for Stage 4 parity verification, abort read-only `inspectInstallRequest` calls promptly on `stop()`/`close()` while retaining ticket ownership through finish settlement, extract parity fields exclusively from their authoritative successful steps (requiring Stage 2–4 checks pass and Stage 4 `Verify delivery`), and serialize/canonicalize the parity ledger with strict trailing-newline and semantic consistency validation.
-
-## Maintenance review
-
-- Scope: Round-2 hardening in `packages/server/src/server/runs/delivery/{graphs.ts,actions.ts,parity.ts,delivery.test.ts}`. Protected boundaries (`merge-gate.ts`, `bootstrap.ts`, and `runs/daemon/open.ts`) remain completely untouched; delivery actions stay disconnected from daemon startup.
-- Compatibility & rollback: zero protocol, wire, or live daemon runtime changes.
-- Evidence: save-check validation across Stages 1–4 (including exact `.github/rulesets/main.json` default parity), `createRunService` execution for Stage 2, `createRunDriver` + `createDeliveryActions` execution for Stage 4, and new regressions for Findings 1–5 (default checks match ruleset, mismatched installed commit rejection & request ID binding, prompt inspect abort on stop/close & duplicate-check suppression during delayed finish, spoofed Verify values / failed checks / skipped Verify parity rejection, and serialized concurrent appends / missing trailing newline / whitespace key canonicalization / semantic contradiction rejection), plus `oxfmt`, `oxlint`, full workspace `typecheck`, and Gitleaks.

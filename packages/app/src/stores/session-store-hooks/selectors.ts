@@ -9,6 +9,7 @@ import { advertisedProjectsRoot } from "@/projects/projects-root";
 import type { DesktopBadgeWorkspaceStatus } from "@/utils/desktop-badge-state";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { isSystemManagedWorkspace } from "@/workspace/lifecycle/system-workspace";
+import { hostSupportsEffectiveFeature } from "@/runtime/host-features";
 import type { DaemonServerInfo, ProjectDescriptor, WorkspaceDescriptor } from "../session-store";
 
 export type { DesktopBadgeWorkspaceStatus } from "@/utils/desktop-badge-state";
@@ -23,6 +24,7 @@ export interface SessionsSnapshot {
       workspaces: Map<string, WorkspaceDescriptor>;
       projects?: Map<string, ProjectDescriptor>;
       serverInfo?: DaemonServerInfo | null;
+      cachedServerFeatures?: DaemonServerInfo["features"] | null;
     }
   >;
 }
@@ -330,7 +332,7 @@ export function selectWorkspaceStatusesForBadges(
 ): DesktopBadgeWorkspaceStatus[] {
   const statuses: DesktopBadgeWorkspaceStatus[] = [];
   for (const session of Object.values(state.sessions)) {
-    const supportsSystem = session.serverInfo?.features?.systemProject === true;
+    const supportsSystem = hostSupportsEffectiveFeature(session, "systemProject");
     for (const workspace of session.workspaces.values()) {
       // System-managed workspaces stay out of the global attention count.
       if (isSystemManagedWorkspace(workspace, supportsSystem)) continue;

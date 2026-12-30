@@ -7,11 +7,13 @@ import { page, userEvent } from "vitest/browser";
 import { useInterfaceZoom } from "@/appearance/interface-zoom";
 import { AnsweredOptionMediaStrip } from "./answer-media-strip";
 import {
+  computeExpandedQuestionsSubtitle,
   ExpandedOpenQuestionsModal,
   ExpandedOpenQuestionsWorkspace,
   type ExpandedQuestionEntry,
 } from "./expanded-modal";
 import { collectGlobalAnsweredQuestions } from "./global-model";
+import { useQuestionsReadStore } from "./read-store";
 
 vi.mock("expo-router", () => ({
   usePathname: () => "/",
@@ -839,6 +841,232 @@ describe("ExpandedOpenQuestionsWorkspace symmetric Postponed and Answered accord
       ).not.toBeNull();
       expect(
         document.body.querySelector('[data-testid="answered-question-q-answered-older"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("shows only waiting and postponed counts in landscape and replaces radio filter pills with a single header filter dropdown button", async () => {
+    await page.viewport(1280, 900);
+    const mediaTimedQuestion: AgentQuestion = {
+      ...WAITING_QUESTION,
+      id: "q-media-timed",
+      question: "Which island finish should we order?",
+      defaultAppliesAfter: "2026-12-30T12:00:00.000Z",
+      input: {
+        kind: "choice",
+        options: [
+          {
+            id: "oak",
+            label: "Natural oak",
+            media: [{ id: "media_oak_1", mimeType: "image/png", caption: "Oak sample" }],
+          },
+          { id: "walnut", label: "Smoked walnut" },
+        ],
+      },
+    };
+    const confirmQuestion: AgentQuestion = {
+      ...WAITING_QUESTION,
+      id: "q-confirm-1",
+      question: "Approve permit filing?",
+      input: { kind: "confirm" },
+    };
+    const entries = [
+      makeEntry(mediaTimedQuestion),
+      makeEntry(confirmQuestion),
+      makeEntry(POSTPONED_QUESTION),
+    ];
+
+    expect(
+      computeExpandedQuestionsSubtitle({
+        entries,
+        answeredCount: 82,
+      }),
+    ).toBe("2 waiting · 1 postponed");
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <ExpandedOpenQuestionsModal
+              visible
+              onClose={NOOP}
+              title="All open questions"
+              compactTitle="All questions"
+              entries={entries}
+              answered={[ANSWERED_WITH_MEDIA]}
+              testID="landscape-header-modal"
+            />
+          </QueryClientProvider>,
+        );
+      });
+
+      const trigger = document.body.querySelector(
+        '[data-testid="open-questions-modal-filter-trigger"]',
+      ) as HTMLElement | null;
+      expect(trigger).not.toBeNull();
+      // Header shows waiting + postponed only; never preview, timed, or answered counts.
+      expect(document.body.textContent).toContain("2 waiting · 1 postponed");
+      expect(document.body.textContent).not.toContain("with previews");
+      expect(document.body.textContent).not.toContain("timed");
+      expect(document.body.textContent).not.toContain("1 answered");
+      // No inline radio filter pills rendered in the header or above the list.
+      expect(
+        document.body.querySelector('[data-testid="open-questions-modal-filter-all"]'),
+      ).toBeNull();
+      expect(
+        document.body.querySelector('[data-testid="open-questions-modal-filter-dot"]'),
+      ).toBeNull();
+
+      // Open the single filter dropdown and pick "With media".
+      await userEvent.click(trigger!);
+      await vi.waitFor(() => {
+        expect(
+          document.body.querySelector('[data-testid="open-questions-modal-filter-menu"]'),
+        ).not.toBeNull();
+      });
+      const mediaOption = document.body.querySelector(
+        '[data-testid="open-questions-modal-filter-media"]',
+      ) as HTMLElement | null;
+      expect(mediaOption).not.toBeNull();
+      await userEvent.click(mediaOption!);
+
+      await vi.waitFor(() => {
+        expect(
+          document.body.querySelector('[data-testid="open-questions-modal-item-q-media-timed"]'),
+        ).not.toBeNull();
+        expect(
+          document.body.querySelector('[data-testid="open-questions-modal-item-q-confirm-1"]'),
+        ).toBeNull();
+        expect(
+          document.body.querySelector('[data-testid="open-questions-modal-filter-dot"]'),
+        ).not.toBeNull();
+      });
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("keeps the header and filter icon button on one single row in portrait/Fold unfolded width with no second filter row", async () => {
+    // 840px raw with 110% zoom (~764px layout) matches an unfolded Galaxy Fold portrait header.
+    await page.viewport(840, 900);
+    const confirmQuestion: AgentQuestion = {
+      ...WAITING_QUESTION,
+      id: "q-confirm-portrait",
+      question: "Approve permit filing?",
+      input: { kind: "confirm" },
+    };
+    const entries = [
+      makeEntry(WAITING_QUESTION),
+      makeEntry(confirmQuestion),
+      makeEntry(POSTPONED_QUESTION),
+    ];
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <ZoomScope zoom={110}>
+              <ExpandedOpenQuestionsModal
+                visible
+                onClose={NOOP}
+                title="All open questions"
+                compactTitle="All questions"
+                entries={entries}
+                answered={[ANSWERED_WITH_MEDIA]}
+                testID="portrait-header-modal"
+              />
+            </ZoomScope>
+          </QueryClientProvider>,
+        );
+      });
+
+      const trigger = document.body.querySelector(
+        '[data-testid="open-questions-modal-filter-trigger"]',
+      ) as HTMLElement | null;
+      const searchInput = document.body.querySelector(
+        '[data-testid="portrait-header-modal-search"]',
+      ) as HTMLElement | null;
+      expect(trigger).not.toBeNull();
+      expect(searchInput).not.toBeNull();
+      // Zero inline filter pills in a second row above the questions list.
+      expect(
+        document.body.querySelector('[data-testid="open-questions-modal-filter-all"]'),
+      ).toBeNull();
+      // Filter button stays on the same single top row as the search input.
+      const triggerRect = trigger!.getBoundingClientRect();
+      const searchRect = searchInput!.getBoundingClientRect();
+      expect(
+        Math.abs(
+          triggerRect.top + triggerRect.height / 2 - (searchRect.top + searchRect.height / 2),
+        ),
+      ).toBeLessThan(12);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("renders the intelligent count bubble icon in the modal header and marks waiting questions read on open", async () => {
+    await page.viewport(1280, 900);
+    useQuestionsReadStore.setState({ entries: {} });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <ExpandedOpenQuestionsModal
+              visible
+              onClose={NOOP}
+              title="All open questions"
+              compactTitle="All questions"
+              entries={[makeEntry(WAITING_QUESTION), makeEntry(POSTPONED_QUESTION)]}
+              testID="bubble-header-modal"
+            />
+          </QueryClientProvider>,
+        );
+      });
+
+      const bubbleCount = document.body.querySelector(
+        '[data-testid="bubble-header-modal-icon-count"]',
+      );
+      expect(bubbleCount?.textContent).toBe("1");
+      // Opening the modal marks active waiting entries read while leaving postponed entries untouched.
+      expect(useQuestionsReadStore.getState().entries["srv-1:agent-1:q-waiting-1"]?.stamp).toBe(
+        WAITING_QUESTION.askedAt,
+      );
+      expect(
+        useQuestionsReadStore.getState().entries["srv-1:agent-1:q-postponed-1"],
+      ).toBeUndefined();
+
+      // Zero waiting entries switches the modal header icon to the answered checkmark icon.
+      act(() => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <ExpandedOpenQuestionsModal
+              visible
+              onClose={NOOP}
+              title="All open questions"
+              compactTitle="All questions"
+              entries={[makeEntry(POSTPONED_QUESTION)]}
+              testID="bubble-header-modal"
+            />
+          </QueryClientProvider>,
+        );
+      });
+      expect(
+        document.body.querySelector('[data-testid="bubble-header-modal-icon-count"]'),
+      ).toBeNull();
+      expect(
+        document.body.querySelector('[data-testid="task-card-icon-questionsAnswered"]'),
       ).not.toBeNull();
     } finally {
       act(() => root.unmount());

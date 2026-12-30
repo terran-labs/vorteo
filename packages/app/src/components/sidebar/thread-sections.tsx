@@ -1,13 +1,21 @@
-import { useCallback, useMemo, useState } from "react";
-import { View, type LayoutChangeEvent } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { ChevronRight } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Text, View, type LayoutChangeEvent } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { shallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
+import {
+  useThreadHeadingFocusStore,
+  type ThreadHeadingFocusEntry,
+} from "@/sidebar-focus/heading-focus-store";
+import type { SidebarFocusCrumb, SidebarFocusTarget } from "@/sidebar-focus/model";
 import { useSessionStore } from "@/stores/session-store";
 import {
   openThreadSection,
@@ -15,6 +23,15 @@ import {
   useSidebarViewStore,
   type ThreadSection,
 } from "@/stores/sidebar-view-store";
+import {
+  followRowSurface,
+  groupHoverStyle,
+  hoverGroup,
+  hoverStyle,
+  revealOnGroupHover,
+} from "@/styles/hover";
+import { LIST_ROW_TOUCH_ACTION_SIZE } from "@/styles/list-row-metrics";
+import type { Theme } from "@/styles/theme";
 import { threadRowBuilder } from "@/utils/workspace-agent-activity";
 import { useVortonTouch } from "@/vorton-touch";
 import { reportsFinishedTerminals } from "@/workspace-status";
@@ -23,11 +40,16 @@ import { SIDEBAR_ROW_INSET } from "./indent";
 import { useSidebarScrollTop } from "./list-reach";
 import { useSidebarModel } from "./sidebar-model";
 import { SIDEBAR_COUNTS_WIDTH, useSidebarWidth } from "./sidebar-width";
+import { SidebarRowFullHeightActions } from "./trailing-actions";
 
 export const THREAD_SECTION_HEADING_ID = "thread-section-heading";
 const HEADING_ICON = <TaskCardIcon kind="messages" sidebar />;
 /** Icon slot (19px) + trailing gap (8px) needed to keep the Threads icon beside Active / All. */
 const HEADING_ICON_MIN_WIDTH = SIDEBAR_UNIFIED_LEADING_SLOT + 8;
+const THREADS_HEADING_HOVER_GROUP = "threads-heading-row";
+const THREADS_CRUMB_HOVER_GROUP = "threads-heading-crumb";
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const mutedChevronProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 // Remember the latest measured heading widths so StickyThreadSectionHeading mounts cleanly
 // without flashing when the inline heading scrolls out of view.
@@ -119,16 +141,163 @@ function useThreadSectionOptions(): SegmentedControlOption<ThreadSection>[] {
   );
 }
 
+function HeadingAncestorCrumb({
+  crumb,
+  touch,
+  onSelect,
+}: {
+  crumb: SidebarFocusCrumb;
+  touch: boolean;
+  onSelect: (target: SidebarFocusTarget | null) => void;
+}) {
+  const handlePress = useCallback(() => onSelect(crumb.target), [crumb.target, onSelect]);
+  return (
+    <PressHighlight
+      accessibilityRole="link"
+      accessibilityLabel={crumb.label}
+      onPress={handlePress}
+      style={touch ? styles.touchCrumb : styles.crumbButton}
+      highlightStyle={styles.crumbButtonPressed}
+      testID={`sidebar-focus-crumb-${crumb.key}`}
+    >
+      <Text style={styles.crumbText} numberOfLines={1} ellipsizeMode="tail">
+        {crumb.label}
+      </Text>
+    </PressHighlight>
+  );
+}
+
+/**
+ * Focused Threads heading: eliminates the separate `Top` breadcrumb row by making `Threads` the
+ * root crumb with `>` immediately after it (`Threads > Terran Labs > Mira`), lets the trail and
+ * `Active / All` wrap naturally (up to two lines when needed), and reveals `⋮` on desktop hover
+ * over the right edge of `All` with a matching fade scrim.
+ */
+function FocusedThreadSectionHeading({
+  focus,
+  crumbs,
+  inline,
+  touch,
+  open,
+  options,
+}: {
+  focus: ThreadHeadingFocusEntry;
+  crumbs: readonly SidebarFocusCrumb[];
+  inline: boolean;
+  touch: boolean;
+  open: ThreadSection;
+  options: SegmentedControlOption<ThreadSection>[];
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const lastCrumb = crumbs[crumbs.length - 1];
+  const lastKey = lastCrumb?.key ?? "";
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [lastKey]);
+
+  const handleRootPress = useCallback(() => focus.focusOn(null), [focus]);
+  const actionNode = focus.renderActions
+    ? focus.renderActions({ open: menuOpen, onOpenChange: setMenuOpen })
+    : focus.actions;
+  const hasActions = Boolean(actionNode);
+
+  return (
+    <View testID={THREAD_SECTION_HEADING_ID}>
+      <View
+        role="navigation"
+        accessibilityLabel="Threads breadcrumb"
+        style={[
+          styles.focusedHeading,
+          !touch && styles.focusedHeadingHoverGroup,
+          inline && styles.headingSpaced,
+          touch ? styles.focusedHeadingTouch : styles.focusedHeadingDesktop,
+        ]}
+        testID="sidebar-focus-breadcrumb"
+      >
+        <PressHighlight
+          accessibilityRole="link"
+          accessibilityLabel="Threads"
+          onPress={handleRootPress}
+          style={touch ? styles.rootTouchCrumb : styles.crumbButton}
+          highlightStyle={styles.crumbButtonPressed}
+          testID="sidebar-focus-crumb-all"
+        >
+          <View style={styles.rootCrumbContent}>
+            {HEADING_ICON}
+            <Text style={styles.crumbText} numberOfLines={1}>
+              Threads
+            </Text>
+          </View>
+        </PressHighlight>
+        {crumbs.map((crumb, index) => {
+          const isCurrent = index === crumbs.length - 1;
+          return (
+            <View key={crumb.key} style={styles.crumbPair}>
+              <View style={styles.chevron}>
+                <ThemedChevronRight size={14} uniProps={mutedChevronProps} />
+              </View>
+              {isCurrent ? (
+                <Text
+                  style={styles.currentCrumb}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                  accessibilityRole="header"
+                  testID="sidebar-focus-current"
+                >
+                  {crumb.label}
+                </Text>
+              ) : (
+                <HeadingAncestorCrumb crumb={crumb} touch={touch} onSelect={focus.focusOn} />
+              )}
+            </View>
+          );
+        })}
+        <View style={[styles.focusedChoiceWrap, touch ? styles.cellTouch : styles.cell]}>
+          {touch && hasActions ? (
+            <View style={styles.touchActions} testID="sidebar-focus-actions">
+              {actionNode}
+            </View>
+          ) : null}
+          <SegmentedControl
+            options={options}
+            value={open}
+            onValueChange={showThreadSection}
+            size="sm"
+            compactTouch={touch}
+            accessibilityLabel="Threads"
+            testID="thread-section-choice"
+          />
+        </View>
+        {!touch && hasActions ? (
+          <View
+            style={[styles.actionsOverlay, !menuOpen && styles.actionsReveal]}
+            testID="sidebar-focus-actions"
+          >
+            <TrailingActionScrim
+              backdrop="surfaceSidebar"
+              variant="fade"
+              testID="sidebar-focus-menu-fade"
+            />
+            <View style={styles.actionsSolid}>
+              <SidebarRowFullHeightActions>{actionNode}</SidebarRowFullHeightActions>
+            </View>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 /**
  * The one heading above the threads: a choice between the active ones and all of them, whose list
- * follows. As the sidebar narrows, the Threads icon stays on the left, Active / All stays
- * right-aligned, and the "Threads" label fades smoothly instead of truncating with ellipses; only
- * if even the icon + toggle cannot fit does the toggle center on its own.
+ * follows. When a folder or project is focused on standard themes, `Threads` becomes the root crumb
+ * with `>` directly after it and `Active / All` wraps cleanly to the end of the trail.
  */
 export function ThreadSectionHeading({ inline = true }: { inline?: boolean } = {}) {
   const open = useOpenThreadSection();
   const options = useThreadSectionOptions();
   const touch = useVortonTouch();
+  const focus = useThreadHeadingFocusStore((state) => state.entry);
   const [rowWidth, setRowWidth] = useState(lastHeadingMetrics.rowWidth);
   const [choiceWidth, setChoiceWidth] = useState(lastHeadingMetrics.choiceWidth);
   const handleRowLayout = useCallback((event: LayoutChangeEvent) => {
@@ -145,6 +314,24 @@ export function ThreadSectionHeading({ inline = true }: { inline?: boolean } = {
       setChoiceWidth((current) => (current === next ? current : next));
     }
   }, []);
+
+  const focusCrumbs = useMemo(
+    () => (focus ? focus.trail.filter((crumb) => crumb.target !== null) : []),
+    [focus],
+  );
+  if (focus && focusCrumbs.length > 0) {
+    return (
+      <FocusedThreadSectionHeading
+        focus={focus}
+        crumbs={focusCrumbs}
+        inline={inline}
+        touch={touch}
+        open={open}
+        options={options}
+      />
+    );
+  }
+
   const availableWidth = Math.max(0, rowWidth - SIDEBAR_ROW_INSET);
   const showLeading =
     rowWidth === 0 || choiceWidth === 0 || choiceWidth + HEADING_ICON_MIN_WIDTH <= availableWidth;
@@ -242,6 +429,116 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
+  focusedHeading: {
+    position: "relative",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[1.5],
+    rowGap: 2,
+    overflow: "hidden",
+    borderRadius: theme.borderRadius.lg,
+    paddingLeft: SIDEBAR_ROW_INSET,
+    paddingRight: 0,
+  },
+  focusedHeadingDesktop: {
+    minHeight: 36,
+  },
+  focusedHeadingTouch: {
+    minHeight: 44,
+  },
+  focusedHeadingHoverGroup: hoverGroup(THREADS_HEADING_HOVER_GROUP),
+  rootCrumbContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    flexShrink: 0,
+  },
+  crumbPair: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    minWidth: 0,
+    flexShrink: 1,
+    maxWidth: "100%",
+  },
+  chevron: {
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  crumbButton: {
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[1],
+    marginHorizontal: -theme.spacing[1],
+    paddingVertical: 2,
+    marginVertical: -2,
+    flexShrink: 1,
+    minWidth: 0,
+    ...hoverGroup(
+      THREADS_CRUMB_HOVER_GROUP,
+      hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover })._web,
+    ),
+  },
+  crumbButtonPressed: {
+    backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  rootTouchCrumb: {
+    minHeight: LIST_ROW_TOUCH_ACTION_SIZE,
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  touchCrumb: {
+    minHeight: LIST_ROW_TOUCH_ACTION_SIZE,
+    justifyContent: "center",
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  crumbText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    lineHeight: 20,
+    minWidth: 0,
+    flexShrink: 1,
+    ...groupHoverStyle(THREADS_CRUMB_HOVER_GROUP, { color: theme.colors.foreground }),
+  },
+  currentCrumb: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    lineHeight: 20,
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  focusedChoiceWrap: {
+    marginLeft: "auto",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  touchActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 0,
+  },
+  actionsOverlay: {
+    position: "absolute",
+    bottom: 0,
+    right: 0,
+    height: 36,
+    flexDirection: "row",
+    alignItems: "stretch",
+    zIndex: 2,
+    _web: {
+      transition: "opacity 120ms ease-out",
+    },
+  },
+  actionsSolid: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    ...followRowSurface(theme.colors.surfaceSidebar),
+  },
+  actionsReveal: revealOnGroupHover(THREADS_HEADING_HOVER_GROUP),
   sticky: {
     position: "absolute",
     top: 0,

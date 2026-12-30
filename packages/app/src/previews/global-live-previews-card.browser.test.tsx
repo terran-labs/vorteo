@@ -344,28 +344,34 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     mountCard();
     await showAllServices();
 
-    await expect
-      .element(page.getByTestId("global-live-previews-card-count"))
-      .toHaveTextContent("4");
+    const rowNodes = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid^="global-live-preview-srv_1:"]'),
+      );
+    expect(rowNodes()).toHaveLength(4);
 
-    // Count badge sits on the right, immediately to the left of the filter and cleanup controls while expanded.
-    const countEl = page.getByTestId("global-live-previews-card-count").element();
+    // On standard themes, Previews omits the count badge and status dot in favor of its static line-art icon.
+    expect(document.querySelector('[data-testid="global-live-previews-card-count"]')).toBeNull();
     const arrowEl = page.getByTestId("global-live-previews-card-toggle-arrow").element();
     const filterEl = page.getByTestId("global-live-previews-filter-trigger").element();
     const cleanupEl = page.getByTestId("global-live-previews-cleanup-trigger").element();
-    expect(arrowEl.compareDocumentPosition(countEl) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(countEl.compareDocumentPosition(filterEl) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+    expect(arrowEl.compareDocumentPosition(filterEl) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
       0,
     );
     expect(filterEl.compareDocumentPosition(cleanupEl) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
       0,
     );
 
-    // Collapsing stacks Previews into the sidebar grid as a single button without filter/cleanup controls.
+    // Collapsing stacks Previews into the sidebar grid as a quiet static line-art icon button without counts or dots.
     const toggle = page.getByTestId("global-live-previews-card-toggle");
     await toggle.click();
     const gridButton = page.getByTestId("global-live-previews-card-grid-row");
     await expect.element(gridButton).toBeVisible();
+    expect(gridButton.element().textContent).toBe("Previews");
+    const gridEntry = useCollapsedGridCards.getState().entries.globalPreviews;
+    expect(gridEntry?.count).toBe(0);
+    expect(gridEntry?.state).toBeNull();
+    expect(gridEntry?.badge).toBeNull();
     expect(
       document.querySelector('[data-testid="global-live-previews-filter-trigger"]'),
     ).toBeNull();
@@ -395,9 +401,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       { kind: "removeLineage", lineage: "vehicle-lab-v2" },
       "agent_art",
     );
-    await expect
-      .element(page.getByTestId("global-live-previews-card-count"))
-      .toHaveTextContent("2");
+    await expect.poll(() => rowNodes().length).toBe(2);
     expect(mocks.toastShow).toHaveBeenCalledWith("Deleted 2 stopped previews");
 
     // Reopen the menu: stopped previews are gone; only the stale running preview remains eligible.
@@ -454,9 +458,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       "global-live-preview-srv_1:wks_recent:web-recent",
       "global-live-preview-srv_1:wks_stale:web-stale",
     ]);
-    await expect
-      .element(page.getByTestId("global-live-previews-card-count"))
-      .toHaveTextContent("2");
+    expect(document.querySelector('[data-testid="global-live-previews-card-count"]')).toBeNull();
   });
 
   it("opens the cleanup and filter menus at compact phone width", async () => {
@@ -471,6 +473,11 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       .element(page.getByTestId("global-live-previews-cleanup-delete-stopped"))
       .toBeVisible();
     await expect.element(page.getByTestId("global-live-previews-cleanup-stop-stale")).toBeVisible();
+
+    // An open menu's backdrop covers the page, so a tap outside closes it before anything else.
+    const backdrop = page.getByTestId("global-live-previews-cleanup-menu-backdrop");
+    await backdrop.click({ position: { x: 4, y: 4 } });
+    await expect.element(backdrop).not.toBeInTheDocument();
 
     const filterTrigger = page.getByTestId("global-live-previews-filter-trigger");
     await expect.element(filterTrigger).toBeVisible();
@@ -556,9 +563,9 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(2);
     expect(mocks.previewsAction).not.toHaveBeenCalled();
     expect(Object.keys(useLivePreviewCleanupStore.getState().dismissedStopped)).toHaveLength(0);
-    await expect
-      .element(page.getByTestId("global-live-previews-card-count"))
-      .toHaveTextContent("4");
+    expect(document.querySelectorAll('[data-testid^="global-live-preview-srv_1:"]')).toHaveLength(
+      4,
+    );
     await expect
       .element(page.getByTestId("global-live-preview-srv_1:wks_stopped_art:web-art"))
       .toBeVisible();
@@ -621,5 +628,17 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       .element(page.getByTestId("global-live-previews-cleanup-delete-stopped"))
       .toHaveAttribute("aria-disabled", "true");
     expect(mocks.restartPreview).not.toHaveBeenCalled();
+  });
+
+  it("exposes an invisible height resize handle when expanded without any resting grab pill", async () => {
+    seedSession();
+    mountCard();
+
+    const handle = page.getByTestId("global-live-previews-card-height-handle");
+    await expect.element(handle).toBeVisible();
+    const visibleChildren = [...handle.element().children].filter(
+      (child) => Number.parseFloat(getComputedStyle(child).opacity) > 0,
+    );
+    expect(visibleChildren).toHaveLength(0);
   });
 });

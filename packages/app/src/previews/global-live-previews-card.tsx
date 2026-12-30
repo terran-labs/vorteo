@@ -884,10 +884,11 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       count={visibleItems.length}
       countTone={runningCount > 0 ? "attention" : undefined}
       countLabel={`${visibleItems.length} shown, ${runningCount} running across all threads`}
+      hideCount={!docked}
       actions={headerActions}
       actionsOnlyWhenExpanded
       gridStackable
-      gridState={runningCount > 0 ? "success" : null}
+      gridState={null}
       testID="global-live-previews-card"
     >
       <View style={styles.list}>

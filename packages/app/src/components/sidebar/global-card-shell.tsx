@@ -888,7 +888,7 @@ export function GlobalCard({
       allocation: layout.allocations[kind],
       touch,
     });
-  const resizable = effectiveExpanded && bodyContentHeight > minBodyHeight + 1;
+  const resizable = effectiveExpanded;
   // Shared clamping across all open global sections guarantees the top workspace list keeps >=25%.
   const bodyStyle = useMemo(
     () =>
@@ -974,9 +974,13 @@ export function GlobalCard({
             card={dragged}
             cardKey={testID}
             height={bodyHeight}
-            maxHeight={Math.max(minBodyHeight, Math.min(maxDraggableHeight, bodyContentHeight))}
+            maxHeight={Math.max(
+              minBodyHeight,
+              bodyContentHeight > 0
+                ? Math.min(maxDraggableHeight, bodyContentHeight)
+                : maxDraggableHeight,
+            )}
             minHeight={minBodyHeight}
-            grip
           />
         </View>
       ) : null}
@@ -984,13 +988,13 @@ export function GlobalCard({
   );
 }
 
-const SECTION_MIN_ROWS = 3;
+const SECTION_MIN_ROWS = 1;
 const DESKTOP_ROW_HEIGHT = 36;
 const TOUCH_ROW_HEIGHT = 44;
 
 /**
- * The open body's height rule. Content of up to three rows shows whole and ignores any saved
- * drag. Taller content keeps at least three rows and never stretches past what it holds.
+ * The open body's height rule. Every expanded section can resize from its bottom edge down to one
+ * row and never stretches past what it holds; automatic sizing stays bounded by the shared budget.
  */
 export function sectionBodyStyle(input: {
   resizable: boolean;
@@ -1004,7 +1008,9 @@ export function sectionBodyStyle(input: {
   if (!input.resizable) return { maxHeight: minBodyHeight + 1 };
   if (input.draggedHeight === undefined)
     return { maxHeight: Math.max(minBodyHeight, input.automaticMax) };
-  const ceiling = Math.max(minBodyHeight, Math.min(input.draggedMax, input.contentHeight));
+  const contentCap =
+    input.contentHeight > 0 ? Math.min(input.draggedMax, input.contentHeight) : input.draggedMax;
+  const ceiling = Math.max(minBodyHeight, contentCap);
   return { height: Math.min(Math.max(input.draggedHeight, minBodyHeight), ceiling) };
 }
 

@@ -422,6 +422,13 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
     [agentId, client, connected, httpBase, reportError, store],
   );
 
+  const fetchGallery = useCallback(async (): Promise<PreviewGallery> => {
+    if (!client || !connected) throw new Error("Reconnect to this host to look up the artifact.");
+    const gallery = await client.listPreviews(agentId);
+    store(gallery);
+    return gallery;
+  }, [agentId, client, connected, store]);
+
   const pendingKind = mutation.isPending ? mutation.variables?.kind : undefined;
   return {
     canAct: connected && client !== null,
@@ -429,6 +436,7 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
     pendingKind,
     act: mutate,
     openInBrowser,
+    fetchGallery,
   };
 }
 

@@ -4,10 +4,10 @@ import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-bo
 import { parseProfileRoute } from "@/agent-profiles/settings/agent-profile-page-model";
 import { useSharedProviderProfiles } from "@/agent-profiles/settings/use-shared-provider-profiles";
 import {
-  SharedProfileDialog,
-  ProfileStatusDialog,
-} from "@/agent-profiles/settings/shared-profile-dialog";
-import SettingsScreen from "@/screens/settings-screen";
+  LazyProfileStatusDialog as ProfileStatusDialog,
+  LazySettingsScreen as SettingsScreen,
+  LazySharedProfileDialog as SharedProfileDialog,
+} from "@/screens/settings-screen-lazy";
 import type { SettingsView } from "@/navigation/settings-navigation";
 
 function ProfileRouteBody() {

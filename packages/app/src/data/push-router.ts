@@ -117,32 +117,39 @@ interface ActiveServerDataSubscriptions {
   workspaceTerminals: Map<string, WorkspaceTerminalsRoute>;
 }
 
+export type ReconnectInvalidationPriority = "all" | "critical" | "deferred";
+
 interface ReconnectRepairPolicy {
   domain: string;
+  priority: "critical" | "deferred";
   invalidate(input: { queryClient: QueryClient; serverId: string }): void;
 }
 
 const RECONNECT_REPAIR_POLICIES: ReconnectRepairPolicy[] = [
   {
     domain: "providersSnapshot",
+    priority: "deferred",
     invalidate: ({ queryClient, serverId }) => {
       void queryClient.invalidateQueries({ queryKey: providersSnapshotQueryRoot(serverId) });
     },
   },
   {
     domain: "daemonConfig",
+    priority: "deferred",
     invalidate: ({ queryClient, serverId }) => {
       void queryClient.invalidateQueries({ queryKey: daemonConfigQueryKey(serverId) });
     },
   },
   {
     domain: "daemonPairingOffer",
+    priority: "deferred",
     invalidate: ({ queryClient, serverId }) => {
       void queryClient.invalidateQueries({ queryKey: daemonPairingOfferQueryKey(serverId) });
     },
   },
   {
     domain: "checkoutDiff",
+    priority: "critical",
     invalidate: ({ queryClient, serverId }) => {
       void queryClient.invalidateQueries({
         predicate: (query) => isQueryForServer(query.queryKey, "checkoutDiff", serverId),
@@ -151,6 +158,7 @@ const RECONNECT_REPAIR_POLICIES: ReconnectRepairPolicy[] = [
   },
   {
     domain: "workspaceTerminals",
+    priority: "critical",
     invalidate: ({ queryClient, serverId }) => {
       void queryClient.invalidateQueries({
         predicate: (query) => isQueryForServer(query.queryKey, "terminals", serverId),
@@ -225,8 +233,11 @@ export function refetchAfterPush(queryClient: QueryClient, queryKey: QueryKey): 
 export function invalidateServerDataQueriesAfterReconnect(input: {
   queryClient: QueryClient;
   serverId: string;
+  priority?: ReconnectInvalidationPriority;
 }): void {
+  const priority = input.priority ?? "all";
   for (const policy of RECONNECT_REPAIR_POLICIES) {
+    if (priority !== "all" && policy.priority !== priority) continue;
     policy.invalidate(input);
   }
 }

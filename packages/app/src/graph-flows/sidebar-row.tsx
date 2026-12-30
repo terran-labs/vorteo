@@ -60,9 +60,9 @@ export function useGraphsLink({ onBeforeNavigate }: { onBeforeNavigate?: () => v
   };
 }
 
-/** Unified Graphs + Factories page row, after Schedules. */
+/** Unified Graphs + Factories page row, after Schedules. Stays a quiet static line-art icon. */
 export function SidebarGraphsPageRow({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { shown, selected, title, label, trailing, total, state, open } = useGraphsLink({
+  const { shown, selected, title, label, open } = useGraphsLink({
     onBeforeNavigate,
   });
   if (!shown) return null;
@@ -74,9 +74,6 @@ export function SidebarGraphsPageRow({ onBeforeNavigate }: { onBeforeNavigate?: 
       onPress={open}
       testID="sidebar-graphs"
       icon={selected ? selectedIcon : calmIcon}
-      trailing={trailing}
-      total={total}
-      state={state}
     />
   );
 }

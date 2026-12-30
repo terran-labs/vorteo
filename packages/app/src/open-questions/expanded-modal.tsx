@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Clock,
   Image as ImageIcon,
+  ListFilter,
   ListTodo,
 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -18,13 +19,22 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
+import { QuestionsBubbleIcon } from "@/components/sidebar/questions-bubble-icon";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SearchField } from "@/components/ui/search-field";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsWindowNarrowerThan, useWindowDimensions } from "@/appearance/interface-geometry";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -37,7 +47,6 @@ import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { formatTimeAgo } from "@/utils/time";
-import { VORTON_INLINE_PILL } from "@/vorton-touch";
 import type { TodoEntry } from "@/types/stream";
 import { AllCaughtUpIllustration, FilterEmptyIllustration } from "./all-caught-up-art";
 import { AnswersOnTheirWay, type AnswerScope } from "./answer-status";
@@ -59,6 +68,7 @@ import {
   questionKindLabel,
   questionMediaCount,
 } from "./question-meta";
+import { expandedEntryReadMark, markQuestionsRead, type ReadQuestionMark } from "./read-store";
 
 /**
  * Width of the desktop outline rail, plus the minimum window width (laptop-class >= 1080, keeping
@@ -70,8 +80,14 @@ export const QUESTIONS_LAPTOP_WINDOW_MIN_WIDTH = 1080;
 export const QUESTIONS_RAIL_MIN_WIDTH = 800;
 
 const MODAL_ICON_DOCKED = <TaskCardIcon kind="question" />;
-const MODAL_ICON_STANDARD = <TaskCardIcon kind="question" size={20} />;
+const MODAL_ANSWERED_ICON = <TaskCardIcon kind="questionsAnswered" size={20} />;
+const ThemedModalQuestionsBubble = withUnistyles(QuestionsBubbleIcon);
+const modalQuestionsBubbleProps = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+  strokeColor: theme.colors.foregroundMuted,
+});
 const ThemedImageIcon = withUnistyles(ImageIcon);
+const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedClockIcon = withUnistyles(Clock);
 const ThemedTodoIcon = withUnistyles(ListTodo);
 const ThemedChevronUp = withUnistyles(ChevronUp);
@@ -242,7 +258,7 @@ const BUCKET_DEFS: ReadonlyArray<{ id: FilterBucket; label: string }> = [
   { id: "timed", label: "Timed" },
 ];
 
-function FilterPill({
+function FilterMenuOption({
   id,
   label,
   count,
@@ -255,28 +271,27 @@ function FilterPill({
   active: boolean;
   onSelect: (bucket: FilterBucket) => void;
 }) {
-  const press = useCallback(() => onSelect(id), [id, onSelect]);
-  const accessibilityState = useMemo(() => ({ selected: active }), [active]);
+  const select = useCallback(() => onSelect(id), [id, onSelect]);
+  const trailing = useMemo(
+    () => <Text style={styles.filterMenuCount}>{String(count)}</Text>,
+    [count],
+  );
   return (
-    <PressHighlight
-      onPress={press}
-      style={[styles.filterPill, active ? styles.filterPillActive : styles.filterPillHoverable]}
-      accessibilityRole="button"
-      accessibilityState={accessibilityState}
-      // Keeps the chip its own height on touch; a centred 44px target still takes the tap.
-      dataSet={VORTON_INLINE_PILL}
+    <DropdownMenuItem
+      selected={active}
+      showSelectedCheck
+      onSelect={select}
+      trailing={trailing}
       testID={`open-questions-modal-filter-${id}`}
     >
-      <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>
-        {`${label} (${count})`}
-      </Text>
-    </PressHighlight>
+      {label}
+    </DropdownMenuItem>
   );
 }
 
 /**
  * The filters worth showing: each must narrow the list. A filter that matches every question, or
- * none, does nothing, and "All" alone is no choice, so a list they cannot narrow shows no chips.
+ * none, does nothing, and "All" alone is no choice, so a list they cannot narrow hides the button.
  */
 export function narrowingBuckets(
   counts: Record<FilterBucket, number>,
@@ -287,44 +302,82 @@ export function narrowingBuckets(
   return narrowing.length > 0 ? [BUCKET_DEFS[0]!, ...narrowing] : [];
 }
 
-function FilterStrip({
+function FilterDropdownButton({
   buckets,
   counts,
   bucket,
   onSelect,
-  inset,
 }: {
   buckets: ReadonlyArray<{ id: FilterBucket; label: string }>;
   counts: Record<FilterBucket, number>;
   bucket: FilterBucket;
   onSelect: (bucket: FilterBucket) => void;
-  /** Inside the scrolling list the strip bleeds to the screen edges. */
-  inset?: boolean;
 }) {
+  const docked = useIsDockedChrome();
+  const fullScreen = useIsInsideFullScreenSheet();
+  const [open, setOpen] = useState(false);
+  const active = bucket !== "all";
+  const activeLabel = buckets.find((item) => item.id === bucket)?.label;
+  const label = active && activeLabel ? `Filter questions · ${activeLabel}` : "Filter questions";
+  const triggerStyle = useMemo(
+    () => [
+      styles.filterIconButton,
+      styles.filterIconButtonHover,
+      fullScreen && styles.filterIconButtonFullScreen,
+      active && styles.filterIconButtonActive,
+    ],
+    [active, fullScreen],
+  );
+  const iconSize = docked ? 16 : 20;
   if (buckets.length === 0) return null;
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={inset ? styles.filterStripInset : styles.filterStripInline}
-      contentContainerStyle={styles.filterStripContent}
-      keyboardShouldPersistTaps="handled"
-    >
-      {buckets.map((item) => (
-        <FilterPill
-          key={item.id}
-          id={item.id}
-          label={item.label}
-          count={counts[item.id]}
-          active={bucket === item.id}
-          onSelect={onSelect}
-        />
-      ))}
-    </ScrollView>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <Tooltip delayDuration={300} enabledOnDesktop={!open} open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger
+            accessibilityLabel={label}
+            style={triggerStyle}
+            testID="open-questions-modal-filter-trigger"
+          >
+            <View style={styles.filterIconWrap}>
+              {isWeb && !docked ? (
+                <ListFilter size={iconSize} color="currentColor" />
+              ) : (
+                <ThemedListFilter size={iconSize} uniProps={active ? accentIcon : mutedIcon} />
+              )}
+              {active ? (
+                <View style={styles.filterActiveDot} testID="open-questions-modal-filter-dot" />
+              ) : null}
+            </View>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="end">
+          <TooltipText label={label} />
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent
+        side="bottom"
+        align="end"
+        width={220}
+        testID="open-questions-modal-filter-menu"
+      >
+        <DropdownMenuLabel>Filter questions</DropdownMenuLabel>
+        {buckets.map((item) => (
+          <FilterMenuOption
+            key={item.id}
+            id={item.id}
+            label={item.label}
+            count={counts[item.id]}
+            active={bucket === item.id}
+            onSelect={onSelect}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
-/** The filter a workspace view shows and the chips that drive it, owned by whoever draws the header. */
+/** The active filter bucket and the header dropdown button that drives it. */
 export function useQuestionFilter(entries: readonly ExpandedQuestionEntry[]) {
   const [bucket, setBucket] = useState<FilterBucket>("all");
   const counts = useMemo(() => computeBucketCounts(entries), [entries]);
@@ -335,19 +388,19 @@ export function useQuestionFilter(entries: readonly ExpandedQuestionEntry[]) {
     if (live !== bucket) setBucket(live);
   }, [bucket, live]);
   const reset = useCallback(() => setBucket("all"), []);
-  const strip = useCallback(
-    (inset?: boolean) => (
-      <FilterStrip
-        buckets={buckets}
-        counts={counts}
-        bucket={live}
-        onSelect={setBucket}
-        inset={inset}
-      />
-    ),
+  const button = useMemo(
+    () =>
+      buckets.length > 0 ? (
+        <FilterDropdownButton
+          buckets={buckets}
+          counts={counts}
+          bucket={live}
+          onSelect={setBucket}
+        />
+      ) : null,
     [buckets, counts, live],
   );
-  return { bucket: live, reset, strip, hasFilters: buckets.length > 0 };
+  return { bucket: live, reset, button, hasFilters: buckets.length > 0 };
 }
 
 export type QuestionFilter = ReturnType<typeof useQuestionFilter>;
@@ -750,32 +803,16 @@ function MainColumn({ children, grow = false }: { children: ReactNode; grow?: bo
   return <View style={[styles.mainInner, grow && styles.mainInnerGrow]}>{children}</View>;
 }
 
+/** Header summary line: always waiting and postponed counts only, never extra stats. */
 export function computeExpandedQuestionsSubtitle({
   entries,
   leadingCount = 0,
-  answeredCount = 0,
-  compact = false,
 }: {
   entries: readonly ExpandedQuestionEntry[];
   leadingCount?: number;
   answeredCount?: number;
   compact?: boolean;
 }): string {
-  const base = computeCompactSubtitle(entries, leadingCount);
-  if (compact) return base;
-  const bucketCounts = computeBucketCounts(entries);
-  const parts = [base];
-  if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
-  if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
-  if (answeredCount > 0) parts.push(`${answeredCount} answered`);
-  return parts.join(" · ");
-}
-
-/** The phone's one line: what waits, and beside it what was put off. */
-function computeCompactSubtitle(
-  entries: readonly ExpandedQuestionEntry[],
-  leadingCount: number,
-): string {
   const waiting = waitingCount(entries) + leadingCount;
   const postponed = entries.filter(isPostponedEntry).length;
   if (postponed === 0) return `${waiting} waiting`;
@@ -1216,14 +1253,6 @@ export function useWorkspaceSingleColumn(): {
   };
 }
 
-function showsChipsInList(
-  headerShowsFilters: boolean | undefined,
-  singleColumn: boolean,
-  hasFilterProp: boolean,
-): boolean {
-  return headerShowsFilters === undefined ? singleColumn || !hasFilterProp : !headerShowsFilters;
-}
-
 function showsRail(input: {
   singleColumn: boolean;
   queued: number;
@@ -1492,8 +1521,8 @@ function useWorkspaceLists({
 }
 
 /**
- * Shared full-width Open Questions workspace body (filter pills, desktop outline rail, wide
- * decision cards, approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
+ * Shared full-width Open Questions workspace body (desktop outline rail, wide decision cards,
+ * approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
  * (the thread's expanded view) and the full-page `/questions` screen.
  */
 export function ExpandedOpenQuestionsWorkspace({
@@ -1513,7 +1542,6 @@ export function ExpandedOpenQuestionsWorkspace({
   onResetFilterText,
   emptyAction,
   filter: filterProp,
-  headerShowsFilters,
   testID = "open-questions-modal",
 }: {
   serverId?: string;
@@ -1537,12 +1565,9 @@ export function ExpandedOpenQuestionsWorkspace({
   onResetFilterText?: () => void;
   emptyAction?: ReactNode;
   /**
-   * The filter state, when the caller draws the chips in its own header. Without it the
-   * workspace owns the filter and draws the chips at the top of its list.
+   * The filter state, when the caller drives it from a header dropdown button.
    */
   filter?: QuestionFilter;
-  /** Explicit override from a modal header so filter chips are neither duplicated nor dropped. */
-  headerShowsFilters?: boolean;
   testID?: string;
 }) {
   const answeredServerId = serverId ?? entries[0]?.serverId;
@@ -1550,9 +1575,6 @@ export function ExpandedOpenQuestionsWorkspace({
   const fullScreenSheet = useIsInsideFullScreenSheet();
   const ownFilter = useQuestionFilter(entries);
   const filter = filterProp ?? ownFilter;
-  // Wide layouts with a header put the chips there; otherwise they lead the list and scroll
-  // away with it, so they never hold a fixed band above the first question.
-  const chipsInList = showsChipsInList(headerShowsFilters, singleColumn, Boolean(filterProp));
   const needle = filterText.trim().toLowerCase();
   const {
     filtered,
@@ -1687,7 +1709,6 @@ export function ExpandedOpenQuestionsWorkspace({
           testID={`${testID}-list`}
         >
           <MainColumn grow={centerEmpty}>
-            {chipsInList ? filter.strip(true) : null}
             {leadingContent}
 
             {filtered.map((entry, idx) => (
@@ -1786,7 +1807,7 @@ function ModalFilterField({
 
 /**
  * Large floating focus modal for working through many or complex Open Questions without
- * sidebar crowding. Pairs a compact header filter field and capability filter pills with a desktop
+ * sidebar crowding. Pairs a compact header filter field and one filter menu button with a desktop
  * jump-index rail and spacious decision cards.
  */
 export function ExpandedOpenQuestionsModal({
@@ -1849,6 +1870,18 @@ export function ExpandedOpenQuestionsModal({
     if (!visible) resetFilterText();
   }, [resetFilterText, visible]);
 
+  // Opening the modal (or receiving a new waiting question while it stays open) marks those
+  // waiting questions read so the sidebar's green unread indicator clears immediately.
+  useEffect(() => {
+    if (!visible) return;
+    const marks: ReadQuestionMark[] = [];
+    for (const entry of entries) {
+      const mark = expandedEntryReadMark(entry);
+      if (mark) marks.push(mark);
+    }
+    markQuestionsRead(marks);
+  }, [entries, visible]);
+
   const handleModalEscape = useCallback(() => {
     if (filterText === "") return false;
     setFilterText("");
@@ -1856,34 +1889,24 @@ export function ExpandedOpenQuestionsModal({
     return true;
   }, [filterText]);
 
-  const subtitleText = useMemo(
+  const resolvedSubtitle = useMemo(
     () =>
       computeExpandedQuestionsSubtitle({
         entries,
         leadingCount,
-        answeredCount: answered.length,
       }),
-    [answered.length, entries, leadingCount],
+    [entries, leadingCount],
   );
 
-  // One row: the title and counts sit on the left, filter chips fill the middle on wide windows,
-  // and a compact rounded Filters field sits on the right beside the close X.
+  // One row across all viewports: title and waiting/postponed counts on the left, compact search
+  // field and a single filter dropdown icon button on the right beside the close X.
   const searchable = entries.length + answered.length > 1 || filterText !== "";
-  const compactSubtitle = computeCompactSubtitle(entries, leadingCount);
-  const inlineChips = !compactHeader && filter.hasFilters ? filter.strip() : null;
   const docked = useIsDockedChrome();
-  const resolvedSubtitle = compactHeader ? compactSubtitle : subtitleText;
   const resolvedTitle = compactHeader ? (compactTitle ?? title) : title;
-  const hasInlineChips = Boolean(inlineChips);
   const modalTitleContent = useMemo(() => {
     if (threadTitle) {
       return (
-        <View
-          style={[
-            styles.modalThreadTitleStack,
-            hasInlineChips && styles.modalThreadTitleStackWithChips,
-          ]}
-        >
+        <View style={styles.modalThreadTitleStack}>
           <View style={styles.modalThreadTitleRow}>
             <Text style={styles.modalHeaderTitle} numberOfLines={1}>
               {title}
@@ -1918,10 +1941,10 @@ export function ExpandedOpenQuestionsModal({
         ) : null}
       </View>
     );
-  }, [compactHeader, hasInlineChips, resolvedSubtitle, resolvedTitle, testID, threadTitle, title]);
+  }, [compactHeader, resolvedSubtitle, resolvedTitle, testID, threadTitle, title]);
   const resolvedHeaderActions = useMemo(() => {
     const showInlineFilter = !docked && searchable;
-    if (!showInlineFilter && !headerActions) return undefined;
+    if (!showInlineFilter && !filter.button && !headerActions) return undefined;
     return (
       <>
         {showInlineFilter ? (
@@ -1931,19 +1954,35 @@ export function ExpandedOpenQuestionsModal({
             testID={`${testID}-search`}
           />
         ) : null}
+        {filter.button}
         {headerActions}
       </>
     );
-  }, [docked, filterText, headerActions, searchable, testID]);
+  }, [docked, filter.button, filterText, headerActions, searchable, testID]);
+  const openWaitingCount = useMemo(
+    () => waitingCount(entries) + leadingCount,
+    [entries, leadingCount],
+  );
+  const modalLeadingIcon = useMemo(() => {
+    if (docked) return MODAL_ICON_DOCKED;
+    if (openWaitingCount <= 0) return MODAL_ANSWERED_ICON;
+    return (
+      <ThemedModalQuestionsBubble
+        count={openWaitingCount}
+        size={22}
+        countTestID={`${testID}-icon-count`}
+        uniProps={modalQuestionsBubbleProps}
+      />
+    );
+  }, [docked, openWaitingCount, testID]);
   const header = useMemo(
     () => ({
       layout: "compact" as const,
-      leading: docked ? MODAL_ICON_DOCKED : MODAL_ICON_STANDARD,
+      leading: modalLeadingIcon,
       // Thread modals show the thread name under Questions; global modals keep "All questions"
       // on narrow headers so thread-specific and global views are always distinct.
       title: threadTitle ? `${title} · ${threadTitle}` : resolvedTitle,
       ...(modalTitleContent ? { titleContent: modalTitleContent } : { subtitle: resolvedSubtitle }),
-      ...(inlineChips ? { inline: inlineChips } : {}),
       ...(resolvedHeaderActions ? { actions: resolvedHeaderActions } : {}),
       // Strata (docked) keeps its original toggleable header search.
       ...(docked && searchable
@@ -1960,7 +1999,7 @@ export function ExpandedOpenQuestionsModal({
     [
       docked,
       filterResetKey,
-      inlineChips,
+      modalLeadingIcon,
       modalTitleContent,
       resolvedHeaderActions,
       resolvedSubtitle,
@@ -2017,7 +2056,6 @@ export function ExpandedOpenQuestionsModal({
         filterText={filterText}
         onResetFilterText={resetFilterText}
         filter={filter}
-        headerShowsFilters={Boolean(inlineChips)}
         testID={testID}
       />
     </AdaptiveModalSheet>
@@ -2037,10 +2075,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     justifyContent: "center",
-  },
-  // Cap the title column when inline filter chips share the row so long thread names never hide them.
-  modalThreadTitleStackWithChips: {
-    maxWidth: 360,
   },
   modalThreadTitleRow: {
     flexDirection: "row",
@@ -2086,46 +2120,48 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  filterStripInline: {
-    flexGrow: 0,
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  // Leads the list on phones: it cancels the list's side padding so chips scroll edge to edge.
-  filterStripInset: {
-    flexGrow: 0,
-    marginHorizontal: { xs: -theme.spacing[2], md: -theme.spacing[4] },
-  },
-  filterStripContent: {
-    flexDirection: "row",
+  filterIconButton: {
+    padding: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
     alignItems: "center",
-    gap: theme.spacing[1.5],
-    paddingHorizontal: { xs: theme.spacing[2], md: theme.spacing[4] },
+    justifyContent: "center",
+    flexShrink: 0,
   },
-  // The built-in appearances tell chips apart by fill; plugin themes keep their outline.
-  filterPill: {
-    height: 28,
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
-    borderColor: theme.appearance ? "transparent" : theme.colors.controlBorder,
-    backgroundColor: theme.appearance ? theme.colors.surface2 : theme.colors.surface1,
+  filterIconButtonFullScreen: {
+    minWidth: 44,
+    minHeight: 44,
+  },
+  filterIconButtonHover: theme.docked
+    ? {}
+    : hoverStyle(
+        {
+          backgroundColor: theme.colors.interactionHighlight,
+          color: theme.colors.foreground,
+        },
+        { color: theme.colors.foregroundMuted },
+      ),
+  filterIconButtonActive: {
+    backgroundColor: theme.colors.accentSubtle,
+    _web: { color: theme.colors.accent },
+  },
+  filterIconWrap: {
+    position: "relative",
     alignItems: "center",
     justifyContent: "center",
   },
-  filterPillHoverable: hoverStyle({ backgroundColor: theme.colors.surface3 }),
-  filterPillActive: {
-    borderColor: theme.appearance ? "transparent" : theme.colors.accent,
-    backgroundColor: theme.colors.accentSubtle,
+  filterActiveDot: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    width: 6,
+    height: 6,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
   },
-  filterPillText: {
+  filterMenuCount: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 18,
-    fontWeight: theme.fontWeight.medium,
-  },
-  filterPillTextActive: {
-    color: theme.colors.foreground,
+    fontVariant: ["tabular-nums"],
   },
   workspace: {
     flex: 1,

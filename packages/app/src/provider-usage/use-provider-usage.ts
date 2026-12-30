@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostDeferredReady } from "@/runtime/reconnect-priority";
 import { pollingInterval } from "@/runtime/polling";
 import { useSessionStore } from "@/stores/session-store";
 import { providerUsageCopy } from "./copy";
@@ -87,6 +88,7 @@ export function useProviderUsage(
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
+  const deferredReady = useHostDeferredReady(serverId);
   const supportsProviderUsage = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providerUsageList === true,
   );
@@ -95,7 +97,10 @@ export function useProviderUsage(
   );
   const queryKey = useMemo(() => providerUsageQueryKey(serverId), [serverId]);
   const canFetch = Boolean(serverId && client && isConnected && supportsProviderUsage);
-  const enabled = Boolean((options.enabled ?? true) && canFetch);
+  const deferBackgroundUsage = options.pollUsage === true && options.refreshOnMount !== true;
+  const enabled = Boolean(
+    (options.enabled ?? true) && canFetch && (!deferBackgroundUsage || deferredReady),
+  );
   let refetchInterval: ReturnType<typeof pollingInterval> | false = false;
   if (enabled && options.pollUsage)
     refetchInterval = pollingInterval({ activeMs: 60_000, idleMs: 300_000 });

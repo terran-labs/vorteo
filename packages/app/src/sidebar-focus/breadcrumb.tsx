@@ -1,21 +1,20 @@
-import { Fragment, useCallback, type ReactNode } from "react";
+import { Fragment, useCallback, useId, useLayoutEffect, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronRight, House } from "lucide-react-native";
 import { densityIconBox } from "@/styles/density";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
-import { isNative, isWeb } from "@/constants/platform";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import { useIsDockedChrome } from "@/appearance/shape";
-import { SIDEBAR_ROW_INSET, sidebarIndentStyle } from "@/components/sidebar/indent";
+import { SIDEBAR_ROW_INSET } from "@/components/sidebar/indent";
 import { SidebarRowFullHeightActions } from "@/components/sidebar/trailing-actions";
-import { useWorkspaceRowDepthLimit } from "@/components/sidebar/workspace-row-budget";
 import type { Theme } from "@/styles/theme";
-import { groupHoverStyle, hoverGroup, hoverStyle, revealOnGroupHover } from "@/styles/hover";
+import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import { LIST_ROW_TOUCH_ACTION_SIZE } from "@/styles/list-row-metrics";
 import { useVortonTouch } from "@/vorton-touch";
 import { useSidebarFocus } from "./context";
+import { reportThreadHeadingFocus, type ThreadHeadingMenuState } from "./heading-focus-store";
 import type { SidebarFocusCrumb, SidebarFocusTarget } from "./model";
 
 const ThemedChevronRight = withUnistyles(ChevronRight);
@@ -26,15 +25,17 @@ const homeIconMapping = isWeb ? () => ({ color: "currentColor" }) : mutedColorMa
 
 /** A crumb is its label's and glyph's hover group. */
 const CRUMB_HOVER_GROUP = "sidebar-crumb";
-/** The breadcrumb row reveals its trailing actions while hovered or focused. */
-const BREADCRUMB_HOVER_GROUP = "sidebar-breadcrumb";
 
 /**
  * Ghost-button chrome: a quiet fill on hover and press, never an underline. Hover is CSS, so it
  * clears when focusing a crumb moves the breadcrumb out from under a resting cursor.
  */
-function crumbStyle({ pressed }: PressableStateCallbackType) {
-  return [styles.crumbButton, pressed && styles.crumbButtonPressed];
+function crumbStyle(isRoot: boolean) {
+  return ({ pressed }: PressableStateCallbackType) => [
+    styles.crumbButton,
+    isRoot ? styles.rootCrumb : styles.ancestorCrumb,
+    pressed && styles.crumbButtonPressed,
+  ];
 }
 
 function Crumb({
@@ -45,24 +46,28 @@ function Crumb({
   onSelect: (target: SidebarFocusTarget | null) => void;
 }) {
   const touch = useVortonTouch();
+  const isRoot = crumb.target === null;
   const handlePress = useCallback(() => onSelect(crumb.target), [onSelect, crumb.target]);
   return (
     <Pressable
       accessibilityRole="link"
       accessibilityLabel={crumb.label}
       onPress={handlePress}
-      style={touch ? styles.touchCrumb : crumbStyle}
+      style={
+        touch
+          ? [styles.touchCrumb, isRoot ? styles.rootCrumb : styles.ancestorCrumb]
+          : crumbStyle(isRoot)
+      }
       testID={`sidebar-focus-crumb-${crumb.key}`}
     >
       <View style={styles.crumbRow}>
-        {/* All projects leads with a home glyph in the project row's icon slot, so its
-            label lands where the hidden project title was. */}
-        {crumb.target === null ? (
+        {/* All projects leads with a home glyph at the unindented leading rail. */}
+        {isRoot ? (
           <View style={[styles.leadingSlot, styles.homeGlyph]}>
             <ThemedHouse size={12} uniProps={homeIconMapping} />
           </View>
         ) : null}
-        <Text style={styles.crumb} numberOfLines={1}>
+        <Text style={styles.crumb} numberOfLines={1} ellipsizeMode="tail">
           {crumb.label}
         </Text>
       </View>
@@ -71,37 +76,54 @@ function Crumb({
 }
 
 /**
- * The path from All projects to the focused item. Every segment but the last focuses that
- * level; All projects leaves focus. There is deliberately no back button. The focused item's
- * own row is hidden, so its actions trail the last segment: on hover with a pointer, while
- * keyboard focus is inside them, and always where rows cannot be hovered.
+ * The path from Top / All projects to the focused item. On standard themes (unless rendered
+ * standalone), publishes the trail into `ThreadSectionHeading` so `Threads` itself serves as the
+ * root crumb with `>` immediately after it and no separate `Top` row. On Strata (docked), keeps
+ * its own single-row breadcrumb with an unindented home glyph and trailing ⋮ menu.
  */
 export function SidebarFocusBreadcrumb({
   trail,
   actions,
-  persistentActions,
+  renderActions,
+  standalone = false,
 }: {
   trail: readonly SidebarFocusCrumb[];
-  /** Revealed on hover or keyboard focus with a pointer; always shown where hover is unavailable. */
+  /** Single trailing actions menu (⋮), which includes New thread (+). */
   actions?: ReactNode;
-  /** Always shown after the revealed actions, like the new workspace plus. */
-  persistentActions?: ReactNode;
+  /** Controlled actions renderer so the merged Threads heading keeps ⋮ visible while open. */
+  renderActions?: (menuState: ThreadHeadingMenuState) => ReactNode;
+  /** Force standalone rendering (used by docked themes and isolated breadcrumb tests). */
+  standalone?: boolean;
 }) {
   const { t } = useTranslation();
   const controller = useSidebarFocus();
   const touch = useVortonTouch();
   const docked = useIsDockedChrome();
-  const compact = useIsCompactFormFactor();
+  const reporterId = useId();
   const last = trail[trail.length - 1];
   const density = useSidebarRowDensity();
-  const headerLevel = Math.min(1, useWorkspaceRowDepthLimit());
+  const mergedIntoHeading = !docked && !standalone;
 
-  if (!controller || !last) return null;
+  useLayoutEffect(() => {
+    if (!mergedIntoHeading || !controller || !last) {
+      reportThreadHeadingFocus(reporterId, null);
+      return;
+    }
+    reportThreadHeadingFocus(reporterId, {
+      trail,
+      focusOn: controller.focusOn,
+      actions,
+      renderActions,
+    });
+    return () => reportThreadHeadingFocus(reporterId, null);
+  }, [actions, controller, last, mergedIntoHeading, renderActions, reporterId, trail]);
+
+  if (!controller || !last || mergedIntoHeading) return null;
+  const resolvedActions = renderActions
+    ? renderActions({ open: false, onOpenChange: NOOP })
+    : actions;
   const ancestors = trail.slice(0, -1);
-  // Hidden actions stay mounted and reachable by Tab. CSS reveals them while the breadcrumb is
-  // hovered or holds keyboard focus; layouts without hover always show them.
-  const hoverUnavailable = touch || compact || isNative;
-  const fillActions = !touch && !docked && Boolean(actions || persistentActions);
+  const fillActions = !touch && !docked && Boolean(resolvedActions);
   return (
     <View
       role="navigation"
@@ -110,7 +132,6 @@ export function SidebarFocusBreadcrumb({
         styles.container,
         density,
         !docked && styles.containerUnderThreadsHeading,
-        !docked && sidebarIndentStyle(headerLevel),
         fillActions && styles.containerFlushRight,
       ]}
       testID="sidebar-focus-breadcrumb"
@@ -119,43 +140,30 @@ export function SidebarFocusBreadcrumb({
         {ancestors.map((crumb) => (
           <Fragment key={crumb.key}>
             <Crumb crumb={crumb} onSelect={controller.focusOn} />
-            <ThemedChevronRight size={14} uniProps={mutedColorMapping} />
+            <View style={styles.chevron}>
+              <ThemedChevronRight size={14} uniProps={mutedColorMapping} />
+            </View>
           </Fragment>
         ))}
         <Text
           style={styles.current}
           numberOfLines={1}
+          ellipsizeMode="tail"
           accessibilityRole="header"
           testID="sidebar-focus-current"
         >
           {last.label}
         </Text>
       </View>
-      {actions ? (
+      {resolvedActions ? (
         <View
-          style={[
-            styles.actions,
-            fillActions && styles.actionsFullHeight,
-            !hoverUnavailable && styles.actionsReveal,
-          ]}
+          style={[styles.actions, fillActions && styles.actionsFullHeight]}
           testID="sidebar-focus-actions"
         >
           {fillActions ? (
-            <SidebarRowFullHeightActions>{actions}</SidebarRowFullHeightActions>
+            <SidebarRowFullHeightActions>{resolvedActions}</SidebarRowFullHeightActions>
           ) : (
-            actions
-          )}
-        </View>
-      ) : null}
-      {persistentActions ? (
-        <View
-          style={[styles.actions, fillActions && styles.actionsFullHeight]}
-          testID="sidebar-focus-persistent-actions"
-        >
-          {fillActions ? (
-            <SidebarRowFullHeightActions>{persistentActions}</SidebarRowFullHeightActions>
-          ) : (
-            persistentActions
+            resolvedActions
           )}
         </View>
       ) : null}
@@ -163,11 +171,11 @@ export function SidebarFocusBreadcrumb({
   );
 }
 
+const NOOP = () => {};
+
 const styles = StyleSheet.create((theme) => ({
-  // The project row's geometry: the breadcrumb replaces the hidden row in place, so the rows
-  // below must not move when focus changes. Keep in step with `projectRow`.
+  // Always flush at level 0 (never indented), keeping the home glyph on the unindented rail.
   container: {
-    ...hoverGroup(BREADCRUMB_HOVER_GROUP),
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -185,7 +193,13 @@ const styles = StyleSheet.create((theme) => ({
   containerFlushRight: {
     paddingRight: 0,
   },
-  crumbRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  crumbRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    minWidth: 0,
+    flexShrink: 1,
+  },
   leadingSlot: {
     width: densityIconBox("md"),
     height: 20,
@@ -197,15 +211,29 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     flexDirection: "row",
-    flexWrap: "wrap",
+    flexWrap: "nowrap",
     alignItems: "center",
+    overflow: "hidden",
     columnGap: theme.spacing[1.5],
-    rowGap: theme.spacing[0.5],
+  },
+  chevron: {
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  rootCrumb: {
+    flexShrink: 0,
+  },
+  ancestorCrumb: {
+    flexShrink: 1,
+    minWidth: 28,
   },
   crumb: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     lineHeight: 20,
+    minWidth: 0,
+    flexShrink: 1,
     ...groupHoverStyle(CRUMB_HOVER_GROUP, { color: theme.colors.foreground }),
   },
   homeGlyph: groupHoverStyle(
@@ -214,7 +242,6 @@ const styles = StyleSheet.create((theme) => ({
     { color: theme.colors.foregroundMuted },
   ),
   touchCrumb: {
-    minWidth: LIST_ROW_TOUCH_ACTION_SIZE,
     minHeight: LIST_ROW_TOUCH_ACTION_SIZE,
     justifyContent: "center",
   },
@@ -237,6 +264,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     lineHeight: 20,
+    minWidth: 0,
     flexShrink: 1,
   },
   actions: {
@@ -248,5 +276,4 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
     alignItems: "center",
   },
-  actionsReveal: revealOnGroupHover(BREADCRUMB_HOVER_GROUP),
 }));

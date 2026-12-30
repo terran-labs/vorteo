@@ -189,6 +189,7 @@ export async function fanOutReconciledWorkspaceUpdates(input: {
 }
 
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
+import { loadSharingConfig } from "./sharing/sharing-config.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { createWorkspaceLabelService } from "./workspace-labels/index.js";
 import { createGitHubService, supportsGitHubChecklistWake } from "../services/github-service.js";
@@ -1624,14 +1625,6 @@ export async function createPaseoDaemon(
     holdProviderStart: (provider) => accountSessionHooks.holdProviderStart(provider),
     logger,
   });
-  agentManager.setProseQuestionExtractor(
-    createProseQuestionExtractor({
-      agentManager,
-      providerSnapshotManager,
-      readDaemonConfig: () => daemonConfigStore.get(),
-      logger,
-    }),
-  );
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
@@ -1723,6 +1716,15 @@ export async function createPaseoDaemon(
     lastGoodFile: path.join(config.paseoHome, "provider-usage-last-good.json"),
   });
   providerUsageService.startHistorySampling();
+  agentManager.setProseQuestionExtractor(
+    createProseQuestionExtractor({
+      agentManager,
+      providerSnapshotManager,
+      readDaemonConfig: () => daemonConfigStore.get(),
+      readUsage: () => providerUsageService.peekCachedUsage(),
+      logger,
+    }),
+  );
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
   // The owner's one account order: the Settings order and the shared "Move threads in this
   // order" setting.
@@ -3495,6 +3497,8 @@ export async function createPaseoDaemon(
               logger.info("Daemon password authentication enabled");
             }
 
+            // Off unless the owner wrote a valid file; a bad one never stops the start.
+            const sharingConfig = await loadSharingConfig(config.paseoHome, logger);
             wsServer = new VoiceAssistantWebSocketServer(
               httpServer,
               logger,
@@ -3511,6 +3515,7 @@ export async function createPaseoDaemon(
                 workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
                 threadFolders: config.threadFolders,
+                sharing: sharingConfig,
                 finishedHelpers,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
