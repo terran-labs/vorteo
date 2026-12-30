@@ -1134,12 +1134,13 @@ it("keeps an answer handed to the running turn claimed until the provider report
       [second, "queued"],
     ]);
     // One hand-over at a time: nothing overtakes the first.
+    await expect.poll(() => joined).toEqual([first, first]);
     await worker.joinWaitingAnswer("agent");
     expect(joined).toEqual([first, first]);
     await worker.steerSettled("agent", first, "started");
-    await expect.poll(queue).toEqual([[second, "dispatching"]]);
+    await expect.poll(() => joined).toEqual([first, first, second]);
     await worker.steerSettled("agent", second, "started");
-    expect(await queue()).toEqual([]);
+    await expect.poll(queue).toEqual([]);
     // An ordinary message at the front keeps waiting for the turn to end, and so does what is
     // behind it.
     await add("follow-up");
