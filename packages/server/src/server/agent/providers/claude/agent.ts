@@ -3543,7 +3543,12 @@ class ClaudeAgentSession implements AgentSession {
       return { status: "unavailable" };
     }
     const activeTurnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
-    if ((this.compacting && !this.compactionFinished) || activeTurnId !== options.expectedTurnId) {
+    if (
+      // A close has already listed the unread messages it takes back; a later one would be missed.
+      this.closed ||
+      (this.compacting && !this.compactionFinished) ||
+      activeTurnId !== options.expectedTurnId
+    ) {
       return { status: "unavailable" };
     }
 

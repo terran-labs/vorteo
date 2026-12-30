@@ -417,6 +417,8 @@ export class QueueDeliveryWorker {
     this.forgetJoin(agentId, claim);
     const attempt = { agentId, messageId: claim.messageId, attemptId: claim.attemptId };
     if (outcome === "withdrawn") {
+      // Taken back on Stop or close: not for this turn any more.
+      claim.again = false;
       const snapshot = await this.store.requeueWithdrawn(attempt);
       if (snapshot) this.port.changed(snapshot);
       void this.wake(agentId);

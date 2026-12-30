@@ -413,9 +413,12 @@ test("a steer is refused while Claude compacts and accepted once it reports the 
 });
 
 test("closing the session takes back a steer Claude has not read", async () => {
-  const { session, query, settled } = await startSteeredTurn("queued-steer-close-session");
+  const { session, query, turnId, settled } = await startSteeredTurn("queued-steer-close-session");
+  let duringClose: unknown;
   // Claude goes on writing during the close, and reports the cancel before it replies to it.
   query()?.cancelAsyncMessage.mockImplementation(async () => {
+    // A message accepted now would be missed by the close and left unconfirmed.
+    duringClose = await session.steerActiveTurn!("too late", { expectedTurnId: turnId });
     query()?.emit({ type: "assistant", message: { content: "STILL_WRITING" } });
     query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -427,6 +430,7 @@ test("closing the session takes back a steer Claude has not read", async () => {
   await session.close();
   expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
   expect(settled).toEqual(["withdrawn"]);
+  expect(duringClose).toEqual({ status: "unavailable" });
 });
 
 test("interrupt still stops the turn when Claude has already dequeued the steer", async () => {
