@@ -1677,9 +1677,16 @@ it("falls back to loading the thread if a retained closed timeline is evicted du
   expect(agentManager.hasCompleteRetainedTimeline(agentA.id)).toBe(true);
 
   const realGet = agentStorage.get.bind(agentStorage);
+  const realRead = agentManager.readSavedTimelineRows.bind(agentManager);
+  let reading = false;
   let evicted = false;
+  // Earlier lookups of A must not evict it: the check would then never see a retained timeline.
+  agentManager.readSavedTimelineRows = (...args) => {
+    reading = true;
+    return realRead(...args);
+  };
   agentStorage.get = async (id) => {
-    if (!evicted && id === agentA.id) {
+    if (reading && !evicted && id === agentA.id) {
       evicted = true;
       // Closing B under maxClosedRetainedTimelineAgents=1 evicts A's retained timeline
       // right inside readSavedTimelineRows' registry lookup await.
