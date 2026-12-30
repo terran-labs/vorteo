@@ -1115,6 +1115,38 @@ it("keeps an answer handed to the running turn claimed until the provider report
       "second-answer",
       "second-answer",
     ]);
+    await worker.steerSettled("agent", "second-answer:retry:1", "started");
+    expect(await queue()).toEqual([]);
+
+    // Two answers miss their moment: the first is refused while the provider compacts, and the
+    // second waits behind it. Each joins the same turn as soon as it can.
+    joined.length = 0;
+    const [first, second] = ["question-answer-first", "question-answer-second"];
+    await add(first);
+    await add(second);
+    outcomes.push(null);
+    const refused = worker.joinRunningTurn("agent", first);
+    // The compaction ends while that refusal is still being saved.
+    await worker.joinWaitingAnswer("agent");
+    expect(await refused).toBe(false);
+    await expect.poll(queue).toEqual([
+      [first, "dispatching"],
+      [second, "queued"],
+    ]);
+    // One hand-over at a time: nothing overtakes the first.
+    await expect.poll(() => joined).toEqual([first, first]);
+    await worker.joinWaitingAnswer("agent");
+    expect(joined).toEqual([first, first]);
+    await worker.steerSettled("agent", first, "started");
+    await expect.poll(() => joined).toEqual([first, first, second]);
+    await worker.steerSettled("agent", second, "started");
+    await expect.poll(queue).toEqual([]);
+    // An ordinary message at the front keeps waiting for the turn to end, and so does what is
+    // behind it.
+    await add("follow-up");
+    await add("question-answer-third");
+    await worker.joinWaitingAnswer("agent");
+    expect(joined).toEqual([first, first, second]);
     expect(started).toEqual([]);
     worker.close();
   } finally {

@@ -8,6 +8,7 @@ import {
 } from "./store.js";
 import { UNCONFIRMED_DELIVERY_BOUND_MS } from "./evidence.js";
 import { isAutomaticQueueItem } from "./automatic-items.js";
+import { answeredQuestionId } from "../agent/questions/model.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
 
 export { UNCONFIRMED_DELIVERY_BOUND_MS };
@@ -133,6 +134,8 @@ interface JoinClaim {
   idleSince?: number;
   /** Marked uncertain; kept only so a late report can still settle the attempt. */
   lapsed?: boolean;
+  /** The turn could take messages again while this hand-over was being refused: try once more. */
+  again?: boolean;
 }
 
 export class QueueDeliveryWorker {
@@ -295,8 +298,29 @@ export class QueueDeliveryWorker {
         return false;
       })
       .finally(() => {
+        if (claim.again && this.joined.get(agentId) !== claim) void this.joinWaitingAnswer(agentId);
         void this.wake(agentId);
       });
+  }
+
+  /**
+   * Tries again for an answer that could not join the running turn when it was queued: the
+   * provider was compacting, or an earlier answer was still being handed over. Only an answer at
+   * the front of the queue qualifies, and every refusal of a first hand-over still applies.
+   */
+  async joinWaitingAnswer(agentId: string): Promise<void> {
+    const claim = this.joined.get(agentId);
+    if (claim && !claim.lapsed) {
+      if (!claim.handed) claim.again = true;
+      return;
+    }
+    try {
+      const head = (await this.store.read(agentId)).items[0];
+      if (head?.delivery.status !== "queued" || !answeredQuestionId(head.id)) return;
+      await this.joinRunningTurn(agentId, head.id);
+    } catch (error) {
+      await this.reportFailure(error, agentId);
+    }
   }
 
   /** Drops a lapsed claim once its attempt was settled some other way, so later answers can join. */
@@ -393,6 +417,8 @@ export class QueueDeliveryWorker {
     this.forgetJoin(agentId, claim);
     const attempt = { agentId, messageId: claim.messageId, attemptId: claim.attemptId };
     if (outcome === "withdrawn") {
+      // Taken back on Stop or close: not for this turn any more.
+      claim.again = false;
       const snapshot = await this.store.requeueWithdrawn(attempt);
       if (snapshot) this.port.changed(snapshot);
       void this.wake(agentId);
@@ -409,6 +435,8 @@ export class QueueDeliveryWorker {
       // The history check or the owner settled this attempt first.
       if (!(error instanceof QueueStoreError && error.code === "delivery_conflict")) throw error;
     }
+    // The turn is taking messages, so the next answer need not wait for it to end.
+    void this.joinWaitingAnswer(agentId);
   }
 
   /** A hand-over with no report left to wait for: the existing uncertain check takes over. */

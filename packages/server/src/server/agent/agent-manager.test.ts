@@ -25314,8 +25314,18 @@ test("an answer joins a running turn only on a session that reports whether the 
     // During that turn the second answer is handed over, and is delivered when the model
     // starts it.
     await expect.poll(() => manager.canJoinQueuedAnswer(agent.id)).toBe(true);
+    // It is refused while the provider compacts, and tried again once that ends.
+    session.steerResult = "unavailable";
     await manager.answerQuestion(agent.id, second);
     await expect.poll(() => session.steerCount).toBe(2);
+    await expect.poll(statuses).toEqual(["queued"]);
+    session.steerResult = "accepted";
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      item: { type: "compaction", status: "completed" },
+    });
+    await expect.poll(() => session.steerCount).toBe(3);
     expect(await deliveredAt(1)).toBeUndefined();
     session.settleLastSteer("started");
     await expect.poll(() => deliveredAt(1), { timeout: 10_000 }).toBeDefined();

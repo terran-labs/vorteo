@@ -324,6 +324,7 @@ async function startSteeredTurn(sessionId: string): Promise<{
   session: AgentSession;
   query: () => ScriptedQuery | null;
   turn: AsyncGenerator<AgentStreamEvent>;
+  turnId: string;
   /** What the adapter reported about the steered message, as outcomes in order. */
   settled: string[];
 }> {
@@ -363,7 +364,7 @@ async function startSteeredTurn(sessionId: string): Promise<{
     providerMessageId: query?.prompts[1]?.uuid,
   });
 
-  return { session, query: () => query, turn, settled };
+  return { session, query: () => query, turn, turnId: start.value.turnId, settled };
 }
 
 test("interrupt discards a queued steer so it cannot resume the stopped turn", async () => {
@@ -390,10 +391,34 @@ test("interrupt discards a queued steer so it cannot resume the stopped turn", a
   await session.close();
 });
 
+test("a steer is refused while Claude compacts and accepted once it reports the end", async () => {
+  const { session, query, turnId } = await startSteeredTurn("steer-after-compaction-session");
+  const compactions: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "timeline" && event.item.type === "compaction")
+      compactions.push(event.item.status);
+  });
+  const steer = () => session.steerActiveTurn!("later steer", { expectedTurnId: turnId });
+
+  query()?.emit({ type: "system", subtype: "status", status: "compacting" });
+  await waitFor(() => compactions.length === 1);
+  expect(await steer()).toEqual({ status: "unavailable" });
+  // The summary message that follows the boundary has not arrived yet.
+  query()?.emit({ type: "system", subtype: "compact_boundary", uuid: "boundary-1" });
+  await waitFor(() => compactions.length === 2);
+  expect(compactions).toEqual(["loading", "completed"]);
+  expect(await steer()).toMatchObject({ status: "accepted" });
+
+  await session.close();
+});
+
 test("closing the session takes back a steer Claude has not read", async () => {
-  const { session, query, settled } = await startSteeredTurn("queued-steer-close-session");
+  const { session, query, turnId, settled } = await startSteeredTurn("queued-steer-close-session");
+  let duringClose: unknown;
   // Claude goes on writing during the close, and reports the cancel before it replies to it.
   query()?.cancelAsyncMessage.mockImplementation(async () => {
+    // A message accepted now would be missed by the close and left unconfirmed.
+    duringClose = await session.steerActiveTurn!("too late", { expectedTurnId: turnId });
     query()?.emit({ type: "assistant", message: { content: "STILL_WRITING" } });
     query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -405,6 +430,7 @@ test("closing the session takes back a steer Claude has not read", async () => {
   await session.close();
   expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
   expect(settled).toEqual(["withdrawn"]);
+  expect(duringClose).toEqual({ status: "unavailable" });
 });
 
 test("interrupt still stops the turn when Claude has already dequeued the steer", async () => {
