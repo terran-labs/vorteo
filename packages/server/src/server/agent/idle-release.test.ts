@@ -11,12 +11,14 @@ function harness(
   agents: IdleCandidate[],
   refuse: Set<string> = new Set(),
   gate: (agentId: string) => Promise<void> = async () => {},
+  rows: Record<string, number> = {},
 ) {
   let now = START;
   const released: string[] = [];
   const release = startIdleSessionRelease({
     manager: {
       listAgents: () => agents.map((agent) => ({ ...agent })),
+      releasableTimelineRows: (id) => rows[id] ?? 0,
       releaseIdleSession: async (agentId, expected) => {
         await gate(agentId);
         if (refuse.has(agentId)) return false;
@@ -65,6 +67,23 @@ test("an agent loaded only to be read is released once it has been idle for the 
   advance(MINUTE);
   expect(await release.runOnce()).toEqual(["old"]);
   expect(released).toEqual(["old"]);
+});
+
+test("idle history pressure respects vetoes, the grace period and the remaining row budget", async () => {
+  const agents: IdleCandidate[] = ["held", "old", "recent", "busy", "only-copy"].map((id) => ({
+    id,
+    lifecycle: id === "busy" ? "running" : "idle",
+    updatedAt: new Date(START),
+    session: SESSION,
+  }));
+  const rows = { held: 40_000, old: 40_000, recent: 60_000, busy: 80_000 };
+  const { release, advance } = harness(agents, new Set(["held"]), undefined, rows);
+  await release.runOnce();
+  advance(4 * MINUTE);
+  expect(await release.runOnce()).toEqual([]);
+  advance(MINUTE);
+  expect(await release.runOnce()).toEqual(["old"]);
+  expect(await release.runOnce()).toEqual([]);
 });
 
 test("running agents and agents that changed restart their idle period", async () => {
