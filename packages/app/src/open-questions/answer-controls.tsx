@@ -5,7 +5,7 @@ import {
   type AgentQuestion,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
-import { Check, Paperclip, Sparkles, Trash2 } from "lucide-react-native";
+import { Check, Plus, Sparkles, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -43,7 +43,7 @@ import { composeOptionAnswer, composeTextAnswer, answerName, type ComposedAnswer
 import { MediaOptionGrid, questionUsesMediaGrid } from "./media-option-grid";
 
 const ThemedTrash = withUnistyles(Trash2);
-const ThemedPaperclip = withUnistyles(Paperclip);
+const ThemedPlus = withUnistyles(Plus);
 const ThemedSparkles = withUnistyles(Sparkles);
 const ThemedCheck = withUnistyles(Check);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -279,9 +279,9 @@ function AttachPhotoButton({
           testID={testID}
         >
           {isWeb ? (
-            <Paperclip size={15} color="currentColor" />
+            <Plus size={16} color="currentColor" />
           ) : (
-            <ThemedPaperclip size={15} uniProps={mutedIcon} />
+            <ThemedPlus size={16} uniProps={mutedIcon} />
           )}
         </PressHighlight>
       </TooltipTrigger>
