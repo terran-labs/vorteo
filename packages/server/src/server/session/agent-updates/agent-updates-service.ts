@@ -18,6 +18,7 @@ type AgentUpdatesFilter = NonNullable<
   Extract<SessionInboundMessage, { type: "fetch_agents_request" }>["filter"]
 >;
 type AgentDirectoryProjection = "full" | "summary";
+type SnapshotEntries = ReadonlyArray<{ agent: Pick<AgentSnapshotPayload, "id" | "updatedAt"> }>;
 
 interface AgentUpdatesSubscriptionState {
   subscriptionId: string;
@@ -50,10 +51,7 @@ export interface AgentUpdatesService {
     projection?: AgentDirectoryProjection;
     waitingAnswers?: () => boolean;
   }): void;
-  flushBootstrapped(
-    subscriptionId: string,
-    options?: { snapshotUpdatedAtByAgentId?: Map<string, number> },
-  ): void;
+  flushBootstrapped(subscriptionId: string, entries?: SnapshotEntries): void;
   clearSubscription(subscriptionId: string): void;
   hasSubscription(): boolean;
   includesLiveAgent(agent: ManagedAgent, subscriptionIds?: ReadonlySet<string>): Promise<boolean>;
@@ -262,18 +260,23 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     });
   }
 
-  function flushBootstrapped(
-    subscriptionId: string,
-    options?: { snapshotUpdatedAtByAgentId?: Map<string, number> },
-  ): void {
+  function flushBootstrapped(subscriptionId: string, entries?: SnapshotEntries): void {
     const sub = subscriptions.get(subscriptionId);
     if (!sub?.isBootstrapping) return;
     sub.isBootstrapping = false;
+    if (sub.pendingUpdatesByAgentId.size === 0) return;
+    // Only buffered upserts can be older than the page we just sent.
+    const revisions = new Map<string, number>();
+    for (const { agent } of entries ?? []) {
+      if (sub.pendingUpdatesByAgentId.get(agent.id)?.kind !== "upsert") continue;
+      const updatedAt = Date.parse(agent.updatedAt);
+      if (!Number.isNaN(updatedAt)) revisions.set(agent.id, updatedAt);
+    }
     const pending = Array.from(sub.pendingUpdatesByAgentId.values());
     sub.pendingUpdatesByAgentId.clear();
     for (const payload of pending) {
       if (payload.kind === "upsert") {
-        const snapshotUpdatedAt = options?.snapshotUpdatedAtByAgentId?.get(payload.agent.id);
+        const snapshotUpdatedAt = revisions.get(payload.agent.id);
         if (
           snapshotUpdatedAt !== undefined &&
           Date.parse(payload.agent.updatedAt) < snapshotUpdatedAt
