@@ -2,6 +2,9 @@ import type { AgentSnapshotPayload } from "../messages.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import type { AgentProvider } from "./agent-sdk-types.js";
+import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { isStoredAgentProviderAvailable } from "../persistence-hooks.js";
 
 /** Public agent discovery owns workspace visibility for live and durable records. */
 export class AgentDirectory {
@@ -11,9 +14,12 @@ export class AgentDirectory {
       storage: Pick<AgentStorage, "list">;
       workspaces: Pick<WorkspaceRegistry, "get" | "list">;
       projectLive(agent: ManagedAgent): Promise<AgentSnapshotPayload>;
-      projectStored(record: StoredAgentRecord): AgentSnapshotPayload;
+      providers: Pick<ProviderSnapshotManager, "listRegisteredProviderIds">;
+      projectStored(
+        record: StoredAgentRecord,
+        enabled: ReadonlySet<AgentProvider>,
+      ): AgentSnapshotPayload;
       isProviderVisible(provider: string): boolean;
-      isStoredProviderAvailable(record: StoredAgentRecord): boolean;
     },
   ) {}
 
@@ -85,13 +91,17 @@ export class AgentDirectory {
           (!agent.workspaceId || !archivedWorkspaceIds.has(agent.workspaceId)))) &&
       (filter?.includeBackground || !agent.workspaceId || !backgroundIds.has(agent.workspaceId)) &&
       labels.every(([key, value]) => agent.labels?.[key] === value);
-    const stored = (await this.deps.storage.list())
+    const records = await this.deps.storage.list();
+    // Take one view of account availability per listing. Disabled accounts
+    // remain registered, but their threads must show as unavailable.
+    const enabled = new Set(this.deps.providers.listRegisteredProviderIds({ enabledOnly: true }));
+    const registered = filter?.includeUnavailablePersisted
+      ? null
+      : new Set(this.deps.providers.listRegisteredProviderIds());
+    const stored = records
       .filter((record) => !record.internal && !liveIds.has(record.id) && matches(record))
-      .filter(
-        (record) =>
-          filter?.includeUnavailablePersisted || this.deps.isStoredProviderAvailable(record),
-      )
-      .map((record) => this.deps.projectStored(record));
+      .filter((record) => !registered || isStoredAgentProviderAvailable(record, registered))
+      .map((record) => this.deps.projectStored(record, enabled));
     const active = await Promise.all(
       live.filter(matches).map((agent) => this.deps.projectLive(agent)),
     );

@@ -488,6 +488,73 @@ test("a file classified with no parent bucket yet still gets its delete emitted"
   }
 });
 
+test("a subtree diff does not delete a file classified while the diff yields", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-late-create-"));
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const notifications = new EventEmitter();
+  const late = join(root, "late.txt");
+  const events: FileChange[] = [];
+  let active = true;
+  let comparing = false;
+  const backend = createNativeRecursiveBackend(
+    {
+      root,
+      metrics,
+      isActive: () => active,
+      isIgnored: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: (type, path) => {
+        if (path === late) events.push({ type, path });
+        if (type === "create" && !comparing) {
+          // The scan is complete. Hold the next diff yield until stat finishes.
+          comparing = true;
+          vi.useFakeTimers({ toFake: ["setImmediate"] });
+        }
+      },
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_root, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event, onError) => notifications.on(event, onError),
+      };
+    },
+  );
+  try {
+    await backend.start();
+    await Promise.all(
+      Array.from({ length: 600 }, (_, index) => writeFile(join(root, String(index)), "x")),
+    );
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now() + (elapsed += 10));
+    notifications.emit("change", "change", root);
+    await expect.poll(() => comparing, { timeout: 5000 }).toBe(true);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await writeFile(late, "x");
+    notifications.emit("change", "rename", late);
+    await expect.poll(() => events.length).toBe(1);
+    vi.runAllTimers();
+    vi.useRealTimers();
+    await expect.poll(() => metrics.scopedReconciliationCount).toBe(1);
+    expect(events).toEqual([{ type: "create", path: late }]);
+  } finally {
+    if (vi.isFakeTimers()) vi.runAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("large directory scans yield back to the event loop without losing tracked files", async () => {
   const root = await mkdtemp(join(tmpdir(), "native-yield-"));
   const paths = createObserverPaths(process.platform);

@@ -1651,6 +1651,7 @@ export interface AgentMetricsSnapshot {
   withActiveForegroundTurn: number;
   timelineStats: {
     totalItems: number;
+    idleItems?: number;
     maxItemsPerAgent: number;
     closedRetainedAgents?: number;
     closedRetainedItems?: number;
@@ -6208,6 +6209,7 @@ export class AgentManager {
     const byLifecycle: Record<string, number> = {};
     let withActiveForegroundTurn = 0;
     let totalItems = 0;
+    let idleItems = 0;
     let maxItemsPerAgent = 0;
 
     for (const agent of this.agents.values()) {
@@ -6223,6 +6225,7 @@ export class AgentManager {
 
       const len = this.timelineStore.getRowCount(agent.id);
       totalItems += len;
+      if (agent.lifecycle === "idle") idleItems += len;
       if (len > maxItemsPerAgent) {
         maxItemsPerAgent = len;
       }
@@ -6245,6 +6248,7 @@ export class AgentManager {
       withActiveForegroundTurn,
       timelineStats: {
         totalItems,
+        idleItems,
         maxItemsPerAgent,
         closedRetainedAgents,
         closedRetainedItems,
@@ -10316,6 +10320,15 @@ export class AgentManager {
    */
   isReleasingRuntime(agentId: string): boolean {
     return this.releasingRuntimes.has(agentId);
+  }
+
+  /** Only accelerate release when the closed cache can evict and reload this history. */
+  releasableTimelineRows(agentId: string): number {
+    const agent = this.agents.get(agentId);
+    if (!agent?.historyPrimed || !agent.persistence?.sessionId) return 0;
+    if (!this.readsHistoryPassively(agent.persistence.provider)) return 0;
+    if (this.pinnedRetainedTimelines.has(agentId) || !this.isIdleReleasable(agentId)) return 0;
+    return this.timelineStore.getRowCount(agentId);
   }
 
   private isIdleReleasable(agentId: string, expected?: IdleSessionObservation): boolean {
