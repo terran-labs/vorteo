@@ -45,6 +45,8 @@ const AVIF_BYTES = Buffer.concat([
 const SVG_BYTES = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
 );
+const PDF_BYTES = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "utf8");
+const TXT_BYTES = Buffer.from("North wall framing notes\nLine 2\n", "utf8");
 
 let root: string;
 let previewsStore: PreviewStore;
@@ -117,6 +119,36 @@ describe("raster image MIME detection and freezing", () => {
     expect(resolved?.mimeType).toBe("image/png");
     expect(resolved?.file.endsWith(".png")).toBe(true);
   });
+
+  it("freezes arbitrary non-image files with inlineSafe false and downgrades spoofed raster MIME", async () => {
+    const pdf = await previewsStore.freezeQuestionAnswerFile(
+      PDF_BYTES,
+      "application/pdf",
+      "north-wall-plan.pdf",
+    );
+    const resolvedPdf = await previewsStore.resolveQuestionMedia(pdf.id);
+    expect(pdf.mimeType).toBe("application/pdf");
+    expect(resolvedPdf?.inlineSafe).toBe(false);
+    expect(resolvedPdf?.file.endsWith("north-wall-plan.pdf")).toBe(true);
+
+    const spoofed = await previewsStore.freezeQuestionAnswerFile(
+      SVG_BYTES,
+      "image/png",
+      "spoofed.png",
+    );
+    const resolvedSpoofed = await previewsStore.resolveQuestionMedia(spoofed.id);
+    expect(spoofed.mimeType).toBe("application/octet-stream");
+    expect(resolvedSpoofed?.inlineSafe).toBe(false);
+
+    const validPng = await previewsStore.freezeQuestionAnswerFile(
+      PNG_BYTES,
+      "image/png",
+      "shot.png",
+    );
+    const resolvedPng = await previewsStore.resolveQuestionMedia(validPng.id);
+    expect(validPng.mimeType).toBe("image/png");
+    expect(resolvedPng?.inlineSafe).toBe(true);
+  });
 });
 
 describe("freezeUploadedAnswerMedia security boundaries", () => {
@@ -169,7 +201,7 @@ describe("freezeUploadedAnswerMedia security boundaries", () => {
         root,
         previews,
       ),
-    ).rejects.toThrow(/Invalid uploaded image reference/);
+    ).rejects.toThrow(/Invalid uploaded file reference/);
 
     await expect(
       freezeUploadedAnswerMedia(
@@ -180,7 +212,7 @@ describe("freezeUploadedAnswerMedia security boundaries", () => {
         root,
         previews,
       ),
-    ).rejects.toThrow(/Duplicate image attachment IDs/);
+    ).rejects.toThrow(/Duplicate file attachment IDs/);
 
     await expect(
       freezeUploadedAnswerMedia(
@@ -197,30 +229,52 @@ describe("freezeUploadedAnswerMedia security boundaries", () => {
           root,
           previews,
         ),
-      ).rejects.toThrow(/Invalid uploaded image reference/);
+      ).rejects.toThrow(/Invalid uploaded file reference/);
     }
 
     await expect(
       freezeUploadedAnswerMedia([{ ...valid, mimeType: "image/png", size: -1 }], root, previews),
-    ).rejects.toThrow(/between 1 byte and 25 MB/);
+    ).rejects.toThrow(/must not be empty/);
   });
 
   it("rolls back all newly frozen media directories if a later attachment fails", async () => {
     const first = await writeUpload("upload_ok", "first.png", PNG_BYTES);
-    const bad = await writeUpload("upload_bad", "second.png", SVG_BYTES);
+    const bad = await writeUpload("upload_bad", "second.pdf", PDF_BYTES);
 
     await expect(
       freezeUploadedAnswerMedia(
         [
           { ...first, mimeType: "image/png" },
-          { ...bad, mimeType: "image/png" },
+          { ...bad, mimeType: "application/pdf", size: bad.size + 5 },
         ],
         root,
         previews,
       ),
-    ).rejects.toThrow(/do not match/);
+    ).rejects.toThrow(/size does not match/);
 
     expect(await listQuestionMediaDirs()).toEqual([]);
+  });
+
+  it("accepts more than 12 mixed files (images, PDFs, text) without count caps", async () => {
+    const specs = [
+      { ext: "pdf", prefix: "plan", bytes: PDF_BYTES, mimeType: "application/pdf" },
+      { ext: "txt", prefix: "note", bytes: TXT_BYTES, mimeType: "text/plain" },
+      { ext: "png", prefix: "shot", bytes: PNG_BYTES, mimeType: "image/png" },
+    ] as const;
+    const uploads = [];
+    for (let index = 0; index < 15; index += 1) {
+      const spec = specs[index % 3]!;
+      const fileName = `${spec.prefix}-${index}.${spec.ext}`;
+      const up = await writeUpload(`upload_bulk_${index}`, fileName, spec.bytes);
+      uploads.push({ ...up, mimeType: spec.mimeType });
+    }
+
+    const { media } = await freezeUploadedAnswerMedia(uploads, root, previews);
+    expect(media).toHaveLength(15);
+    expect(media[0]?.mimeType).toBe("application/pdf");
+    expect(media[1]?.mimeType).toBe("text/plain");
+    expect(media[2]?.mimeType).toBe("image/png");
+    expect(await listQuestionMediaDirs()).toHaveLength(15);
   });
 });
 
@@ -669,6 +723,52 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
     expect(remainingDirs).toContain(sharedMedia.id);
     expect(remainingDirs).toContain(retainedMediaId);
     vi.restoreAllMocks();
+  });
+
+  it("delivers mixed arbitrary files and long unlimited answers as uploaded_file and image blocks", async () => {
+    const { manager, queueService, queueAttachments, agent } = await createManagerHarness();
+    const qId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: qId,
+      question: "Send your full spec and files",
+      why: "Need the full plan and notes.",
+      recommendedDefault: "None",
+    });
+
+    const longAnswer = "Redwood framing review. ".repeat(300); // > 7,000 chars
+    const upPng = await writeUpload("upload_mix_png", "site-photo.png", PNG_BYTES);
+    const upPdf = await writeUpload("upload_mix_pdf", "north-wall-plan.pdf", PDF_BYTES);
+    await manager.answerQuestion(agent.id, {
+      questionId: qId,
+      answer: longAnswer,
+      note: longAnswer,
+      answeredBy: "browser:owner",
+      source: "edited",
+      attachments: [
+        { ...upPng, mimeType: "image/png" },
+        { ...upPdf, mimeType: "application/pdf" },
+      ],
+      uploadsHome: root,
+    });
+
+    const snapshot = await queueService.read(agent.id);
+    expect(snapshot.items).toHaveLength(1);
+    expect(snapshot.items[0]!.text).toContain(longAnswer);
+    expect(snapshot.items[0]!.text).toContain("Attached files:");
+    expect(snapshot.items[0]!.attachments.map((item) => item.kind)).toEqual(["image", "file"]);
+
+    const prompt = await queueAttachments.prompt(snapshot.items[0]!);
+    expect(prompt).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "image", mimeType: "image/png" }),
+        expect.objectContaining({
+          type: "uploaded_file",
+          fileName: "north-wall-plan.pdf",
+          mimeType: "application/pdf",
+        }),
+      ]),
+    );
   });
 
   it("rejects image attachments on lead-launch confirmation questions", async () => {

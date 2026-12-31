@@ -189,6 +189,17 @@ export function detectRasterImageMime(bytes: Buffer): string | null {
   return isAvifSignature(bytes) ? "image/avif" : null;
 }
 
+function safeAnswerFileEntry(fileName: string): string {
+  const rawExt = path.extname(fileName);
+  const safeExt = /^[.][A-Za-z0-9]{1,16}$/.test(rawExt) ? rawExt.toLowerCase() : "";
+  const rawStem = path.basename(fileName, rawExt);
+  const cleaned = rawStem
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[.-]+|[.-]+$/g, "")
+    .slice(0, 80);
+  return `${cleaned || "attachment"}${safeExt}`;
+}
+
 function safeAnswerImageEntry(fileName: string, mimeType: string): string {
   const ext = ANSWER_IMAGE_EXT_BY_MIME[mimeType] ?? ".png";
   const rawStem = path.basename(fileName, path.extname(fileName));
@@ -333,7 +344,7 @@ export class PreviewStore {
       await fs.writeFile(path.join(destination, entry), bytes, { mode: 0o600 });
       await fs.writeFile(
         path.join(mediaDir, "meta.json"),
-        JSON.stringify({ entry, mimeType: detectedMime, sha256 }),
+        JSON.stringify({ entry, mimeType: detectedMime, sha256, inlineSafe: true }),
         { mode: 0o600 },
       );
       return { id, mimeType: detectedMime, sha256, size: bytes.length };
@@ -343,10 +354,57 @@ export class PreviewStore {
     }
   }
 
+  /**
+   * Freeze any owner-uploaded file for a question answer without size caps. Verified raster images
+   * are marked `inlineSafe: true` and normalized to their sniffed MIME type; all other files (PDF,
+   * video, audio, archives, text, SVG, etc.) are stored with `inlineSafe: false` so the HTTP route
+   * always serves them as sandboxed downloads (`Content-Disposition: attachment`).
+   */
+  async freezeQuestionAnswerFile(
+    bytes: Buffer,
+    declaredMimeType: string,
+    fileName: string,
+  ): Promise<FrozenAnswerImage> {
+    if (bytes.length === 0) throw new PreviewError("invalid", "Attached file is empty.");
+    const normalizedDeclared = declaredMimeType.trim().toLowerCase() || "application/octet-stream";
+    const detectedRaster = detectRasterImageMime(bytes);
+    const inlineSafe = detectedRaster !== null;
+    // Never let non-raster bytes (for example SVG/HTML) keep a spoofed raster image MIME type.
+    const mimeType =
+      detectedRaster ??
+      (isAllowedQuestionAnswerImageMime(normalizedDeclared)
+        ? "application/octet-stream"
+        : normalizedDeclared.slice(0, 200));
+    const id = newVersionId();
+    const mediaDir = this.questionMediaDir(id);
+    const destination = path.join(mediaDir, "files");
+    const entry = detectedRaster
+      ? safeAnswerImageEntry(fileName, detectedRaster)
+      : safeAnswerFileEntry(fileName);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    await fs.mkdir(destination, { recursive: true, mode: 0o700 });
+    try {
+      await fs.writeFile(path.join(destination, entry), bytes, { mode: 0o600 });
+      await fs.writeFile(
+        path.join(mediaDir, "meta.json"),
+        JSON.stringify({ entry, mimeType, sha256, inlineSafe }),
+        { mode: 0o600 },
+      );
+      return { id, mimeType, sha256, size: bytes.length };
+    } catch (error) {
+      await fs.rm(mediaDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
   /** Locate a frozen question media file by its unguessable token. */
-  async resolveQuestionMedia(
-    mediaId: string,
-  ): Promise<{ file: string; mimeType: string; sha256: string; identity?: string } | null> {
+  async resolveQuestionMedia(mediaId: string): Promise<{
+    file: string;
+    mimeType: string;
+    sha256: string;
+    identity?: string;
+    inlineSafe?: boolean;
+  } | null> {
     if (!QuestionMediaIdSchema.safeParse(mediaId).success) return null;
     const mediaDir = this.questionMediaDir(mediaId);
     try {
@@ -357,6 +415,7 @@ export class PreviewStore {
         sha256?: unknown;
         source?: unknown;
         identity?: unknown;
+        inlineSafe?: unknown;
       };
       if (
         typeof meta.source === "string" &&
@@ -371,6 +430,7 @@ export class PreviewStore {
             identity: meta.identity,
             mimeType: mime,
             sha256: meta.sha256,
+            inlineSafe: true,
           };
       }
       if (typeof meta.entry !== "string" || !meta.entry) return null;
@@ -387,7 +447,11 @@ export class PreviewStore {
           : createHash("sha256")
               .update(await fs.readFile(file))
               .digest("hex");
-      return { file, mimeType, sha256 };
+      const inlineSafe =
+        typeof meta.inlineSafe === "boolean"
+          ? meta.inlineSafe
+          : isAllowedQuestionAnswerImageMime(mimeType);
+      return { file, mimeType, sha256, inlineSafe };
     } catch {
       return null;
     }

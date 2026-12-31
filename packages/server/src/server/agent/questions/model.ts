@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  isAllowedQuestionAnswerImageMime,
   questionAllowsOther,
   questionFingerprint,
   questionOptions,
@@ -1104,7 +1105,10 @@ export function answerMessage(
   if (question.answerNote && !question.answer?.includes(question.answerNote))
     lines.push(`Note: ${question.answerNote}`);
   if (question.answerMedia?.length) {
-    lines.push("Attached images:");
+    const allImages = question.answerMedia.every((item) =>
+      isAllowedQuestionAnswerImageMime(item.mimeType),
+    );
+    lines.push(allImages ? "Attached images:" : "Attached files:");
     for (const item of question.answerMedia) {
       const resolved = mediaPaths?.get(item.id);
       lines.push(

@@ -117,9 +117,9 @@ const ChildQuestionMutationSchema = z.discriminatedUnion("operation", [
       operation: z.literal("resolve"),
       agentId: z.string().trim().min(1),
       id: z.string().uuid(),
-      answer: z.string().trim().min(1).max(4000),
+      answer: z.string().trim().min(1),
       optionIds: z.array(z.string().min(1)).max(12).optional(),
-      note: z.string().max(2000).optional(),
+      note: z.string().optional(),
     })
     .strict(),
   z

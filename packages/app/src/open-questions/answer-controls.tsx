@@ -1,19 +1,18 @@
 import {
   isAllowedQuestionAnswerImageMime,
-  QUESTION_ANSWER_MAX_ATTACHMENT_BYTES,
-  QUESTION_ANSWER_MAX_ATTACHMENTS,
   questionAllowsOther,
   questionOptions,
   type AgentQuestion,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
-import { Check, Image as ImageIcon, Sparkles, Trash2 } from "lucide-react-native";
+import { Check, Paperclip, Sparkles, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   deleteAttachments,
   persistAttachmentFromBlob,
+  persistAttachmentFromBytes,
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
@@ -21,7 +20,6 @@ import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention
 import type { AttachmentMetadata } from "@/attachments/types";
 import { normalizeNativePastedImages, type NativePastedFile } from "@/composer/native-pasted-image";
 import { Button } from "@/components/ui/button";
-import { FormTextInput } from "@/components/ui/form-field";
 import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
@@ -29,13 +27,14 @@ import { isNative, isWeb } from "@/constants/platform";
 import type { ForgeShorthand } from "@/git/forge-shorthand";
 import { useReportActionError } from "@/hooks/use-action-error";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
-import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
+import { useFilePicker } from "@/hooks/use-file-picker";
 import { usePreviewsHttpBase } from "@/previews/use-previews";
 import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
+import { AutoGrowAnswerInput } from "./auto-grow-input";
 import { QuestionAnswerMediaInput } from "./answer-media-input";
 import { DraftAnswerMediaStrip } from "./answer-media-strip";
 import { EVERY_CARD, questionDraftKey, useQuestionDraft } from "./drafts";
@@ -43,13 +42,8 @@ import { collectQuestionGallerySlides, QuestionMediaGalleryModal } from "./media
 import { composeOptionAnswer, composeTextAnswer, answerName, type ComposedAnswer } from "./model";
 import { MediaOptionGrid, questionUsesMediaGrid } from "./media-option-grid";
 
-/** Long recommendations get a taller field so the owner can read what they are accepting. */
-const MULTILINE_THRESHOLD = 60;
-/** The daemon's limits for a note and for a written answer. */
-const NOTE_MAX_LENGTH = 2000;
-const ANSWER_MAX_LENGTH = 4000;
 const ThemedTrash = withUnistyles(Trash2);
-const ThemedImageIcon = withUnistyles(ImageIcon);
+const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedSparkles = withUnistyles(Sparkles);
 const ThemedCheck = withUnistyles(Check);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -82,27 +76,51 @@ function useQuestionAnswerMediaSupported(
   );
 }
 
-async function persistPickedQuestionPhoto(
-  image: PickedImageAttachmentInput,
+type PickedQuestionAttachment =
+  | PickedImageAttachmentInput
+  | {
+      source: { kind: "bytes"; readBytes: () => Promise<Uint8Array> };
+      mimeType: string;
+      fileName?: string;
+    };
+
+async function persistPickedQuestionAttachment(
+  item: PickedQuestionAttachment,
 ): Promise<AttachmentMetadata> {
-  if (image.source.kind === "blob") {
-    return persistAttachmentFromBlob({
-      blob: image.source.blob,
-      mimeType: image.mimeType,
-      fileName: image.fileName,
+  if (item.source.kind === "bytes") {
+    const bytes = await item.source.readBytes();
+    return persistAttachmentFromBytes({
+      bytes,
+      mimeType: item.mimeType,
+      fileName: item.fileName,
     });
   }
-  if (image.source.kind === "data_url") {
+  if (item.source.kind === "blob") {
+    if (isAllowedQuestionAnswerImageMime(item.mimeType)) {
+      return persistAttachmentFromBlob({
+        blob: item.source.blob,
+        mimeType: item.mimeType,
+        fileName: item.fileName,
+      });
+    }
+    const bytes = new Uint8Array(await item.source.blob.arrayBuffer());
+    return persistAttachmentFromBytes({
+      bytes,
+      mimeType: item.mimeType,
+      fileName: item.fileName,
+    });
+  }
+  if (item.source.kind === "data_url") {
     return persistAttachmentFromDataUrl({
-      dataUrl: image.source.dataUrl,
-      mimeType: image.mimeType,
-      fileName: image.fileName,
+      dataUrl: item.source.dataUrl,
+      mimeType: item.mimeType,
+      fileName: item.fileName,
     });
   }
   return persistAttachmentFromFileUri({
-    uri: image.source.uri,
-    mimeType: image.mimeType,
-    fileName: image.fileName,
+    uri: item.source.uri,
+    mimeType: item.mimeType,
+    fileName: item.fileName,
   });
 }
 
@@ -110,14 +128,12 @@ function useDraftAnswerPhotos({
   draftKey,
   enabled,
   disabled,
-  attachments,
   addAttachments,
 }: {
-  /** A pick that finishes after the draft key changed deletes its photos instead of adding them. */
+  /** A pick that finishes after the draft key changed deletes its files instead of adding them. */
   draftKey: string;
   enabled: boolean;
   disabled: boolean;
-  attachments: readonly AttachmentMetadata[];
   addAttachments: (items: readonly AttachmentMetadata[]) => void;
 }) {
   const [processing, setProcessing] = useState(false);
@@ -125,7 +141,7 @@ function useDraftAnswerPhotos({
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
   const reportError = useReportActionError();
-  const { pickImages } = useImageAttachmentPicker(reportError);
+  const { pickFiles } = useFilePicker();
 
   useEffect(
     () => () => {
@@ -147,51 +163,24 @@ function useDraftAnswerPhotos({
   }, []);
 
   const addPickedPhotos = useCallback(
-    (images: PickedImageAttachmentInput[]) => {
-      if (!enabled || disabled || processingRef.current || images.length === 0) return;
-      const room = Math.max(0, QUESTION_ANSWER_MAX_ATTACHMENTS - attachments.length);
-      if (room === 0) {
-        reportError(
-          new Error(`Attach at most ${QUESTION_ANSWER_MAX_ATTACHMENTS} images per answer.`),
-        );
-        return;
-      }
-      const batch = images.slice(0, room);
-      if (images.length > room) {
-        reportError(
-          new Error(`Only ${QUESTION_ANSWER_MAX_ATTACHMENTS} images can be attached per answer.`),
-        );
-      }
+    (items: PickedQuestionAttachment[]) => {
+      if (!enabled || disabled || processingRef.current || items.length === 0) return;
       const runGeneration = generationRef.current;
       processingRef.current = true;
       setProcessing(true);
       void (async () => {
         const persisted: AttachmentMetadata[] = [];
-        // Each saved photo is held from the moment it lands, so attachment clean-up never takes it.
+        // Each saved file is held from the moment it lands, so attachment clean-up never takes it.
         const holds: (() => void)[] = [];
         const isStale = () => !mountedRef.current || generationRef.current !== runGeneration;
         try {
-          for (const image of batch) {
+          for (const item of items) {
             if (isStale()) break;
-            const saved = await persistPickedQuestionPhoto(image);
+            const saved = await persistPickedQuestionAttachment(item);
             holds.push(retainAttachmentForGarbageCollection(saved.id));
             if (isStale()) {
               await deleteAttachments([saved]);
               break;
-            }
-            if (!isAllowedQuestionAnswerImageMime(saved.mimeType)) {
-              await deleteAttachments([saved]);
-              reportError(
-                new Error(
-                  "Only PNG, JPEG, GIF, WebP, and AVIF images can be attached to question answers.",
-                ),
-              );
-              continue;
-            }
-            if ((saved.byteSize ?? 0) > QUESTION_ANSWER_MAX_ATTACHMENT_BYTES) {
-              await deleteAttachments([saved]);
-              reportError(new Error("Attached images must be 25 MB or smaller."));
-              continue;
             }
             persisted.push(saved);
           }
@@ -212,18 +201,25 @@ function useDraftAnswerPhotos({
         }
       })();
     },
-    [addAttachments, attachments.length, disabled, enabled, reportError],
+    [addAttachments, disabled, enabled, reportError],
   );
 
   const pickPhotos = useCallback(() => {
     if (!enabled || disabled || processingRef.current) return;
-    void pickImages()
-      .then((images) => {
-        if (images?.length) addPickedPhotos(images);
+    void pickFiles()
+      .then((files) => {
+        if (!files?.length) return;
+        addPickedPhotos(
+          files.map((file) => ({
+            source: { kind: "bytes" as const, readBytes: file.readBytes },
+            mimeType: file.mimeType || "application/octet-stream",
+            fileName: file.fileName,
+          })),
+        );
         return;
       })
       .catch(reportError);
-  }, [addPickedPhotos, disabled, enabled, pickImages, reportError]);
+  }, [addPickedPhotos, disabled, enabled, pickFiles, reportError]);
 
   const pasteNativeImages = useCallback(
     (files: readonly NativePastedFile[]) => {
@@ -278,19 +274,22 @@ function AttachPhotoButton({
           disabled={disabled}
           style={buttonStyle}
           accessibilityRole="button"
-          accessibilityLabel="Add photo"
+          accessibilityLabel="Attach files or photos"
           accessibilityState={disabled ? DISABLED_STATE : ENABLED_STATE}
           testID={testID}
         >
           {isWeb ? (
-            <ImageIcon size={15} color="currentColor" />
+            <Paperclip size={15} color="currentColor" />
           ) : (
-            <ThemedImageIcon size={15} uniProps={mutedIcon} />
+            <ThemedPaperclip size={15} uniProps={mutedIcon} />
           )}
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
-        <TooltipText label="Add photo" description="Attach, paste, or drop screenshots" />
+        <TooltipText
+          label="Attach files or photos"
+          description="Attach, paste, or drop photos or files"
+        />
       </TooltipContent>
     </Tooltip>
   );
@@ -463,14 +462,8 @@ function TextAnswer({
     draftKey,
     enabled: mediaSupported,
     disabled: !canAnswer,
-    attachments,
     addAttachments,
   });
-  const multiline =
-    (question.input?.kind === "text" && question.input.multiline === true) ||
-    recommended.length > MULTILINE_THRESHOLD ||
-    // A line break in the default shows as one: a single-line input would drop it.
-    recommended.includes("\n");
   const composed = composeTextAnswer(question, draft, attachments);
   const edited = composed.source === "edited" || attachments.length > 0;
   const busy = !canAnswer || photos.processing;
@@ -490,18 +483,16 @@ function TextAnswer({
       onError={photos.reportError}
     >
       <View style={styles.stack} dataSet={KEYBOARD_REVEAL}>
-        <FormTextInput
+        <AutoGrowAnswerInput
           size="md"
           initialValue={draft}
           resetKey={textResetKey}
           onChangeText={setDraft}
-          onSubmitEditing={multiline ? undefined : send}
+          onSubmit={send}
           onPasteImages={mediaSupported ? photos.pasteNativeImages : undefined}
           onPasteError={mediaSupported ? photos.reportError : undefined}
           editable={canAnswer}
-          multiline={multiline}
           selectTextOnFocus
-          maxLength={ANSWER_MAX_LENGTH}
           accessibilityLabel={`Answer: ${question.question}`}
           testID={`${testIDPrefix}-answer-${question.id}`}
         />
@@ -520,7 +511,7 @@ function TextAnswer({
           hasAnswer={Boolean(composed.answer)}
           edited={edited}
           mediaSupported={mediaSupported}
-          attachDisabled={busy || attachments.length >= QUESTION_ANSWER_MAX_ATTACHMENTS}
+          attachDisabled={busy}
           canDismiss={canDismiss}
           onSend={send}
           onPickPhoto={photos.pickPhotos}
@@ -559,11 +550,6 @@ interface UnifiedAnswerState {
   sendLabel: string;
   hint: string | null;
   hintTone: "muted" | "error";
-}
-
-function overLimitHint(kind: "Answer" | "Note", overBy: number, limit: number): string {
-  const unit = overBy === 1 ? "character" : "characters";
-  return `${kind} is ${overBy.toLocaleString()} ${unit} over the ${limit.toLocaleString()}-character limit.`;
 }
 
 function resolveUnifiedNoteCopy(input: {
@@ -605,30 +591,11 @@ function resolveUnifiedSendState(input: {
   pickedId: string | undefined;
   pickedOption: QuestionOption | undefined;
   hasNoteContent: boolean;
-  overBy: number;
-  maxLength: number;
   fits: boolean;
   range: { min: number; max: number };
 }): { canSend: boolean; hint: string | null; hintTone: "muted" | "error" } {
-  const {
-    multi,
-    isOtherOnly,
-    otherSelected,
-    pickedId,
-    pickedOption,
-    hasNoteContent,
-    overBy,
-    maxLength,
-    fits,
-    range,
-  } = input;
-  if (overBy > 0) {
-    return {
-      canSend: false,
-      hint: overLimitHint(isOtherOnly ? "Answer" : "Note", overBy, maxLength),
-      hintTone: "error",
-    };
-  }
+  const { multi, isOtherOnly, otherSelected, pickedId, pickedOption, hasNoteContent, fits, range } =
+    input;
   if (isOtherOnly) return { canSend: hasNoteContent, hint: null, hintTone: "muted" };
   if (multi) {
     return {
@@ -652,18 +619,8 @@ function resolveUnifiedAnswerState(input: {
   allowsOther: boolean;
   otherOptionId: string;
   hasNoteContent: boolean;
-  trimmedLength: number;
 }): UnifiedAnswerState {
-  const {
-    question,
-    options,
-    selected,
-    multi,
-    allowsOther,
-    otherOptionId,
-    hasNoteContent,
-    trimmedLength,
-  } = input;
+  const { question, options, selected, multi, allowsOther, otherOptionId, hasNoteContent } = input;
   const realOptionIds = new Set(options.map((option) => option.id));
   const realSelected = selected.filter((id) => realOptionIds.has(id));
   const otherSelected = allowsOther && selected.includes(otherOptionId);
@@ -676,8 +633,6 @@ function resolveUnifiedAnswerState(input: {
       : undefined;
   const isOtherOnly =
     (!multi && pickedId === otherOptionId) || (multi && otherSelected && realSelected.length === 0);
-  const maxLength = isOtherOnly ? ANSWER_MAX_LENGTH : NOTE_MAX_LENGTH;
-  const overBy = Math.max(0, trimmedLength - maxLength);
   const range = multiRange(question.input, options.length);
   const fits = realSelected.length >= range.min && realSelected.length <= range.max;
   const { notePlaceholder, noteLabel } = resolveUnifiedNoteCopy({
@@ -694,8 +649,6 @@ function resolveUnifiedAnswerState(input: {
     pickedId,
     pickedOption,
     hasNoteContent,
-    overBy,
-    maxLength,
     fits,
     range,
   });
@@ -744,7 +697,7 @@ function OptionAnswer({
   const slides = useMemo(() => collectQuestionGallerySlides(question), [question]);
   const httpBase = usePreviewsHttpBase(serverId ?? "");
   const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
-  const noteInputRef = useRef<ComponentRef<typeof FormTextInput> | null>(null);
+  const noteInputRef = useRef<ComponentRef<typeof AutoGrowAnswerInput> | null>(null);
   const openOptionMedia = useCallback(
     (optionId: string) => {
       const idx = slides.findIndex((slide) => slide.optionId === optionId);
@@ -767,13 +720,11 @@ function OptionAnswer({
     draftKey,
     enabled: mediaSupported,
     disabled: !canAnswer,
-    attachments,
     addAttachments,
   });
   const selected = useMemo(() => draft.selected ?? [...recommended], [draft.selected, recommended]);
   const text = draft.composerText;
-  const trimmedLength = text.trim().length;
-  const hasNoteContent = trimmedLength > 0 || attachments.length > 0;
+  const hasNoteContent = text.trim().length > 0 || attachments.length > 0;
   const answerState = useMemo(
     () =>
       resolveUnifiedAnswerState({
@@ -784,9 +735,8 @@ function OptionAnswer({
         allowsOther,
         otherOptionId,
         hasNoteContent,
-        trimmedLength,
       }),
-    [allowsOther, hasNoteContent, multi, options, otherOptionId, question, selected, trimmedLength],
+    [allowsOther, hasNoteContent, multi, options, otherOptionId, question, selected],
   );
 
   const pick = useCallback(
@@ -836,12 +786,6 @@ function OptionAnswer({
       const option = options.find((item) => item.id === id);
       if (!option) return false;
       const words = text.trim();
-      if (words.length > NOTE_MAX_LENGTH) {
-        if (!multi) {
-          setSelected(() => [id]);
-        }
-        return false;
-      }
       if (option.needsNote && !words && attachments.length === 0) {
         if (!multi) {
           setSelected(() => [id]);
@@ -861,7 +805,6 @@ function OptionAnswer({
       return;
     }
     const words = text.trim();
-    if (words.length > NOTE_MAX_LENGTH) return;
     if (multi) {
       onAnswer(composeOptionAnswer(question, answerState.realSelected, words, attachments));
       return;
@@ -1000,7 +943,7 @@ function OptionAnswerComposer({
   testIDPrefix,
 }: {
   questionId: string;
-  inputRef: React.RefObject<ComponentRef<typeof FormTextInput> | null>;
+  inputRef: React.RefObject<ComponentRef<typeof AutoGrowAnswerInput> | null>;
   value: string;
   resetKey: string;
   placeholder: string;
@@ -1018,7 +961,6 @@ function OptionAnswerComposer({
   onRequestDismiss?: () => void;
   testIDPrefix: string;
 }) {
-  const attachDisabled = disabled || media.attachments.length >= QUESTION_ANSWER_MAX_ATTACHMENTS;
   return (
     <QuestionAnswerMediaInput
       enabled={media.supported}
@@ -1027,13 +969,13 @@ function OptionAnswerComposer({
       onError={media.onError}
     >
       <View style={styles.composer} dataSet={KEYBOARD_REVEAL}>
-        <FormTextInput
+        <AutoGrowAnswerInput
           ref={inputRef}
           size="md"
           initialValue={value}
           resetKey={resetKey}
           onChangeText={onChangeText}
-          onSubmitEditing={onSend}
+          onSubmit={onSend}
           onPasteImages={media.supported ? media.onPasteNative : undefined}
           onPasteError={media.supported ? media.onError : undefined}
           editable={canAnswer}
@@ -1061,7 +1003,7 @@ function OptionAnswerComposer({
           </Button>
           {media.supported ? (
             <AttachPhotoButton
-              disabled={attachDisabled}
+              disabled={disabled}
               onPress={media.onPick}
               testID={`${testIDPrefix}-attach-photo-${questionId}`}
             />

@@ -2,9 +2,6 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
-  isAllowedQuestionAnswerImageMime,
-  QUESTION_ANSWER_MAX_ATTACHMENT_BYTES,
-  QUESTION_ANSWER_MAX_ATTACHMENTS,
   QuestionAnswerUploadIdSchema,
   type QuestionAnswerMedia,
   type QuestionAnswerUpload,
@@ -28,7 +25,6 @@ function isMissingFile(error: unknown): boolean {
 function isLinkRefusal(error: unknown): boolean {
   return errorCode(error) === "ELOOP";
 }
-const MAX_TOTAL_ANSWER_MEDIA_BYTES = 50 * 1024 * 1024;
 
 function isSafeFileName(fileName: string): boolean {
   return (
@@ -60,7 +56,7 @@ async function readExactBytes(
     totalRead += bytesRead;
   }
   if (totalRead !== expectedSize) {
-    throw new QuestionError("invalid", "Uploaded image changed during capture.");
+    throw new QuestionError("invalid", "Uploaded file changed during capture.");
   }
   return buffer.subarray(0, expectedSize);
 }
@@ -73,20 +69,10 @@ async function readContainedUploadBytes(
     !QuestionAnswerUploadIdSchema.safeParse(upload.id).success ||
     !isSafeFileName(upload.fileName)
   ) {
-    throw new QuestionError("invalid", "Invalid uploaded image reference.");
+    throw new QuestionError("invalid", "Invalid uploaded file reference.");
   }
-  if (!isAllowedQuestionAnswerImageMime(upload.mimeType)) {
-    throw new QuestionError(
-      "invalid",
-      "Only PNG, JPEG, GIF, WebP, and AVIF images can be attached to question answers.",
-    );
-  }
-  if (
-    !Number.isInteger(upload.size) ||
-    upload.size <= 0 ||
-    upload.size > QUESTION_ANSWER_MAX_ATTACHMENT_BYTES
-  ) {
-    throw new QuestionError("invalid", "Question answer images must be between 1 byte and 25 MB.");
+  if (!Number.isInteger(upload.size) || upload.size <= 0) {
+    throw new QuestionError("invalid", "Attached files must not be empty.");
   }
 
   // Links are refused outright, even ones that stay inside the upload folder.
@@ -99,7 +85,7 @@ async function readContainedUploadBytes(
     ),
   );
   if (linked.some(Boolean)) {
-    throw new QuestionError("invalid", "Uploaded image references a link, which is not accepted.");
+    throw new QuestionError("invalid", "Uploaded file references a link, which is not accepted.");
   }
 
   let uploadDir: string;
@@ -109,12 +95,12 @@ async function readContainedUploadBytes(
     source = await realpath(join(uploadDir, upload.fileName));
   } catch (error) {
     if (isMissingFile(error))
-      throw new QuestionError("invalid", "Uploaded image could not be found.");
+      throw new QuestionError("invalid", "Uploaded file could not be found.");
     throw error;
   }
 
   if (!isContained(uploadRoot, uploadDir) || !isContained(uploadDir, source)) {
-    throw new QuestionError("invalid", "Uploaded image reference escapes the upload directory.");
+    throw new QuestionError("invalid", "Uploaded file reference escapes the upload directory.");
   }
 
   const flags =
@@ -127,14 +113,14 @@ async function readContainedUploadBytes(
   } catch (error) {
     // O_NOFOLLOW refuses a link that appeared after the checks above.
     if (isMissingFile(error) || isLinkRefusal(error))
-      throw new QuestionError("invalid", "Uploaded image could not be opened.");
+      throw new QuestionError("invalid", "Uploaded file could not be opened.");
     throw error;
   }
 
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size !== upload.size) {
-      throw new QuestionError("invalid", "Uploaded image size does not match its metadata.");
+      throw new QuestionError("invalid", "Uploaded file size does not match its metadata.");
     }
     return await readExactBytes(handle, upload.size);
   } finally {
@@ -143,41 +129,24 @@ async function readContainedUploadBytes(
 }
 
 /**
- * Validates and freezes owner-uploaded images from `${uploadsHome}/uploads` into private
- * `question-media` storage. Rolls back all newly frozen directories if any upload fails.
+ * Validates and freezes any owner-uploaded files from `${uploadsHome}/uploads` into private
+ * `question-media` storage without count or total-size caps. Rolls back all newly frozen
+ * directories if any upload fails.
  */
 export async function freezeUploadedAnswerMedia(
   uploads: readonly QuestionAnswerUpload[],
   uploadsHome: string,
-  previews: Pick<PreviewsService, "freezeQuestionAnswerImage" | "removeQuestionMedia">,
+  previews: Pick<PreviewsService, "freezeQuestionAnswerFile" | "removeQuestionMedia">,
 ): Promise<{ media: QuestionAnswerMedia[]; newlyFrozenIds: string[] }> {
-  if (uploads.length > QUESTION_ANSWER_MAX_ATTACHMENTS) {
-    throw new QuestionError(
-      "invalid",
-      `Attach at most ${QUESTION_ANSWER_MAX_ATTACHMENTS} images per answer.`,
-    );
-  }
   const seen = new Set<string>();
-  let totalBytes = 0;
   for (const upload of uploads) {
     if (seen.has(upload.id)) {
-      throw new QuestionError("invalid", "Duplicate image attachment IDs are not allowed.");
+      throw new QuestionError("invalid", "Duplicate file attachment IDs are not allowed.");
     }
-    if (
-      !Number.isInteger(upload.size) ||
-      upload.size <= 0 ||
-      upload.size > QUESTION_ANSWER_MAX_ATTACHMENT_BYTES
-    ) {
-      throw new QuestionError(
-        "invalid",
-        "Question answer images must be between 1 byte and 25 MB.",
-      );
+    if (!Number.isInteger(upload.size) || upload.size <= 0) {
+      throw new QuestionError("invalid", "Attached files must not be empty.");
     }
     seen.add(upload.id);
-    totalBytes += upload.size;
-    if (totalBytes > MAX_TOTAL_ANSWER_MEDIA_BYTES) {
-      throw new QuestionError("invalid", "Attached answer images exceed 50 MB total.");
-    }
   }
 
   let uploadRoot: string;
@@ -185,7 +154,7 @@ export async function freezeUploadedAnswerMedia(
     uploadRoot = await realpath(join(uploadsHome, "uploads"));
   } catch (error) {
     if (isMissingFile(error))
-      throw new QuestionError("invalid", "Uploaded image could not be found.");
+      throw new QuestionError("invalid", "Uploaded file could not be found.");
     throw error;
   }
 
@@ -194,7 +163,7 @@ export async function freezeUploadedAnswerMedia(
   try {
     for (const upload of uploads) {
       const bytes = await readContainedUploadBytes(uploadRoot, upload);
-      const saved = await previews.freezeQuestionAnswerImage(
+      const saved = await previews.freezeQuestionAnswerFile(
         bytes,
         upload.mimeType,
         upload.fileName,

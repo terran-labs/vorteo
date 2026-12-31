@@ -1,8 +1,4 @@
-import {
-  QUESTION_ANSWER_MAX_ATTACHMENTS,
-  questionFingerprint,
-  type AgentQuestion,
-} from "@getpaseo/protocol/agent-questions";
+import { questionFingerprint, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { useCallback, useId, useRef } from "react";
 import { create } from "zustand";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
@@ -193,29 +189,22 @@ export function clearQuestionDraftAttachments(draftKey: string): void {
   disposeDraftAttachments(draftKey, current);
 }
 
-/** Adds saved photos to a draft, retaining them; photos past the per-answer limit are deleted. */
+/** Adds saved files or photos to a draft and retains them until sent or discarded. */
 export function addQuestionDraftAttachments(
   draftKey: string,
   incoming: readonly AttachmentMetadata[],
 ): void {
   if (incoming.length === 0) return;
-  let overflow: AttachmentMetadata[] = [];
   useQuestionDraftStore.getState().update(draftKey, (current) => {
     const existing = current.attachments ?? [];
     const existingIds = new Set(existing.map((item) => item.id));
-    const unique = incoming.filter((item) => !existingIds.has(item.id));
-    const room = Math.max(0, QUESTION_ANSWER_MAX_ATTACHMENTS - existing.length);
-    const accepted = unique.slice(0, room);
-    overflow = unique.slice(room);
+    const accepted = incoming.filter((item) => !existingIds.has(item.id));
     for (const item of accepted) {
       retainDraftAttachment(draftKey, item.id);
     }
     if (accepted.length === 0) return current;
     return { ...current, attachments: [...existing, ...accepted] };
   });
-  if (overflow.length > 0) {
-    void deleteAttachments(overflow);
-  }
 }
 
 function nextField(previous: TextField | undefined, value: string, writer: string): TextField {

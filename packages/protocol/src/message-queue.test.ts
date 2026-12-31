@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
+import { QuestionAnswerRequestSchema } from "./agent-questions.js";
 import { SessionInboundMessageSchema } from "./messages.js";
-import { QueueChangedSchema } from "./message-queue.js";
+import { QueueChangedSchema, QueueContentSchema } from "./message-queue.js";
 import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 it("requires an explicit observed turn or idle state for send now", () => {
@@ -119,4 +120,39 @@ it("validates shared image references and captured context with the generated va
     },
   };
   expect(validateWSOutboundMessage(envelope).success).toBe(true);
+});
+
+it("accepts unlimited question answer text, notes, and >12 arbitrary file attachments", () => {
+  const longText = "a".repeat(25_000);
+  const attachments = Array.from({ length: 15 }, (_, index) => ({
+    id: `upload_file_${index}`,
+    fileName: `doc-${index}.pdf`,
+    mimeType: "application/pdf",
+    size: 60 * 1024 * 1024,
+  }));
+  const parsed = QuestionAnswerRequestSchema.safeParse({
+    type: "agent.questions.answer.request",
+    agentId: "agent-1",
+    requestId: "req-1",
+    questionId: "11111111-1111-4111-8111-111111111111",
+    answer: longText,
+    note: longText,
+    source: "option",
+    attachments,
+  });
+  expect(parsed.success).toBe(true);
+
+  const longQueueText = "b".repeat(250_000);
+  const queueAttachments = Array.from({ length: 40 }, (_, index) => ({
+    id: `upload_q_${index}`,
+    kind: "file" as const,
+    fileName: `archive-${index}.zip`,
+    mimeType: "application/zip",
+    size: 60 * 1024 * 1024,
+  }));
+  const parsedQueue = QueueContentSchema.safeParse({
+    text: longQueueText,
+    attachments: queueAttachments,
+  });
+  expect(parsedQueue.success).toBe(true);
 });
