@@ -44,6 +44,7 @@ test("getMetricsSnapshot reads O(1) timeline row counts without cloning items an
     expect(getRowsSpy).not.toHaveBeenCalled();
     expect(metrics.timelineStats).toEqual({
       totalItems: 3,
+      idleItems: 3,
       maxItemsPerAgent: 3,
       closedRetainedAgents: 1,
       closedRetainedItems: 2,

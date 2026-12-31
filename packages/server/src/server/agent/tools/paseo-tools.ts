@@ -48,7 +48,6 @@ import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage } from "../agent-storage.js";
 import { reopenWorkerAfterUsageLimit } from "../usage-limit/worker-recovery.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "../agent-loading.js";
-import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   AgentArchivedError,
   WorkspaceArchivedError,
@@ -3645,19 +3644,9 @@ function createToolCatalog(
         workspaces: options.workspaceRegistry,
         projectLive: (snapshot) =>
           serializeSnapshotWithMetadata(agentStorage, snapshot, childLogger),
-        projectStored: (record) =>
-          buildStoredAgentPayload(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true })),
-          ),
+        providers: providerSnapshotManager,
+        projectStored: buildStoredAgentPayload,
         isProviderVisible: () => true,
-        // Every registered provider, enabled or not: a thread on a turned-off account stays
-        // listed and carries providerUnavailable instead of disappearing.
-        isStoredProviderAvailable: (record) =>
-          isStoredAgentProviderAvailable(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
-          ),
       });
       const agents = selectAgentListItems(
         await directory.list({ includeBackground, includeArchived }),

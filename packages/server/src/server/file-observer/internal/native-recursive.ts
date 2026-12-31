@@ -34,7 +34,6 @@ interface DirectoryEntry {
 }
 
 interface Inventory {
-  directories: Set<string>;
   entries: Map<string, DirectoryEntry>;
   files: Set<string>;
 }
@@ -68,7 +67,6 @@ class NativeRecursiveBackend implements ObservationBackend {
   // FULL_AUDIT_MAX_DIRTY_MS, 5 minutes) whose parent never got a bucket, not
   // by the size of the tracked set.
   private orphanFiles = new Set<string>();
-  private directories = new Set<string>();
   private entries = new Map<string, DirectoryEntry>();
   private readonly classifications = new Set<Promise<void>>();
   private readonly classificationQueue: Array<{
@@ -154,7 +152,6 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.watcher = null;
     this.files.clear();
     this.orphanFiles.clear();
-    this.directories.clear();
     this.entries.clear();
   }
 
@@ -171,7 +168,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       const path = resolve(this.host.root, filename.toString());
       if (this.host.isIgnored(path)) return;
       const scope = path === this.host.root ? this.host.root : dirname(path);
-      const knownDirectory = this.directories.has(path);
+      const knownDirectory = this.entries.has(path);
       this.requestChangeAudit(scope);
       if (eventType === "change") {
         this.host.metrics.nativeChangeEventCount += 1;
@@ -186,6 +183,9 @@ class NativeRecursiveBackend implements ObservationBackend {
       }
       this.classify(path, (isDirectory) => {
         if (!isDirectory) {
+          // A burst of native creates can outrun reconciliation for several minutes.
+          if (!this.files.has(path))
+            this.assertWithinLimit(this.files.size + this.entries.size + 1);
           const entry = this.entries.get(scope);
           if (entry) {
             // Remember files as soon as we announce them. A coalesced delete must
@@ -249,7 +249,7 @@ class NativeRecursiveBackend implements ObservationBackend {
         if (emitDiff) {
           await this.queueDiff(next.files, this.files, generation);
           if (!this.canCommit(generation)) return;
-          await this.queueRemovedDirectories(next.directories, this.directories, generation);
+          await this.queueRemovedDirectories(next.entries, this.entries.keys(), generation);
           if (!this.canCommit(generation)) return;
         }
         this.replaceInventory(next);
@@ -279,7 +279,6 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   private async scanTree(root: string): Promise<Inventory> {
     const files = new Set<string>();
-    const directories = new Set<string>();
     const entries = new Map<string, DirectoryEntry>();
     const pending = [root];
     let sliceStart = performance.now();
@@ -292,14 +291,14 @@ class NativeRecursiveBackend implements ObservationBackend {
         children = await readdir(directory, { withFileTypes: true });
       } catch (error) {
         if (isMissingPathError(error) && !this.host.isActive()) {
-          return { directories, entries, files };
+          return { entries, files };
         }
         if (!isMissingPathError(error) || directory === this.host.root) throw error;
         continue;
       }
-      directories.add(directory);
-      this.assertWithinLimit(files.size + directories.size);
       const entry: DirectoryEntry = { directories: new Set(), files: new Set() };
+      entries.set(directory, entry);
+      this.assertWithinLimit(files.size + entries.size);
       for (const child of children) {
         const path = join(directory, child.name);
         if (this.host.isIgnored(path)) continue;
@@ -309,7 +308,7 @@ class NativeRecursiveBackend implements ObservationBackend {
         } else {
           entry.files.add(path);
           files.add(path);
-          this.assertWithinLimit(files.size + directories.size);
+          this.assertWithinLimit(files.size + entries.size);
         }
         processedSinceYield += 1;
         if (
@@ -318,19 +317,18 @@ class NativeRecursiveBackend implements ObservationBackend {
         ) {
           processedSinceYield = 0;
           await yieldToEventLoop();
-          if (!this.host.isActive()) return { directories, entries, files };
+          if (!this.host.isActive()) return { entries, files };
           sliceStart = performance.now();
         }
       }
-      entries.set(directory, entry);
       if (performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS) {
         processedSinceYield = 0;
         await yieldToEventLoop();
-        if (!this.host.isActive()) return { directories, entries, files };
+        if (!this.host.isActive()) return { entries, files };
         sliceStart = performance.now();
       }
     }
-    return { directories, entries, files };
+    return { entries, files };
   }
 
   private async reconcileScopes(
@@ -368,7 +366,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       this.removeSubtree(directory, false);
       return;
     }
-    if (directory !== this.host.root && !this.directories.has(directory)) {
+    if (directory !== this.host.root && !this.entries.has(directory)) {
       await this.reconcileUnknownSubtree(directory, generation);
       return;
     }
@@ -402,21 +400,20 @@ class NativeRecursiveBackend implements ObservationBackend {
       if (previous.directories.has(path)) continue;
       const inventory = await this.scanTree(path);
       if (!this.canCommit(generation)) return;
-      if (!inventory.directories.has(path)) {
+      if (!inventory.entries.has(path)) {
         next.directories.delete(path);
         continue;
       }
       this.mergeInventory(inventory, true);
     }
-    this.directories.add(directory);
     this.entries.set(directory, next);
-    this.assertWithinLimit(this.files.size + this.directories.size);
+    this.assertWithinLimit(this.files.size + this.entries.size);
   }
 
   private async reconcileUnknownSubtree(directory: string, generation: number): Promise<void> {
     const inventory = await this.scanTree(directory);
     if (!this.canCommit(generation)) return;
-    if (!inventory.directories.has(directory)) {
+    if (!inventory.entries.has(directory)) {
       this.removeSubtree(directory, true);
       return;
     }
@@ -444,56 +441,79 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private async reconcileSubtree(directory: string, generation: number): Promise<void> {
-    if (!this.directories.has(directory) || this.host.isIgnored(directory)) return;
+    if (!this.entries.has(directory) || this.host.isIgnored(directory)) return;
     const inventory = await this.scanTree(directory);
     if (!this.canCommit(generation)) return;
-    const previousFiles = new Set<string>();
-    const previousDirs: string[] = [];
+    // Audits run serially. While this diff yields, native classifications can
+    // only append to these sets. Save their sizes so the older scan cannot
+    // report a later arrival as deleted.
+    const previousDirs = new Map<string, number>();
+    const orphanCount = this.orphanFiles.size;
     let sliceStart = performance.now();
     let seen = 0;
     for (const tracked of this.walkSubtree(directory)) {
-      previousDirs.push(tracked);
-      const entry = this.entries.get(tracked);
-      if (!entry) continue;
-      for (const file of entry.files) {
-        previousFiles.add(file);
-        seen += 1;
-        if (
-          seen >= RECONCILE_YIELD_CHECK_STRIDE &&
-          performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
-        ) {
-          seen = 0;
-          await yieldToEventLoop();
-          if (!this.canCommit(generation)) return;
-          sliceStart = performance.now();
-        }
+      previousDirs.set(tracked, this.entries.get(tracked)?.files.size ?? 0);
+      if (
+        ++seen >= RECONCILE_YIELD_CHECK_STRIDE &&
+        performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
+      ) {
+        seen = 0;
+        await yieldToEventLoop();
+        if (!this.canCommit(generation)) return;
+        sliceStart = performance.now();
       }
     }
-    await this.queueDiff(inventory.files, previousFiles, generation);
+    await this.queueDiff(
+      inventory.files,
+      this.filesUnder(directory, previousDirs, orphanCount),
+      generation,
+    );
     if (!this.canCommit(generation)) return;
-    await this.queueRemovedDirectories(inventory.directories, previousDirs, generation);
+    await this.queueRemovedDirectories(inventory.entries, previousDirs.keys(), generation);
     if (!this.canCommit(generation)) return;
     this.removeSubtree(directory, false);
     // removeSubtree unlinks `directory` from its own parent's directories set
     // as part of tearing down the old subtree. Mirror reconcileUnknownSubtree
     // and re-link it, guarded on the directory still existing -- it can
-    // vanish between the `this.directories.has` check above and this scan --
+    // vanish between the `this.entries.has` check above and this scan --
     // or walkSubtree can no longer reach anything under it from the root.
-    if (inventory.directories.has(directory)) {
+    if (inventory.entries.has(directory)) {
       this.entries.get(dirname(directory))?.directories.add(directory);
     }
     this.mergeInventory(inventory, false);
   }
 
+  // The root index already answers membership queries. Stream old files from
+  // the directory buckets instead of building a third set during a subtree scan.
+  private *filesUnder(
+    root: string,
+    directories: Map<string, number>,
+    orphanCount: number,
+  ): Generator<string> {
+    for (const [directory, count] of directories) {
+      const entry = this.entries.get(directory);
+      if (!entry) continue;
+      let remaining = count;
+      for (const file of entry.files) {
+        if (remaining-- === 0) break;
+        yield file;
+      }
+    }
+    for (const file of this.orphanFiles) {
+      if (orphanCount-- === 0) break;
+      if (this.host.isPathInside(root, file)) yield file;
+    }
+  }
+
   private async queueDiff(
     nextFiles: Set<string>,
-    previousFiles: Set<string>,
+    previousFiles: Iterable<string>,
     generation: number,
   ): Promise<void> {
     let sliceStart = performance.now();
     let count = 0;
     for (const path of nextFiles) {
-      if (!previousFiles.has(path)) this.host.queueEvent("create", path);
+      if (!this.files.has(path)) this.host.queueEvent("create", path);
       count += 1;
       if (
         count >= RECONCILE_YIELD_CHECK_STRIDE &&
@@ -521,7 +541,7 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private async queueRemovedDirectories(
-    next: Set<string>,
+    next: Map<string, DirectoryEntry>,
     previous: Iterable<string>,
     generation: number,
   ): Promise<void> {
@@ -546,12 +566,10 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.files = inventory.files;
     // A full scan gives every existing file a directory-index home.
     this.orphanFiles.clear();
-    this.directories = inventory.directories;
     this.entries = inventory.entries;
   }
 
   private mergeInventory(inventory: Inventory, emitCreates: boolean): void {
-    for (const directory of inventory.directories) this.directories.add(directory);
     for (const [directory, entry] of inventory.entries) this.entries.set(directory, entry);
     for (const path of inventory.files) {
       this.orphanFiles.delete(path);
@@ -559,15 +577,9 @@ class NativeRecursiveBackend implements ObservationBackend {
       this.files.add(path);
       if (emitCreates && added) this.host.queueEvent("create", path);
     }
-    this.assertWithinLimit(this.files.size + this.directories.size);
+    this.assertWithinLimit(this.files.size + this.entries.size);
   }
 
-  // Depends on the invariant that every tracked directory has an `entries`
-  // bucket, and that `this.directories` and `this.entries` are written and
-  // cleared together. A root with no bucket yields nothing here, which makes
-  // `removeSubtree` a near no-op for that root — it deletes nothing from
-  // `entries`/`directories` and only cleans up matching `orphanFiles` — so
-  // nothing enforces the invariant beyond this comment.
   private *walkSubtree(root: string): Generator<string> {
     const stack = [root];
     while (stack.length > 0) {
@@ -593,7 +605,6 @@ class NativeRecursiveBackend implements ObservationBackend {
         if (emitDeletes) this.host.queueEvent("delete", directory);
       }
       this.entries.delete(directory);
-      this.directories.delete(directory);
     }
     // Orphaned files have no directory-index home, so walkSubtree cannot
     // find them. This set is bounded by every file classified within one

@@ -1979,6 +1979,10 @@ export class VoiceAssistantWebSocketServer {
     this.agentManager.setMessageQueueControl(this.messageQueue);
     const signatures = new Map<string, string>();
     this.unsubscribeQueueEvents = this.agentManager.subscribe((event) => {
+      if (event.type === "agent_removed") {
+        signatures.delete(event.agentId);
+        return;
+      }
       if (event.type !== "agent_state") return;
       const agent = event.agent;
       const signature = JSON.stringify([
@@ -1994,7 +1998,8 @@ export class VoiceAssistantWebSocketServer {
         agent.goalState?.goal?.status,
       ]);
       if (signatures.get(agent.id) === signature) return;
-      signatures.set(agent.id, signature);
+      if (agent.lifecycle === "closed") signatures.delete(agent.id);
+      else signatures.set(agent.id, signature);
       this.messageQueue.wake(agent.id);
       // A turn boundary lets agent messages that waited for the running turn go out.
       this.agentMessages.retry(agent.id);

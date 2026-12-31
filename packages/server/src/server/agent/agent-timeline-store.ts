@@ -44,7 +44,7 @@ export class InMemoryAgentTimelineStore {
     this.states.set(agentId, {
       epoch: options?.epoch ?? randomUUID(),
       projection,
-      minSeq: projection.getRows()[0]?.seqStart ?? 0,
+      minSeq: projection.getFirstSeq(),
       nextSeq,
     });
   }
@@ -54,13 +54,11 @@ export class InMemoryAgentTimelineStore {
   }
 
   getItems(agentId: string): AgentTimelineItem[] {
-    return this.requireState(agentId)
-      .projection.getRows()
-      .map((row) => row.item);
+    return this.requireState(agentId).projection.getItems();
   }
 
   getRows(agentId: string): ProjectedTimelineRow[] {
-    return this.requireState(agentId).projection.getRows().map(cloneRow);
+    return this.requireState(agentId).projection.getRows();
   }
 
   getRowCount(agentId: string): number {
@@ -68,14 +66,7 @@ export class InMemoryAgentTimelineStore {
   }
 
   getSubmittedUserMessage(agentId: string, clientMessageId: string): AgentTimelineRow | null {
-    const row = this.requireState(agentId)
-      .projection.getRows()
-      .find(
-        (candidate) =>
-          candidate.item.type === "user_message" &&
-          candidate.item.clientMessageId === clientMessageId,
-      );
-    return row ? cloneRow(row) : null;
+    return this.requireState(agentId).projection.getSubmittedUserMessage(clientMessageId);
   }
 
   enrichSubmittedUserMessage(

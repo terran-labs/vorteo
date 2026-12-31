@@ -249,6 +249,7 @@ async function loadAgent(
   }
 
   return trackInitialization(agentId, deps, allowCreateWithoutHistory, async (pendingOptions) => {
+    const startedAt = performance.now();
     const storage = deps.agentStorage;
     const record = await (storage.readQueued?.(agentId) ?? storage.get(agentId));
     if (!record) {
@@ -278,7 +279,6 @@ async function loadAgent(
         },
         record.archivedAt ? { purpose: "history" } : undefined,
       );
-      deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from persistence");
     } else {
       // No provider handle to resume (unstarted or cross-vendor switched before its first turn):
       // restore the stored record without discarding state, forging timestamps, or skipping
@@ -297,12 +297,14 @@ async function loadAgent(
         attention: extractAttention(record),
         lastUsage: restoreStoredUsage(record),
       });
-      deps.logger.info({ agentId, provider: record.provider }, "Agent restored from stored record");
     }
 
     await deps.agentManager.hydrateTimelineFromProvider(agentId, {
       broadcast: () => pendingOptions.broadcastTimeline,
     });
+    const loadMs = Math.round(performance.now() - startedAt);
+    const message = handle ? "Agent resumed from persistence" : "Agent restored from stored record";
+    deps.logger.info({ agentId, provider: record.provider, loadMs }, message);
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   });
 }

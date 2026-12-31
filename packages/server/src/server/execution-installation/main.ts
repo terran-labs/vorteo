@@ -405,8 +405,8 @@ restartTimer.unref();
 const RELEASE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const releaseCheck = () =>
   void app.checkReleases().catch((error) => logger.warn({ err: error }, "Update check failed"));
-setTimeout(releaseCheck, 60_000).unref();
-setInterval(releaseCheck, RELEASE_CHECK_INTERVAL_MS).unref();
+const initialReleaseCheck = setTimeout(releaseCheck, 60_000).unref();
+const releaseCheckTimer = setInterval(releaseCheck, RELEASE_CHECK_INTERVAL_MS).unref();
 const server = app.listen(config.listenPort, "127.0.0.1", () =>
   logger.info("Installation coordinator ready"),
 );
@@ -437,6 +437,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     clearInterval(restartTimer);
     clearInterval(claudeSetupTimer);
     clearInterval(providerSecretsTimer);
+    clearInterval(projectSyncTimer);
+    clearTimeout(initialReleaseCheck);
+    clearInterval(releaseCheckTimer);
     if (claudeOAuthTimer) clearInterval(claudeOAuthTimer);
     if (codexSignInTimer) clearInterval(codexSignInTimer);
     void claudeSetup.dispose();
