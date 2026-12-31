@@ -84,12 +84,21 @@ export function retrySidebarSync(options?: { invalidate?: () => Promise<unknown>
   let run: Promise<void> | null = null;
   run = (async () => {
     try {
+      const store = getHostRuntimeStore();
       if (serverId) {
-        const store = getHostRuntimeStore();
         const snapshot = store.getSnapshot(serverId);
         if (!snapshot?.client || snapshot.connectionStatus !== "online") {
           await store.reconnectHost(serverId);
         }
+      } else if (typeof store.getHosts === "function") {
+        const offlineIds = store
+          .getHosts()
+          .map((host) => host.serverId)
+          .filter((id) => {
+            const snapshot = store.getSnapshot(id);
+            return !snapshot?.client || snapshot.connectionStatus !== "online";
+          });
+        await Promise.all(offlineIds.map((id) => store.reconnectHost(id)));
       }
       if (activeSidebarSync) {
         await activeSidebarSync.refresh();

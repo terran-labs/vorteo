@@ -7,6 +7,13 @@ import type { SidebarSyncStatus } from "./sync";
  */
 export const OFFLINE_DISCONNECT_GRACE_MS = 2500;
 
+/**
+ * Longer delay before surfacing an offline icon when the app opens while the Host is already
+ * unreachable and the device itself is online: stays silent throughout normal initial loading,
+ * but still alerts the owner if a real Host outage persists past initial boot.
+ */
+export const OFFLINE_INITIAL_LOAD_GRACE_MS = 12_000;
+
 export interface OfflineIndicatorInput {
   demo: boolean;
   deviceOffline: boolean;
@@ -15,7 +22,7 @@ export interface OfflineIndicatorInput {
   retrying: boolean;
   /** True once the interface has completed initial load (synced sidebar state or hydrated a host). */
   hasCompletedInitialLoad: boolean;
-  /** Live connection status of the sidebar authority host, when known. */
+  /** Live connection status of the sidebar authority host (or aggregate configured hosts), when known. */
   hostConnectionStatus?: HostRuntimeConnectionStatus;
 }
 
@@ -27,17 +34,22 @@ export interface OfflineIndicatorCopy {
 }
 
 export interface OfflineIndicatorCondition {
-  /** True when the indicator should appear once any disconnect grace period settles. */
+  /** True when the indicator should appear once `graceMs` elapses. */
   active: boolean;
-  /** True when the indicator should appear immediately without waiting for the grace period. */
-  immediate: boolean;
+  /** Delay in milliseconds before showing (0 = immediate). */
+  graceMs: number;
   copy: OfflineIndicatorCopy | null;
 }
 
 const DISCONNECTED_ERROR = "Sidebar host is disconnected";
 
-function isHostUnavailable(status?: HostRuntimeConnectionStatus): boolean {
-  return status === "offline" || status === "error";
+/**
+ * True when a configured host is actively not connected (`connecting`, `offline`, or `error`).
+ * Including `connecting` keeps the grace timer monotonic while the runtime retries an outage
+ * instead of resetting the timer each time a reconnect attempt starts.
+ */
+export function isHostNotOnlineStatus(status?: HostRuntimeConnectionStatus): boolean {
+  return status === "connecting" || status === "offline" || status === "error";
 }
 
 function buildRetryingCopy(deviceOffline: boolean, disconnected: boolean): OfflineIndicatorCopy {
@@ -91,28 +103,30 @@ function buildPendingCopy(syncError: string | undefined): OfflineIndicatorCopy {
 }
 
 /**
- * Decides whether the compact offline cloud indicator should be active, whether it bypasses the
- * disconnect grace period, and what tooltip/accessibility copy it displays.
+ * Decides whether the compact offline cloud indicator should be active, how long it waits before
+ * surfacing (`graceMs`), and what tooltip/accessibility copy it displays.
  *
- * Initial-load suppression rule: never surface the indicator during the initial load sequence
- * unless the device itself is genuinely offline (`navigator.onLine === false`) or the user has
- * explicitly triggered a retry. Once the interface has completed initial load, surface it when
- * sidebar sync enters `pending` or the sidebar host drops to `offline` / `error`.
+ * - Device genuinely offline (`navigator.onLine === false`) or user retry: immediate (`0 ms`).
+ * - Post-load outage (`hasCompletedInitialLoad === true`): short grace (`2500 ms`) to absorb quick
+ *   foreground-resume reconnects while staying monotonic across reconnect retries.
+ * - Initial-load outage (`hasCompletedInitialLoad === false`, host not yet `online` or sync
+ *   `pending`): longer grace (`12000 ms`) so normal initial loading stays completely silent while
+ *   a persistent Host outage still alerts the owner instead of showing stale cache forever.
  */
 export function resolveOfflineIndicatorCondition(
   input: OfflineIndicatorInput,
 ): OfflineIndicatorCondition {
   if (input.demo) {
-    return { active: false, immediate: false, copy: null };
+    return { active: false, graceMs: 0, copy: null };
   }
 
-  const disconnected =
-    input.syncError === DISCONNECTED_ERROR || isHostUnavailable(input.hostConnectionStatus);
+  const hostNotOnline = isHostNotOnlineStatus(input.hostConnectionStatus);
+  const disconnected = input.syncError === DISCONNECTED_ERROR || hostNotOnline;
 
   if (input.retrying) {
     return {
       active: true,
-      immediate: true,
+      graceMs: 0,
       copy: buildRetryingCopy(input.deviceOffline, disconnected),
     };
   }
@@ -120,7 +134,7 @@ export function resolveOfflineIndicatorCondition(
   if (input.deviceOffline) {
     return {
       active: true,
-      immediate: true,
+      graceMs: 0,
       copy: {
         busy: false,
         title: "You are offline",
@@ -130,32 +144,34 @@ export function resolveOfflineIndicatorCondition(
     };
   }
 
-  if (!input.hasCompletedInitialLoad) {
-    return { active: false, immediate: false, copy: null };
-  }
+  const graceMs = input.hasCompletedInitialLoad
+    ? OFFLINE_DISCONNECT_GRACE_MS
+    : OFFLINE_INITIAL_LOAD_GRACE_MS;
 
   if (input.syncStatus === "pending") {
     return {
       active: true,
-      immediate: false,
+      graceMs,
       copy: buildPendingCopy(input.syncError),
     };
   }
 
-  if (isHostUnavailable(input.hostConnectionStatus)) {
+  if (hostNotOnline) {
     return {
       active: true,
-      immediate: false,
+      graceMs,
       copy: {
         busy: false,
         title: "Host unavailable",
-        description: "Connection lost. Tap to retry.",
+        description: input.hasCompletedInitialLoad
+          ? "Connection lost. Tap to retry."
+          : "Unable to reach host. Tap to retry.",
         testID: "sidebar-sync-error",
       },
     };
   }
 
-  return { active: false, immediate: false, copy: null };
+  return { active: false, graceMs: 0, copy: null };
 }
 
 export function readDeviceOffline(): boolean {

@@ -17,13 +17,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { isWeb } from "@/constants/platform";
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
-import { getHostRuntimeStore, type HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHosts,
+  type HostRuntimeConnectionStatus,
+} from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
-  OFFLINE_DISCONNECT_GRACE_MS,
+  isHostNotOnlineStatus,
   readDeviceOffline,
   resolveOfflineIndicatorCondition,
   subscribeDeviceOffline,
@@ -58,20 +62,50 @@ function useDeviceOffline(): boolean {
   return useSyncExternalStore(subscribeDeviceOffline, readDeviceOffline, () => false);
 }
 
+function readEffectiveHostConnectionStatus(
+  store: ReturnType<typeof getHostRuntimeStore>,
+  serverId: string | undefined,
+  configuredServerIds: readonly string[],
+): HostRuntimeConnectionStatus | undefined {
+  if (serverId) return store.getSnapshot(serverId)?.connectionStatus;
+  if (configuredServerIds.length === 0) return undefined;
+  let sawOffline = false;
+  let sawError = false;
+  for (const id of configuredServerIds) {
+    const status = store.getSnapshot(id)?.connectionStatus;
+    if (!isHostNotOnlineStatus(status)) return status;
+    if (status === "error") sawError = true;
+    else if (status === "offline") sawOffline = true;
+  }
+  if (sawError) return "error";
+  return sawOffline ? "offline" : "connecting";
+}
+
 function useAuthorityHostConnectionStatus(
   serverId: string | undefined,
 ): HostRuntimeConnectionStatus | undefined {
   const store = getHostRuntimeStore();
+  const hosts = useHosts();
+  const configuredServerIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (!serverId || typeof store.subscribe !== "function") return NOOP;
-      return store.subscribe(serverId, onStoreChange);
+      if (serverId) {
+        if (typeof store.subscribe !== "function") return NOOP;
+        return store.subscribe(serverId, onStoreChange);
+      }
+      if (configuredServerIds.length === 0) return NOOP;
+      if (typeof store.subscribeAll === "function") return store.subscribeAll(onStoreChange);
+      if (typeof store.subscribe !== "function") return NOOP;
+      const unsubscribers = configuredServerIds.map((id) => store.subscribe(id, onStoreChange));
+      return () => {
+        for (const unsubscribe of unsubscribers) unsubscribe();
+      };
     },
-    [serverId, store],
+    [configuredServerIds, serverId, store],
   );
   const read = useCallback(
-    () => (serverId ? store.getSnapshot(serverId)?.connectionStatus : undefined),
-    [serverId, store],
+    () => readEffectiveHostConnectionStatus(store, serverId, configuredServerIds),
+    [configuredServerIds, serverId, store],
   );
   return useSyncExternalStore(subscribe, read, read);
 }
@@ -88,15 +122,15 @@ function useHasHydratedHost(serverId: string | undefined): boolean {
   });
 }
 
-function computeGraceRemainingMs(active: boolean, immediate: boolean): number {
+function computeGraceRemainingMs(active: boolean, graceMs: number): number {
   if (!active) {
     offlineConditionSinceMs = null;
     return 0;
   }
-  if (immediate) return 0;
+  if (graceMs <= 0) return 0;
   const now = Date.now();
   if (offlineConditionSinceMs === null) offlineConditionSinceMs = now;
-  return Math.max(0, OFFLINE_DISCONNECT_GRACE_MS - (now - offlineConditionSinceMs));
+  return Math.max(0, graceMs - (now - offlineConditionSinceMs));
 }
 
 export interface OfflineIndicatorState {
@@ -144,7 +178,7 @@ export function useOfflineIndicator(): OfflineIndicatorState | null {
     ],
   );
 
-  const initialRemaining = computeGraceRemainingMs(condition.active, condition.immediate);
+  const initialRemaining = computeGraceRemainingMs(condition.active, condition.graceMs);
   const [settled, setSettled] = useState(() => condition.active && initialRemaining === 0);
 
   useEffect(() => {
@@ -153,7 +187,7 @@ export function useOfflineIndicator(): OfflineIndicatorState | null {
       setSettled(false);
       return;
     }
-    const remaining = computeGraceRemainingMs(condition.active, condition.immediate);
+    const remaining = computeGraceRemainingMs(condition.active, condition.graceMs);
     if (remaining === 0) {
       setSettled(true);
       return;
@@ -163,7 +197,7 @@ export function useOfflineIndicator(): OfflineIndicatorState | null {
       setSettled(true);
     }, remaining);
     return () => clearTimeout(timer);
-  }, [condition.active, condition.immediate]);
+  }, [condition.active, condition.graceMs]);
 
   const retry = useCallback(() => {
     void retrySidebarSync({
@@ -172,7 +206,7 @@ export function useOfflineIndicator(): OfflineIndicatorState | null {
   }, [queries]);
 
   if (!condition.active || !condition.copy) return null;
-  if (!condition.immediate && !settled) return null;
+  if (condition.graceMs > 0 && !settled) return null;
 
   return { copy: condition.copy, retry };
 }

@@ -3,7 +3,10 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { OFFLINE_DISCONNECT_GRACE_MS } from "./offline-indicator-model";
+import {
+  OFFLINE_DISCONNECT_GRACE_MS,
+  OFFLINE_INITIAL_LOAD_GRACE_MS,
+} from "./offline-indicator-model";
 import { SidebarSurfaceVisibleProvider } from "./sidebar-surface-visibility";
 import {
   SidebarOfflineHeaderFallback,
@@ -157,7 +160,7 @@ function renderNotice(compact = false) {
   });
 }
 
-it("stays hidden during initial load while online, then appears immediately if the device goes offline", () => {
+it("stays hidden during initial load while online, appears immediately if the device goes offline, and surfaces after the prolonged initial-outage grace if the host remains unreachable", () => {
   useSidebarSyncStatus.setState({
     status: "pending",
     error: "Sidebar host is disconnected",
@@ -166,11 +169,13 @@ it("stays hidden during initial load while online, then appears immediately if t
   });
 
   renderNotice();
+  // Normal initial load window stays silent well past the post-load disconnect grace.
   act(() => {
     vi.advanceTimersByTime(OFFLINE_DISCONNECT_GRACE_MS + 500);
   });
   expect(container.querySelector('[data-testid="sidebar-sync-error"]')).toBeNull();
 
+  // Genuine device offline appears immediately without waiting for the initial-outage timer.
   act(() => {
     setNavigatorOnline(false);
     window.dispatchEvent(new Event("offline"));
@@ -185,11 +190,22 @@ it("stays hidden during initial load while online, then appears immediately if t
     "You are offline",
   );
 
+  // Returning online while still inside the initial-load grace hides it again until the 12s limit elapses.
   act(() => {
     setNavigatorOnline(true);
     window.dispatchEvent(new Event("online"));
   });
   expect(container.querySelector('[data-testid="sidebar-sync-error"]')).toBeNull();
+
+  // If the Host stays unreachable past the initial-outage limit, the offline icon surfaces.
+  act(() => {
+    vi.advanceTimersByTime(OFFLINE_INITIAL_LOAD_GRACE_MS);
+  });
+  const prolongedButton = container.querySelector(
+    '[data-testid="sidebar-sync-error"]',
+  ) as HTMLElement | null;
+  expect(prolongedButton).not.toBeNull();
+  expect(prolongedButton?.getAttribute("aria-label")).toContain("Host unavailable");
 });
 
 it("waits for the disconnect grace period after load, shows a compact icon with tooltip, coalesces double-taps, and settles on failure", async () => {

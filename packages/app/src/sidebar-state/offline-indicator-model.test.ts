@@ -1,19 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { resolveOfflineIndicatorCondition } from "./offline-indicator-model";
+import {
+  OFFLINE_DISCONNECT_GRACE_MS,
+  OFFLINE_INITIAL_LOAD_GRACE_MS,
+  resolveOfflineIndicatorCondition,
+} from "./offline-indicator-model";
 
 describe("resolveOfflineIndicatorCondition", () => {
-  it("suppresses offline notices during initial load when the device is online", () => {
+  it("uses the longer initial-outage grace while initial load is connecting or offline, and stays inactive once idle or online", () => {
     expect(
       resolveOfflineIndicatorCondition({
         demo: false,
         deviceOffline: false,
-        syncStatus: "pending",
-        syncError: "Sidebar host is disconnected",
+        syncStatus: "loading",
         retrying: false,
         hasCompletedInitialLoad: false,
-        hostConnectionStatus: "offline",
+        hostConnectionStatus: "idle",
       }),
-    ).toEqual({ active: false, immediate: false, copy: null });
+    ).toEqual({ active: false, graceMs: 0, copy: null });
 
     expect(
       resolveOfflineIndicatorCondition({
@@ -24,7 +27,57 @@ describe("resolveOfflineIndicatorCondition", () => {
         hasCompletedInitialLoad: false,
         hostConnectionStatus: "connecting",
       }),
-    ).toEqual({ active: false, immediate: false, copy: null });
+    ).toEqual({
+      active: true,
+      graceMs: OFFLINE_INITIAL_LOAD_GRACE_MS,
+      copy: {
+        busy: false,
+        title: "Host unavailable",
+        description: "Unable to reach host. Tap to retry.",
+        testID: "sidebar-sync-error",
+      },
+    });
+
+    expect(
+      resolveOfflineIndicatorCondition({
+        demo: false,
+        deviceOffline: false,
+        syncStatus: "local",
+        retrying: false,
+        hasCompletedInitialLoad: false,
+        hostConnectionStatus: "offline",
+      }),
+    ).toEqual({
+      active: true,
+      graceMs: OFFLINE_INITIAL_LOAD_GRACE_MS,
+      copy: {
+        busy: false,
+        title: "Host unavailable",
+        description: "Unable to reach host. Tap to retry.",
+        testID: "sidebar-sync-error",
+      },
+    });
+
+    expect(
+      resolveOfflineIndicatorCondition({
+        demo: false,
+        deviceOffline: false,
+        syncStatus: "pending",
+        syncError: "Sidebar host is disconnected",
+        retrying: false,
+        hasCompletedInitialLoad: false,
+        hostConnectionStatus: "offline",
+      }),
+    ).toEqual({
+      active: true,
+      graceMs: OFFLINE_INITIAL_LOAD_GRACE_MS,
+      copy: {
+        busy: false,
+        title: "Host unavailable",
+        description: "Sidebar sync paused. Tap to retry.",
+        testID: "sidebar-sync-error",
+      },
+    });
   });
 
   it("surfaces immediately during initial load when the device itself is offline", () => {
@@ -39,7 +92,7 @@ describe("resolveOfflineIndicatorCondition", () => {
       }),
     ).toEqual({
       active: true,
-      immediate: true,
+      graceMs: 0,
       copy: {
         busy: false,
         title: "You are offline",
@@ -49,7 +102,7 @@ describe("resolveOfflineIndicatorCondition", () => {
     });
   });
 
-  it("surfaces with a grace delay when the host becomes unreachable after initial load", () => {
+  it("surfaces with the shorter disconnect grace when the host becomes unreachable after initial load", () => {
     expect(
       resolveOfflineIndicatorCondition({
         demo: false,
@@ -62,7 +115,7 @@ describe("resolveOfflineIndicatorCondition", () => {
       }),
     ).toEqual({
       active: true,
-      immediate: false,
+      graceMs: OFFLINE_DISCONNECT_GRACE_MS,
       copy: {
         busy: false,
         title: "Host unavailable",
@@ -82,7 +135,7 @@ describe("resolveOfflineIndicatorCondition", () => {
       }),
     ).toEqual({
       active: true,
-      immediate: false,
+      graceMs: OFFLINE_DISCONNECT_GRACE_MS,
       copy: {
         busy: false,
         title: "Host unavailable",
@@ -105,7 +158,7 @@ describe("resolveOfflineIndicatorCondition", () => {
       }),
     ).toEqual({
       active: true,
-      immediate: false,
+      graceMs: OFFLINE_DISCONNECT_GRACE_MS,
       copy: {
         busy: false,
         title: "Sidebar sync paused",
@@ -123,7 +176,7 @@ describe("resolveOfflineIndicatorCondition", () => {
         hasCompletedInitialLoad: true,
         hostConnectionStatus: "online",
       }),
-    ).toEqual({ active: false, immediate: false, copy: null });
+    ).toEqual({ active: false, graceMs: 0, copy: null });
   });
 
   it("shows retrying feedback immediately and never renders in demo mode", () => {
@@ -139,7 +192,7 @@ describe("resolveOfflineIndicatorCondition", () => {
       }),
     ).toEqual({
       active: true,
-      immediate: true,
+      graceMs: 0,
       copy: {
         busy: true,
         title: "Reconnecting to host…",
@@ -158,6 +211,6 @@ describe("resolveOfflineIndicatorCondition", () => {
         hasCompletedInitialLoad: true,
         hostConnectionStatus: "offline",
       }),
-    ).toEqual({ active: false, immediate: false, copy: null });
+    ).toEqual({ active: false, graceMs: 0, copy: null });
   });
 });
