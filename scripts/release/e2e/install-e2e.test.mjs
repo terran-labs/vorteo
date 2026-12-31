@@ -21,6 +21,7 @@ for (const tag of [
   "release-26.11.206",
   "release-26.12.1301",
   "release-26.12.2900",
+  "release-26.12.3001",
 ]) {
   for (const [scenario, expected] of [
     ["full", implicit],
