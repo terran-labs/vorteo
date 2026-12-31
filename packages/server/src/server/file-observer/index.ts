@@ -14,6 +14,8 @@ export interface FileChange {
 
 export interface FileObserverOptions {
   ignore?: string[];
+  /** Cancels the initial inventory only. Use unsubscribe after setup succeeds. */
+  startupSignal?: AbortSignal;
 }
 
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;
@@ -91,7 +93,7 @@ class FileObserverService implements FileObserver {
   async subscribe(
     directory: string,
     callback: FileObserverCallback,
-    options: FileObserverOptions = {},
+    { startupSignal, ...options }: FileObserverOptions = {},
   ): Promise<FileObserverSubscription> {
     if (this.state.status === "closed") throw new Error("File observer is closed");
     const state = this.state;
@@ -105,7 +107,7 @@ class FileObserverService implements FileObserver {
       createBackend: this.createBackend,
       onClosed: () => state.observations.delete(observation),
     });
-    await observation.start();
+    await observation.start(startupSignal);
     if (this.closePromise) {
       await observation.close();
       throw new Error("File observer is closed");
