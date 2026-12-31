@@ -1,5 +1,17 @@
 # Vorteo changelog
 
+## 26.12.3001 - 2026-12-30
+
+### Maintenance
+
+- The test for a closed thread whose history is released during a graph run's check now releases it at that exact moment. Before, it passed without the fix.
+
+### Fixes
+
+- A graph run no longer fails when the history of a closed thread is released from memory just as the run checks whether the thread already has a message.
+- An answer given while Claude is compacting its conversation, or while an earlier answer is still being handed over, now joins the running turn as soon as it can. Before, the hand-over was tried only once, so such an answer waited for the whole turn to end, sometimes more than ten minutes.
+- Threads in a folder are no longer indented twice on themes that draw their own thread lines.
+
 ## 26.12.3000 - 2026-12-30
 
 ### Improvements
