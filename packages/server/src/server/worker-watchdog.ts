@@ -19,23 +19,34 @@ let reported = false;
 let recording = false;
 let remaining = 3;
 
-function serverFrames(sites) {
+// Workspace symlinks resolve to packages/<name> in both source and releases.
+// Only infer a release root from a known server layout.
+const releaseRoot = workerData.serverRoot.match(/^(.*\/)packages\/server\/(?:dist\/server|src)\/$/)?.[1];
+const workspaceFile = /^packages\/(?:app|cli|client|desktop|expo-two-way-audio|highlight|nova-bridge|plugin|protocol|relay|server|website)\/(?:dist|src|build)\//;
+function summarizeStack(sites) {
   const frames = [];
+  let dependencies = 0;
+  let node = 0;
   for (const { scriptName, functionName, lineNumber } of sites) {
-    if (!scriptName.startsWith(workerData.serverRoot)) continue;
-    const file = scriptName.slice(workerData.serverRoot.length);
-    if (!/^(?:[\w-]+\/)*[\w.-]+\.[cm]?[jt]s$/.test(file) || file.includes("node_modules/")) continue;
+    if (!scriptName) continue;
+    if (scriptName.startsWith("node:")) { node++; continue; }
+    const root = releaseRoot ?? workerData.serverRoot;
+    const local = scriptName.startsWith(root);
+    const file = local ? scriptName.slice(root.length) : scriptName;
+    if (/(^|\/)node_modules\//.test(file)) { dependencies++; continue; }
+    if (!local || (releaseRoot && !workspaceFile.test(file))) continue;
+    if (!/^(?:[\w-]+\/)*[\w.-]+\.[cm]?[jt]s$/.test(file)) continue;
     if (!Number.isSafeInteger(lineNumber) || lineNumber < 1) continue;
     const name = /^[a-zA-Z_$][\w$]{0,79}$/.test(functionName) ? functionName : null;
     frames.push({ file, name, line: lineNumber });
     if (frames.length === 12) break;
   }
-  return frames;
+  return frames.length ? { frames } : { frames, frameCounts: { total: sites.length, dependencies, node } };
 }
 
 async function captureStall(time, stalledMs) {
   let session, timer;
-  let frames = [];
+  let stack = { frames: [], capture: "unavailable" };
   try {
     // The inspector stays unloaded during normal operation. Never pause the
     // isolate or open a port. A regexp can defer this interrupt until it exits,
@@ -51,7 +62,8 @@ async function captureStall(time, stalledMs) {
       }),
       new Promise(resolve => { timer = setTimeout(resolve, 240_000); }),
     ]);
-    if (Array.isArray(reply?.result?.value)) frames = serverFrames(reply.result.value);
+    if (!reply) stack.capture = "timeout";
+    else if (Array.isArray(reply.result?.value)) stack = summarizeStack(reply.result.value);
   } catch {
     // Inspector errors may contain source text. Only write allowlisted fields.
   } finally {
@@ -60,7 +72,7 @@ async function captureStall(time, stalledMs) {
   }
   const entry = {
     level: 40, time, pid: process.pid, module: "worker-watchdog",
-    reason: "main_thread_stall", stalledMs, captureMs: Date.now() - time, frames,
+    reason: "main_thread_stall", stalledMs, captureMs: Date.now() - time, ...stack,
     msg: "Worker main thread stopped responding",
   };
   await require("node:fs/promises").appendFile(workerData.logPath, JSON.stringify(entry) + "\n");
@@ -168,7 +180,7 @@ export function startWorkerWatchdog(options: WorkerWatchdogOptions): WorkerWatch
       deadline: shared,
       pulse,
       stallMs,
-      serverRoot: new URL("./", import.meta.url).href,
+      serverRoot: new URL("../", import.meta.url).href,
       supervisorPid: options.supervisorPid,
       logPath: options.logPath,
       supervisorLossGraceMs: options.supervisorLossGraceMs,
