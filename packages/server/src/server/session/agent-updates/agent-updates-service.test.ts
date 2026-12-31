@@ -594,12 +594,10 @@ describe("bootstrap buffering", () => {
     );
     await h.service.forwardLiveAgent(h.managed("fresh"));
 
-    h.service.flushBootstrapped("sub", {
-      snapshotUpdatedAtByAgentId: new Map([
-        ["stale", Date.parse("2026-03-02T00:00:00.000Z")], // snapshot newer → drop
-        ["fresh", Date.parse("2026-03-02T00:00:00.000Z")], // update newer → keep
-      ]),
-    });
+    h.service.flushBootstrapped("sub", [
+      { agent: { id: "stale", updatedAt: "2026-03-02T00:00:00.000Z" } },
+      { agent: { id: "fresh", updatedAt: "2026-03-02T00:00:00.000Z" } },
+    ]);
 
     expect(h.agentUpdates()).toEqual([
       { kind: "upsert", agent: expect.objectContaining({ id: "fresh" }), project: makeProject() },
@@ -619,11 +617,9 @@ describe("bootstrap buffering", () => {
     );
 
     await h.service.forwardLiveAgent(h.managed("equal-revision"));
-    h.service.flushBootstrapped("sub", {
-      snapshotUpdatedAtByAgentId: new Map([
-        ["equal-revision", Date.parse("2026-03-02T00:00:00.000Z")],
-      ]),
-    });
+    h.service.flushBootstrapped("sub", [
+      { agent: { id: "equal-revision", updatedAt: "2026-03-02T00:00:00.000Z" } },
+    ]);
 
     expect(h.agentUpdates()).toEqual([
       {
@@ -641,9 +637,9 @@ describe("bootstrap buffering", () => {
     await h.service.removeAgent("a");
     expect(h.agentUpdates()).toEqual([]); // buffered
 
-    h.service.flushBootstrapped("sub", {
-      snapshotUpdatedAtByAgentId: new Map([["a", Date.parse("2030-01-01T00:00:00.000Z")]]),
-    });
+    h.service.flushBootstrapped("sub", [
+      { agent: { id: "a", updatedAt: "2030-01-01T00:00:00.000Z" } },
+    ]);
     expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
   });
 

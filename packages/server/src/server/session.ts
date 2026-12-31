@@ -11942,24 +11942,14 @@ export class Session {
               source: this.delivery.currentSource,
               list: (only) => this.listFetchAgentsEntries(request, only),
             });
-      const payload =
-        request.projection === "summary"
-          ? {
-              ...rawPayload,
-              entries: rawPayload.entries.map((entry) => ({
-                ...entry,
-                agent: projectAgentSnapshotSummary(entry.agent, {
-                  waitingAnswers: this.supports(CLIENT_CAPS.waitingQuestionAnswers),
-                }),
-              })),
-            }
-          : rawPayload;
-      const snapshotUpdatedAtByAgentId = new Map<string, number>();
-      for (const entry of payload.entries) {
-        const parsedUpdatedAt = Date.parse(entry.agent.updatedAt);
-        if (!Number.isNaN(parsedUpdatedAt)) {
-          snapshotUpdatedAtByAgentId.set(entry.agent.id, parsedUpdatedAt);
+      let payload = rawPayload;
+      if (request.projection === "summary") {
+        const options = { waitingAnswers: this.supports(CLIENT_CAPS.waitingQuestionAnswers) };
+        const entries: FetchAgentsResponseEntry[] = [];
+        for (const entry of rawPayload.entries) {
+          entries.push({ ...entry, agent: projectAgentSnapshotSummary(entry.agent, options) });
         }
+        payload = { ...rawPayload, entries };
       }
 
       this.emit({
@@ -11972,7 +11962,7 @@ export class Session {
       });
 
       if (subscriptionId) {
-        this.agentUpdates.flushBootstrapped(owner!.id, { snapshotUpdatedAtByAgentId });
+        this.agentUpdates.flushBootstrapped(owner!.id, payload.entries);
       }
     } catch (error) {
       if (subscriptionId) {
