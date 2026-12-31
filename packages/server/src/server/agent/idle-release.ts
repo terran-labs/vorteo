@@ -88,6 +88,7 @@ export function startIdleSessionRelease(options: IdleSessionReleaseOptions): Idl
 
   async function runOnce(): Promise<string[]> {
     const released: string[] = [];
+    const earlyReleases: { agentId: string; rows: number }[] = [];
     const candidates = dueAgents(now());
     let retained = candidates.reduce((sum, candidate) => sum + candidate.rows, 0);
     for (const { id: agentId, expected, idleFor, rows } of candidates) {
@@ -97,13 +98,14 @@ export function startIdleSessionRelease(options: IdleSessionReleaseOptions): Idl
         retained -= rows;
         observations.delete(agentId);
         released.push(agentId);
+        if (idleFor < idleMs) earlyReleases.push({ agentId, rows });
       } catch (error) {
         options.logger.warn({ err: error, agentId }, "Could not release an idle agent session");
       }
     }
     if (released.length)
       options.logger.info(
-        { count: released.length, agentIds: released },
+        { count: released.length, agentIds: released, earlyReleases },
         "Released idle agent sessions; they reopen on demand",
       );
     return released;

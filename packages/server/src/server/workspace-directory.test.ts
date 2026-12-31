@@ -826,7 +826,7 @@ test("prompt recency reads archived records without projecting agents or exposin
       projectLive: unexpectedProjection,
       projectStored: unexpectedProjection,
       isProviderVisible: () => false,
-      isStoredProviderAvailable: () => false,
+      providers: { listRegisteredProviderIds: () => [] },
     });
     expect(await directory.workspaceLastUserMessageTimes()).toEqual(
       new Map([["w", "2026-03-04T00:00:00.000Z"]]),
@@ -1035,7 +1035,7 @@ test("AgentDirectory.list excludes unarchived agents inside archived workspaces 
           pendingPermissions: [],
         }) as AgentSnapshotPayload,
       isProviderVisible: () => true,
-      isStoredProviderAvailable: () => true,
+      providers: { listRegisteredProviderIds: () => ["codex"] },
     });
 
     const activeList = await directory.list();

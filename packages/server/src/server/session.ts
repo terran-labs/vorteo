@@ -1801,13 +1801,9 @@ export class Session {
       storage: this.agentStorage,
       workspaces: this.workspaceRegistry,
       projectLive: (agent) => this.buildAgentPayload(agent),
-      projectStored: (record) => this.buildStoredAgentPayload(record),
+      providers: providerSnapshotManager,
+      projectStored: (record, enabled) => this.buildStoredAgentPayload(record, enabled),
       isProviderVisible: (provider) => this.isProviderVisibleToClient(provider),
-      isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(
-          record,
-          new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-        ),
     });
     this.novaBridgeListing = new NovaBridgeListing(this.clientId);
     this.agentUpdates = createAgentUpdatesService({
@@ -14204,6 +14200,7 @@ export class Session {
       agentId,
       retryHistory,
       readSaved: async (saved, registeredProviders, polling) => {
+        const startedAt = performance.now();
         const agentPayload = includeAgent
           ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
           : null;
@@ -14214,6 +14211,14 @@ export class Session {
           savedSource.loadLegacyRows,
           { useRetainedTimeline: savedSource.useRetainedTimeline },
         );
+        // An owner opening history can read the transcript without a provider resume.
+        if (!polling && options.direction !== "before") {
+          const loadMs = Math.round(performance.now() - startedAt);
+          this.sessionLogger.info(
+            { agentId, loadMs, retained: savedSource.useRetainedTimeline },
+            "Owner read saved timeline",
+          );
+        }
         return { agentPayload, provider: saved.provider, fetchedControlTimeline };
       },
       readLive: async (agent) => ({

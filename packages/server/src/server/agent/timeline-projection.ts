@@ -406,6 +406,25 @@ export class TimelineProjection {
     return this.rows.map((row) => ({ ...row }));
   }
 
+  getFirstSeq(): number {
+    return this.rows[0]?.seqStart ?? 0;
+  }
+
+  getItems(): AgentTimelineItem[] {
+    return this.rows.map((row) => row.item);
+  }
+
+  private submittedUserMessageIndex(clientMessageId: string): number {
+    return this.rows.findIndex(
+      (row) => row.item.type === "user_message" && row.item.clientMessageId === clientMessageId,
+    );
+  }
+
+  getSubmittedUserMessage(clientMessageId: string): ProjectedTimelineRow | null {
+    const row = this.rows[this.submittedUserMessageIndex(clientMessageId)];
+    return row ? { ...row } : null;
+  }
+
   getRowCount(): number {
     return this.rows.length;
   }
@@ -547,9 +566,7 @@ export class TimelineProjection {
     clientMessageId: string,
     providerMessageId: string,
   ): ProjectedTimelineRow | null {
-    const index = this.rows.findIndex(
-      (row) => row.item.type === "user_message" && row.item.clientMessageId === clientMessageId,
-    );
+    const index = this.submittedUserMessageIndex(clientMessageId);
     if (index < 0) return null;
     this.rows[index] = { ...this.rows[index], providerMessageId };
     return { ...this.rows[index] };
