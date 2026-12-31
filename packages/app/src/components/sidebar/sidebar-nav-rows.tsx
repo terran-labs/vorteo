@@ -18,6 +18,7 @@ import {
   questionsDefaultExpandHoverStyle,
   useCollapsedGridCards,
   type CollapsedGridCardEntry,
+  type CollapsedGridCardKind,
 } from "@/components/sidebar/global-card-shell";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import {
@@ -88,9 +89,12 @@ const PAGE_ROWS: Record<SidebarPageId, ComponentType<SidebarNavRowProps>> = {
   schedules: SchedulesPageRow,
 };
 
+const QUESTIONS_GRID_KINDS: readonly CollapsedGridCardKind[] = ["globalQuestions"];
+const TRAILING_GRID_KINDS: readonly CollapsedGridCardKind[] = ["globalPreviews", "globalPinned"];
+
 /**
- * Any configured plugin header items as rows, then the global dashboard, history, schedules,
- * unified Graphs + Factories, build queue, and collapsed Pinned/Questions links as a grid.
+ * Any configured plugin header items as rows, then the top sidebar links in order:
+ * Dashboard, Questions, Graphs, Schedules, (History if enabled), Build queue, Previews, Pinned.
  */
 export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
@@ -121,14 +125,20 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
     const Row = PAGE_ROWS[page];
     return <Row key={page} onBeforeNavigate={onBeforeNavigate} />;
   });
+  const hasDashboard = pages.includes("dashboard");
+  const hasSchedules = pages.includes("schedules");
+  const hasHistory = pages.includes("history");
   const links = docked ? (
     pageLinks
   ) : (
     <SidebarPageGrid>
-      {pageLinks}
+      {hasDashboard ? <DashboardSidebarRow onBeforeNavigate={onBeforeNavigate} /> : null}
+      <CollapsedGridCards kinds={QUESTIONS_GRID_KINDS} />
       <SidebarGraphsPageRow onBeforeNavigate={onBeforeNavigate} />
+      {hasSchedules ? <SchedulesPageRow onBeforeNavigate={onBeforeNavigate} /> : null}
+      {hasHistory ? <HistoryPageRow onBeforeNavigate={onBeforeNavigate} /> : null}
       <SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />
-      <CollapsedGridCards />
+      <CollapsedGridCards kinds={TRAILING_GRID_KINDS} />
     </SidebarPageGrid>
   );
   // The build queue and the Factories alone need no group: an empty one would leave a gap while
@@ -217,11 +227,15 @@ const expandIconProps = (theme: Theme) =>
       };
 const COLLAPSED_A11Y_STATE = { expanded: false } as const;
 
-function CollapsedGridCards() {
+function CollapsedGridCards({
+  kinds = COLLAPSED_GRID_CARD_ORDER,
+}: {
+  kinds?: readonly CollapsedGridCardKind[];
+}) {
   const entries = useCollapsedGridCards((state) => state.entries);
   return (
     <>
-      {COLLAPSED_GRID_CARD_ORDER.map((kind) => {
+      {kinds.map((kind) => {
         const entry = entries[kind];
         return entry ? <CollapsedGridCardRow key={kind} entry={entry} /> : null;
       })}

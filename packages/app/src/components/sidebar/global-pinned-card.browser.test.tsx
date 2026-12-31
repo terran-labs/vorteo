@@ -402,7 +402,21 @@ test("renders Pinned as a collapsible top section matching History, Schedules, a
     Math.abs(pinnedTitle.getBoundingClientRect().left - historyText!.getBoundingClientRect().left),
   ).toBeLessThanOrEqual(1);
 
-  // Modal-only Questions stays in the top page grid before accordion sections (Previews, Pinned).
+  // Questions sits immediately after Dashboard and before Schedules, Previews, and Pinned.
+  const dashboardRow = page.getByTestId("sidebar-dashboard").element();
+  const schedulesRow = page.getByTestId("sidebar-schedules").element();
+  expect(
+    Boolean(
+      dashboardRow.compareDocumentPosition(questionsGridRow.element()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
+  expect(
+    Boolean(
+      questionsGridRow.element().compareDocumentPosition(schedulesRow) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    ),
+  ).toBe(true);
   const pinnedCard = page.getByTestId("global-pinned-card").element();
   expect(
     Boolean(
