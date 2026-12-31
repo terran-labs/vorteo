@@ -52,17 +52,17 @@ export const QuestionAnswerUploadSchema = z.object({
   id: QuestionAnswerUploadIdSchema,
   fileName: z.string().min(1).max(500),
   mimeType: z.string().min(1).max(200),
-  size: z.number().int().nonnegative().max(QUESTION_ANSWER_MAX_ATTACHMENT_BYTES),
+  size: z.number().int().nonnegative(),
 });
 export type QuestionAnswerUpload = z.infer<typeof QuestionAnswerUploadSchema>;
 
-/** Frozen image metadata persisted on an answered question (never contains raw host paths). */
+/** Frozen file or image metadata persisted on an answered question (never contains raw host paths). */
 export const QuestionAnswerMediaSchema = z.object({
   id: QuestionMediaIdSchema,
   attachmentId: z.string().min(1).max(200).optional(),
   fileName: z.string().min(1).max(500),
-  mimeType: z.string().min(1).max(100),
-  size: z.number().int().nonnegative().max(QUESTION_ANSWER_MAX_ATTACHMENT_BYTES),
+  mimeType: z.string().min(1).max(200),
+  size: z.number().int().nonnegative(),
 });
 export type QuestionAnswerMedia = z.infer<typeof QuestionAnswerMediaSchema>;
 
@@ -244,7 +244,7 @@ export const AgentQuestionSchema = z.object({
   // uses it to tell the reopened question from an open copy read before the answer.
   reopenedAt: z.string().datetime().optional(),
   // COMPAT(agentQuestionAnswerMedia): added December 2026; older clients ignore answerMedia.
-  answerMedia: z.array(QuestionAnswerMediaSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
+  answerMedia: z.array(QuestionAnswerMediaSchema).optional(),
   // COMPAT(agentQuestionDefaultWake): added 2026-12-24; when the daemon saw defaultAppliesAfter
   // pass, and when it started the turn that tells the thread. Neither says the default was applied.
   defaultPassedAt: z.string().datetime().optional(),
@@ -390,13 +390,13 @@ export const QuestionAnswerRequestSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   questionId: z.string().uuid(),
-  answer: z.string().min(1).max(4000),
+  answer: z.string().min(1),
   // COMPAT(agentQuestionInputs): sent only when the daemon advertises agentQuestionInputs.
   optionIds: z.array(z.string().min(1)).max(12).optional(),
-  note: z.string().max(2000).optional(),
+  note: z.string().optional(),
   source: QuestionAnswerSourceSchema.optional(),
   // COMPAT(agentQuestionAnswerMedia): added December 2026; sent only when daemon advertises agentQuestionAnswerMedia.
-  attachments: z.array(QuestionAnswerUploadSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
+  attachments: z.array(QuestionAnswerUploadSchema).optional(),
   // COMPAT(agentQuestionAnswerFingerprint): added December 2026; older daemons ignore it and
   // accept the answer as before, older clients omit it and are not checked.
   shownFingerprint: z.string().max(64).optional(),

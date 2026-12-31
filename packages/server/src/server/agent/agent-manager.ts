@@ -54,7 +54,10 @@ import {
   type DefaultNoticeMark,
   type InitialQuestionRouting,
 } from "./questions/model.js";
-import { freezeUploadedAnswerMedia } from "./questions/answer-media.js";
+import {
+  freezeUploadedAnswerMedia,
+  resolveAnswerAttachmentKinds,
+} from "./questions/answer-media.js";
 import {
   CrossProviderRescueError,
   evaluateCrossProviderRescueEligibility,
@@ -14979,7 +14982,7 @@ export class AgentManager {
     if (!this.previews || !input.uploadsHome) {
       throw new QuestionError(
         "unavailable",
-        "Question answer image storage is unavailable on this daemon.",
+        "Question answer file storage is unavailable on this daemon.",
       );
     }
     const frozen = await freezeUploadedAnswerMedia(
@@ -15204,6 +15207,41 @@ export class AgentManager {
     return null;
   }
 
+  private async resolveAnswerQueueAttachments(
+    answerMedia: NonNullable<
+      import("@getpaseo/protocol/agent-questions").AgentQuestion["answerMedia"]
+    >,
+  ): Promise<{
+    mediaPaths: Map<string, string>;
+    queueAttachments: import("../message-queue/attachments.js").CapturedAttachmentSource[];
+  }> {
+    const mediaPaths = new Map<string, string>();
+    const queueAttachments: import("../message-queue/attachments.js").CapturedAttachmentSource[] =
+      [];
+    const kinds = resolveAnswerAttachmentKinds(answerMedia);
+    for (const [index, item] of answerMedia.entries()) {
+      const resolved = await this.previews?.resolveQuestionMedia(item.id);
+      if (!resolved?.file) {
+        throw new QuestionError(
+          "unavailable",
+          `Attached question answer file ${item.fileName} is unavailable on this daemon.`,
+        );
+      }
+      mediaPaths.set(item.id, resolved.file);
+      queueAttachments.push({
+        attachment: {
+          kind: kinds[index] ?? "file",
+          id: item.attachmentId ?? `qmedia_${item.id}`,
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          size: item.size,
+        },
+        sourcePath: resolved.file,
+      });
+    }
+    return { mediaPaths, queueAttachments };
+  }
+
   /** Queue acceptance, including after recovery, records receipt through onMessageAccepted. */
   private async deliverAnswer(
     agentId: string,
@@ -15221,29 +15259,9 @@ export class AgentManager {
     const outcome = leadLaunchOutcomeText(launch ?? undefined);
     // An expired request was closed by the daemon, not answered by the owner.
     const expired = question.answeredBy === LEAD_LAUNCH_EXPIRY_ACTOR;
-    const mediaPaths = new Map<string, string>();
-    const queueAttachments: import("../message-queue/attachments.js").CapturedAttachmentSource[] =
-      [];
-    for (const item of question.answerMedia ?? []) {
-      const resolved = await this.previews?.resolveQuestionMedia(item.id);
-      if (!resolved?.file) {
-        throw new QuestionError(
-          "unavailable",
-          `Attached question answer image ${item.fileName} is unavailable on this daemon.`,
-        );
-      }
-      mediaPaths.set(item.id, resolved.file);
-      queueAttachments.push({
-        attachment: {
-          kind: "image",
-          id: item.attachmentId ?? `qmedia_${item.id}`,
-          fileName: item.fileName,
-          mimeType: item.mimeType,
-          size: item.size,
-        },
-        sourcePath: resolved.file,
-      });
-    }
+    const { mediaPaths, queueAttachments } = await this.resolveAnswerQueueAttachments(
+      question.answerMedia ?? [],
+    );
     let message = answerMessage(question, mediaPaths);
     if (outcome) message = expired ? outcome : `${message}\n\n${outcome}`;
     if (isRunQuestion(question))

@@ -1,7 +1,11 @@
-import type { AgentQuestion, QuestionAnswerMedia } from "@getpaseo/protocol/agent-questions";
-import { AudioLines, Check, Image as ImageIcon, Play, X } from "lucide-react-native";
+import {
+  isAllowedQuestionAnswerImageMime,
+  type AgentQuestion,
+  type QuestionAnswerMedia,
+} from "@getpaseo/protocol/agent-questions";
+import { AudioLines, Check, FileText, Image as ImageIcon, Play, X } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Image, Text, View } from "react-native";
+import { Image, Linking, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   encodeAttachmentsForSend,
@@ -30,12 +34,20 @@ const THUMBNAIL_SIZE = 48;
 const OPTION_THUMB_WIDTH = 112;
 const OPTION_THUMB_HEIGHT = 68;
 const ThemedX = withUnistyles(X);
+const ThemedFileText = withUnistyles(FileText);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedCheck = withUnistyles(Check);
 const ThemedPlay = withUnistyles(Play);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const onAccentIcon = (theme: Theme) => ({ color: theme.colors.surface0 });
+
+function formatAttachmentBytes(size: number | null | undefined): string | null {
+  if (typeof size !== "number" || !Number.isFinite(size) || size <= 0) return null;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function DraftMediaChip({
   attachment,
@@ -50,10 +62,16 @@ function DraftMediaChip({
   onOpen: (attachment: AttachmentMetadata) => void;
   testIDPrefix: string;
 }) {
+  const isImage = isAllowedQuestionAnswerImageMime(attachment.mimeType);
   const [previewUri, setPreviewUri] = useState<string | null>(null);
-  const label = attachment.fileName ?? "image";
+  const label = attachment.fileName ?? (isImage ? "image" : "file");
+  const sizeText = formatAttachmentBytes(attachment.byteSize);
 
   useEffect(() => {
+    if (!isImage) {
+      setPreviewUri(null);
+      return;
+    }
     let disposed = false;
     let resolvedUrl: string | null = null;
     void (async () => {
@@ -75,11 +93,34 @@ function DraftMediaChip({
         void releaseAttachmentPreviewUrl({ attachment, url: resolvedUrl });
       }
     };
-  }, [attachment]);
+  }, [attachment, isImage]);
 
   const source = useMemo(() => (previewUri ? { uri: previewUri } : null), [previewUri]);
   const handleRemove = useCallback(() => onRemove(attachment.id), [attachment.id, onRemove]);
   const handleOpen = useCallback(() => onOpen(attachment), [attachment, onOpen]);
+
+  if (!isImage) {
+    return (
+      <View style={styles.fileChip} testID={`${testIDPrefix}-chip-${attachment.id}`}>
+        <ThemedFileText size={14} uniProps={mutedIcon} />
+        <Text style={styles.fileChipName} numberOfLines={1}>
+          {label}
+        </Text>
+        {sizeText ? <Text style={styles.fileChipSize}>{sizeText}</Text> : null}
+        <PressHighlight
+          onPress={handleRemove}
+          disabled={disabled}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${label}`}
+          testID={`${testIDPrefix}-remove-${attachment.id}`}
+          style={[styles.fileChipRemove, disabled && styles.buttonDisabled]}
+        >
+          <ThemedX size={12} uniProps={mutedIcon} />
+        </PressHighlight>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.thumbnailChip} testID={`${testIDPrefix}-chip-${attachment.id}`}>
@@ -170,8 +211,39 @@ function AnsweredMediaThumb({
   onOpen: (uri: string) => void;
   testID: string;
 }) {
+  const isImage = isAllowedQuestionAnswerImageMime(item.mimeType);
   const source = useMemo(() => ({ uri }), [uri]);
-  const handlePress = useCallback(() => onOpen(uri), [onOpen, uri]);
+  const sizeText = formatAttachmentBytes(item.size);
+  const handlePress = useCallback(() => {
+    if (isImage) {
+      onOpen(uri);
+      return;
+    }
+    if (isWeb && typeof window !== "undefined") {
+      window.open(uri, "_blank", "noopener,noreferrer");
+      return;
+    }
+    void Linking.openURL(uri);
+  }, [isImage, onOpen, uri]);
+
+  if (!isImage) {
+    return (
+      <PressHighlight
+        onPress={handlePress}
+        accessibilityRole="link"
+        accessibilityLabel={`Download ${item.fileName}`}
+        style={[styles.fileChip, styles.fileChipHoverable]}
+        testID={testID}
+      >
+        <ThemedFileText size={14} uniProps={mutedIcon} />
+        <Text style={styles.fileChipName} numberOfLines={1}>
+          {item.fileName}
+        </Text>
+        {sizeText ? <Text style={styles.fileChipSize}>{sizeText}</Text> : null}
+      </PressHighlight>
+    );
+  }
+
   return (
     <View style={styles.thumbnailChip} testID={testID}>
       <AttachmentFrame onPress={handlePress} accessibilityLabel={`Open ${item.fileName}`}>
@@ -181,7 +253,7 @@ function AnsweredMediaThumb({
   );
 }
 
-/** Thumbnail strip + lightbox for frozen images saved on an answered Open Question. */
+/** Thumbnail and file chip strip for frozen attachments saved on an answered Open Question. */
 export function AnsweredMediaStrip({
   media,
   serverId,
@@ -202,11 +274,18 @@ export function AnsweredMediaStrip({
   if (!media || media.length === 0) return null;
 
   if (!httpBase) {
+    const allImages = media.every((item) => isAllowedQuestionAnswerImageMime(item.mimeType));
+    const singular = allImages ? "image" : "file";
+    const plural = allImages ? "images" : "files";
     return (
       <View style={styles.fallbackChip} testID={`${testIDPrefix}-fallback`}>
-        <ThemedImageIcon size={14} uniProps={mutedIcon} />
+        {allImages ? (
+          <ThemedImageIcon size={14} uniProps={mutedIcon} />
+        ) : (
+          <ThemedFileText size={14} uniProps={mutedIcon} />
+        )}
         <Text style={styles.fallbackText}>
-          {media.length === 1 ? "1 image attached" : `${media.length} images attached`}
+          {media.length === 1 ? `1 ${singular} attached` : `${media.length} ${plural} attached`}
         </Text>
       </View>
     );
@@ -510,6 +589,41 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     marginTop: 4,
     marginRight: 4,
+  },
+  fileChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    maxWidth: 240,
+    minHeight: 32,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.colors.surface2,
+  },
+  fileChipHoverable: hoverStyle({
+    borderColor: theme.colors.foregroundMuted,
+  }),
+  fileChipName: {
+    flexShrink: 1,
+    minWidth: 0,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
+  fileChipSize: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 0,
+  },
+  fileChipRemove: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   thumbnail: {
     width: THUMBNAIL_SIZE,

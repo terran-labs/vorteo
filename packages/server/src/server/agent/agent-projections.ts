@@ -525,11 +525,8 @@ export function projectAgentSnapshotSummary(
   /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
   options?: { waitingAnswers?: boolean },
 ): AgentSnapshotPayload {
-  const { journal: _journal, ...withoutJournal } = snapshot;
-  const projected: AgentSnapshotPayload = {
-    ...withoutJournal,
-    persistence: compactSummaryPersistence(snapshot.persistence),
-  };
+  const { journal: _journal, ...projected } = snapshot;
+  projected.persistence = compactSummaryPersistence(snapshot.persistence);
   if (snapshot.questions !== undefined) {
     projected.questions = snapshot.questions.filter(
       (question) =>

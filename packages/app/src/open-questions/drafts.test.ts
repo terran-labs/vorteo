@@ -293,3 +293,36 @@ test.each([
     expect(host.failures).toHaveLength(unsaved ? 1 : 0);
   },
 );
+
+test("question drafts accept more than 12 attachments and non-image file types", () => {
+  __setAttachmentStoreForTests({
+    storageType: "web-indexeddb",
+    async save() {
+      throw new Error("Unexpected save");
+    },
+    async encodeBase64() {
+      throw new Error("Unexpected encode");
+    },
+    async resolvePreviewUrl() {
+      throw new Error("Unexpected preview");
+    },
+    async delete() {},
+    async garbageCollect() {},
+  });
+  const draftKey = questionDraftKey(DRAFT_TEST_HOST, question({}));
+  const items: AttachmentMetadata[] = Array.from({ length: 15 }, (_, index) => ({
+    id: `file-${index}`,
+    mimeType: index % 2 === 0 ? "application/pdf" : "image/png",
+    fileName: index % 2 === 0 ? `plan-${index}.pdf` : `photo-${index}.png`,
+    size: 4096,
+    storageType: "web-indexeddb",
+    storageKey: `file-${index}`,
+    createdAt: index,
+  }));
+
+  addQuestionDraftAttachments(draftKey, items);
+  const stored = useQuestionDraftStore.getState().drafts[draftKey]?.attachments ?? [];
+  expect(stored).toHaveLength(15);
+  expect(stored[0]?.mimeType).toBe("application/pdf");
+  expect(stored[14]?.fileName).toBe("plan-14.pdf");
+});

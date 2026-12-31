@@ -18,16 +18,12 @@ export const QueueAttachmentSchema = z.object({
   id: QueueIdSchema,
   fileName: z.string().max(500),
   mimeType: z.string().max(200),
-  size: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(25 * 1024 * 1024),
+  size: z.number().int().nonnegative(),
 });
 export const QueueContentSchema = z.object({
-  text: z.string().max(200_000),
+  text: z.string(),
   context: z.array(ContextAttachmentWireSchema).max(32).optional(),
-  attachments: z.array(QueueAttachmentSchema).max(32),
+  attachments: z.array(QueueAttachmentSchema),
 });
 // COMPAT(messageQueueReview): added 2026-12-23, retain until the client floor includes it.
 /** Where a queued message stands with queue review. Absent on a message that cannot be reviewed. */
