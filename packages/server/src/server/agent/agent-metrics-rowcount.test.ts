@@ -39,6 +39,9 @@ test("getMetricsSnapshot reads O(1) timeline row counts without cloning items an
     const getItemsSpy = vi.spyOn(timelineStore, "getItems");
     const getRowsSpy = vi.spyOn(timelineStore, "getRows");
     const metrics = manager.getMetricsSnapshot();
+    expect(manager.listIdleSessions()).toMatchObject([
+      { id: liveId, rows: metrics.timelineStats.idleItems },
+    ]);
 
     expect(getItemsSpy).not.toHaveBeenCalled();
     expect(getRowsSpy).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { IdleSessionObservation, ManagedAgent } from "./agent-manager.js";
+import type { IdleSessionSnapshot, IdleSessionObservation } from "./agent-manager.js";
 
 /**
  * How long a loaded agent stays idle before its provider process (a Codex app-server, a Claude
@@ -13,11 +13,9 @@ const DEFAULT_IDLE_SESSION_CHECK_MS = 60_000;
 const IDLE_TIMELINE_GRACE_MS = 5 * 60_000;
 const IDLE_TIMELINE_ROWS = 100_000;
 
-export type IdleCandidate = Pick<ManagedAgent, "id" | "lifecycle" | "updatedAt" | "session">;
-
 export interface IdleSessionReleaseManager {
-  listAgents(): IdleCandidate[];
-  releasableTimelineRows(agentId: string): number;
+  listIdleSessions(): IdleSessionSnapshot[];
+  idleTimelineExclusion(agentId: string): string | null;
   releaseIdleSession(agentId: string, expected: IdleSessionObservation): Promise<boolean>;
 }
 
@@ -61,47 +59,91 @@ export function startIdleSessionRelease(options: IdleSessionReleaseOptions): Idl
   const observations = new Map<string, IdleObservation>();
   let running: Promise<string[]> | null = null;
 
-  function dueAgents(at: number): ReleaseCandidate[] {
+  function dueAgents(at: number, excludedBy: Record<string, number>) {
     const due: ReleaseCandidate[] = [];
     const loaded = new Set<string>();
-    for (const agent of options.manager.listAgents()) {
+    let idleRows = 0;
+    let recentRows = 0;
+    for (const agent of options.manager.listIdleSessions()) {
+      idleRows += agent.rows;
+      if (agent.internal) {
+        excludedBy.internal = (excludedBy.internal ?? 0) + agent.rows;
+        continue;
+      }
       loaded.add(agent.id);
-      const updatedAt = agent.updatedAt.getTime();
+      const updatedAt = agent.updatedAt;
       const seen = observations.get(agent.id);
-      if (agent.lifecycle !== "idle") {
-        observations.delete(agent.id);
-      } else if (!seen || seen.updatedAt !== updatedAt || seen.session !== agent.session) {
+      if (!seen || seen.updatedAt !== updatedAt || seen.session !== agent.session) {
+        recentRows += agent.rows;
         observations.set(agent.id, { since: at, updatedAt, session: agent.session });
       } else {
         const idleFor = at - Math.max(seen.since, updatedAt);
-        if (idleFor < Math.min(idleMs, IDLE_TIMELINE_GRACE_MS)) continue;
-        const rows = options.manager.releasableTimelineRows(agent.id);
+        if (idleFor < Math.min(idleMs, IDLE_TIMELINE_GRACE_MS)) {
+          recentRows += agent.rows;
+          continue;
+        }
+        const guard = options.manager.idleTimelineExclusion(agent.id);
+        if (guard) excludedBy[guard] = (excludedBy[guard] ?? 0) + agent.rows;
+        const rows = guard ? 0 : agent.rows;
         if (!rows && idleFor < idleMs) continue;
         // The manager refuses if the agent changed after this sample, for example while an
         // earlier release in the same pass was still closing.
-        due.push({ id: agent.id, expected: { updatedAt, session: agent.session }, idleFor, rows });
+        due.push({
+          id: agent.id,
+          expected: { updatedAt, session: agent.session, diagnostics: {} },
+          idleFor,
+          rows,
+        });
       }
     }
     for (const id of observations.keys()) if (!loaded.has(id)) observations.delete(id);
-    return due.sort((a, b) => b.idleFor - a.idleFor);
+    return { candidates: due.sort((a, b) => b.idleFor - a.idleFor), idleRows, recentRows };
   }
 
   async function runOnce(): Promise<string[]> {
     const released: string[] = [];
     const earlyReleases: { agentId: string; rows: number }[] = [];
-    const candidates = dueAgents(now());
-    let retained = candidates.reduce((sum, candidate) => sum + candidate.rows, 0);
+    const excludedBy: Record<string, number> = {};
+    const refusedBy: Record<string, number> = {};
+    const { candidates, idleRows, recentRows } = dueAgents(now(), excludedBy);
+    const candidateRows = candidates.reduce((sum, candidate) => sum + candidate.rows, 0);
+    let retained = candidateRows;
+    let refusedRows = 0;
+    let failedRows = 0;
     for (const { id: agentId, expected, idleFor, rows } of candidates) {
       if (idleFor < idleMs && retained <= IDLE_TIMELINE_ROWS) break;
       try {
-        if (!(await options.manager.releaseIdleSession(agentId, expected))) continue;
+        if (!(await options.manager.releaseIdleSession(agentId, expected))) {
+          refusedRows += rows;
+          const guard = expected.diagnostics?.refusedBy ?? "unknown";
+          if (rows) refusedBy[guard] = (refusedBy[guard] ?? 0) + rows;
+          continue;
+        }
         retained -= rows;
         observations.delete(agentId);
         released.push(agentId);
         if (idleFor < idleMs) earlyReleases.push({ agentId, rows });
       } catch (error) {
+        failedRows += rows;
         options.logger.warn({ err: error, agentId }, "Could not release an idle agent session");
       }
+    }
+    // Counts refer to the start of this pass. A release can move rows to the closed cache.
+    if (idleRows > IDLE_TIMELINE_ROWS) {
+      options.logger.info(
+        {
+          idleRows,
+          recentRows,
+          excludedRows: idleRows - recentRows - candidateRows,
+          excludedBy,
+          candidateRows,
+          releasedCandidateRows: candidateRows - retained,
+          refusedRows,
+          refusedBy,
+          failedRows,
+        },
+        "Idle timeline release summary",
+      );
     }
     if (released.length)
       options.logger.info(

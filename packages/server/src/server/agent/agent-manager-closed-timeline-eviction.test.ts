@@ -142,14 +142,14 @@ describe("AgentManager closed retained timeline eviction", () => {
       workspaceId: "w",
     });
     appendRows(timelineStore, AGENT_A, 6);
-    expect(manager.releasableTimelineRows(AGENT_A)).toBe(0);
+    expect(manager.idleTimelineExclusion(AGENT_A)).toBe("no-saved-session");
     await manager.closeAgent(AGENT_A);
 
     await manager.createAgent({ provider: "claude-account-1", cwd: root }, AGENT_B, {
       workspaceId: "w",
     });
     appendRows(timelineStore, AGENT_B, 6);
-    expect(manager.releasableTimelineRows(AGENT_B)).toBe(6);
+    expect(manager.idleTimelineExclusion(AGENT_B)).toBeNull();
     await manager.closeAgent(AGENT_B);
 
     await manager.createAgent({ provider: "codex", cwd: root }, AGENT_C, {
