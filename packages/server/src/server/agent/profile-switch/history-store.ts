@@ -327,6 +327,35 @@ function parseEvent(line: string): SwitchHistoryEvent {
   return SwitchHistoryEventSchema.parse(JSON.parse(line));
 }
 
+// Each line parses into fresh objects. Share only the large immutable strings
+// that recur in shell and MCP results, leaving the result objects independent.
+function shareToolOutput(event: SwitchHistoryEvent, outputs: Map<number, string>): void {
+  if (event.item.type !== "tool_call") return;
+  const { detail } = event.item;
+  if (detail.type === "shell" && typeof detail.output === "string") {
+    detail.output = share(detail.output);
+  } else if (detail.type === "unknown") {
+    const result = detail.output;
+    if (!result || typeof result !== "object" || !("content" in result)) return;
+    if (!Array.isArray(result.content)) return;
+    for (const part of result.content) {
+      if (part && typeof part === "object" && typeof part.text === "string") {
+        part.text = share(part.text);
+      }
+    }
+  }
+
+  function share(text: string): string {
+    if (text.length < 1024) return text;
+    // One candidate per length avoids hashing every output. A collision
+    // just replaces the candidate, since sharing requires an exact match.
+    const existing = outputs.get(text.length);
+    if (existing === text) return existing;
+    outputs.set(text.length, text);
+    return text;
+  }
+}
+
 async function* readChain(
   chain: readonly ChainSegment[],
   maxBytes: number,
@@ -336,6 +365,8 @@ async function* readChain(
     0,
     chain.reduce((total, segment) => total + segment.bytes, 0) - maxBytes,
   );
+  // Only a budgeted replay can afford to remember outputs until the read ends.
+  const outputs = Number.isFinite(maxBytes) ? new Map<number, string>() : null;
   const last = chain.length - 1;
   for (const [index, segment] of chain.entries()) {
     if (skipBytes >= segment.bytes && index < last) {
@@ -353,7 +384,9 @@ async function* readChain(
         continue;
       }
       pending = null;
-      yield parseEvent(line);
+      const event = parseEvent(line);
+      if (outputs) shareToolOutput(event, outputs);
+      yield event;
     }
     if (pending !== null) yield parseEvent(pending);
   }

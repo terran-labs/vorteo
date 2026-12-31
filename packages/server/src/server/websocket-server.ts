@@ -1,4 +1,5 @@
 import { isIPv4 } from "node:net";
+import { getHeapSpaceStatistics } from "node:v8";
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
 import {
   AgentArchivedError,
@@ -4645,7 +4646,18 @@ export class VoiceAssistantWebSocketServer {
       collectedAt: new Date().toISOString(),
       ...loggedMetrics,
     };
-    this.logger.info(loggedMetrics, "ws_runtime_metrics");
+    // Keep V8's version-dependent space names out of the client diagnostics snapshot.
+    const v8HeapSpaces = Object.fromEntries(
+      getHeapSpaceStatistics().map((space) => [
+        space.space_name,
+        {
+          sizeBytes: space.space_size,
+          usedBytes: space.space_used_size,
+          physicalBytes: space.physical_space_size,
+        },
+      ]),
+    );
+    this.logger.info({ ...loggedMetrics, v8HeapSpaces }, "ws_runtime_metrics");
   }
 
   private getClientActivityState(session: Session, source: object): ClientPresenceState {

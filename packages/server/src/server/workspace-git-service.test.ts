@@ -1015,6 +1015,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.waitFor(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
+    expect(subscribe.mock.calls[0]?.[2].startupSignal?.aborted).toBe(true);
     lateWatcher.resolve(lateSubscription);
 
     await vi.waitFor(() => {
@@ -1532,6 +1533,7 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(REPO_CWD, expect.any(Function), {
       ignore: [join(REPO_CWD, ".git")],
+      startupSignal: expect.any(AbortSignal),
     });
 
     subscription.unsubscribe();
@@ -1597,6 +1599,7 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscription.repoRoot).toBeNull();
     expect(subscribe).toHaveBeenCalledWith(plainCwd, expect.any(Function), {
       ignore: [join(plainCwd, ".git")],
+      startupSignal: expect.any(AbortSignal),
     });
     expect(vi.getTimerCount()).toBe(1);
 

@@ -295,6 +295,19 @@ test("unsubscribe cancels reconciliation queued by a write burst", async () => {
   expect(callback).toHaveBeenCalledTimes(callsAtClose);
 }, 20_000);
 
+test("cancelling startup prevents a late watcher from becoming active", async () => {
+  const root = await createRoot();
+  const observer = createObserver();
+  const controller = new AbortController();
+  const pending = observer.subscribe(root, () => undefined, { startupSignal: controller.signal });
+  controller.abort(new Error("subscription expired"));
+  await expect(pending).rejects.toThrow("subscription expired");
+  expect(observer.getDiagnostics()).toMatchObject({
+    activeObservationCount: 0,
+    nativeHandleCount: 0,
+  });
+});
+
 test("aggregate diagnostics return to their lifecycle baseline", async () => {
   const root = await createRoot();
   const observer = createObserver();

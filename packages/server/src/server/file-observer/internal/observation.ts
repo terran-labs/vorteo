@@ -19,7 +19,7 @@ import { toError } from "./paths.js";
 const EVENT_BATCH_DELAY_MS = 10;
 
 export interface ManagedObservation {
-  start(): Promise<void>;
+  start(signal?: AbortSignal): Promise<void>;
   subscription(): FileObserverSubscription;
   close(): Promise<void>;
   getDiagnostics(): BackendDiagnostics & { pendingEventCount: number };
@@ -64,16 +64,24 @@ class Observation implements ManagedObservation, ObservationHost {
     this.backend = input.createBackend(this);
   }
 
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const rootStats = await stat(this.root);
+    signal?.throwIfAborted();
     if (!rootStats.isDirectory()) {
       throw new Error(`File observation requires a directory: ${this.root}`);
     }
+    // Closing makes both backends stop walking at their next activity check.
+    const cancel = () => void this.close();
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
       await this.backend.start();
+      signal?.throwIfAborted();
     } catch (error) {
       await this.close();
       throw error;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
   }
 
