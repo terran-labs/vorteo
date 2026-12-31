@@ -1953,6 +1953,8 @@ export const ar: TranslationResources = {
       hidePinned: "إخفاء المثبتة",
       showStatus: "العرض حسب الحالة",
       showFolders: "إظهار المجلدات",
+      recent: "الأحدث",
+      showRecent: "العرض حسب الأحدث",
     },
     host: {
       noHost: "لا مضيف",

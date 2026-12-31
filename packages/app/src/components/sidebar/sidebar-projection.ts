@@ -1,5 +1,6 @@
 import { splitFactoryWorkspaces } from "@/workspace/lifecycle/grouping";
 import type { TFunction } from "i18next";
+import { buildRecentGroups } from "@/hooks/sidebar-recent-view-model";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
 import {
   splitPinnedSidebarGroups,
@@ -11,7 +12,8 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
-import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { StatusThreadsByWorkspace } from "@/workspace-status/use-status-threads";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import {
   resolveSidebarProjectIconTargets,
   type SidebarProjectIconTarget,
@@ -21,7 +23,11 @@ import {
   type SidebarShortcutModel,
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
-import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import {
+  recentWorkspaceGroups,
+  statusWorkspaceGroups,
+  type SidebarWorkspaceGroup,
+} from "./sidebar-labels";
 import { EMPTY_SIDEBAR_FOLDER_STATE, type SidebarFolderState } from "@/sidebar-folders/store";
 import {
   ROOT_FOLDER_SCOPE,
@@ -52,7 +58,7 @@ export interface SidebarProjectionInput {
   pinnedWorkspaceOrder: string[];
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   pinnedCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
@@ -62,6 +68,10 @@ export interface SidebarProjectionInput {
   folderState?: SidebarFolderState | null;
   /** Each workspace's row state, which the status view groups by. */
   workspaceRowStates?: ReadonlyMap<string, SidebarStatusKeyState>;
+  /** Each workspace's threads, which the status and recent views list in its place. */
+  statusThreads?: StatusThreadsByWorkspace;
+  /** The start of the day the recent view's headings count from. */
+  today: Date;
   /** `given` when a time-based workspace sort decides item order inside folders. */
   workspaceItemOrder?: SidebarTreeItemOrder;
   /** Omit the Idle (`done`) group in status mode (standard themes' Active threads tab). */
@@ -87,7 +97,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
 
   const sections: SidebarShortcutSection[] = [];
   if (!input.pinnedCollapsed) {
-    sections.push({ workspaces: pinnedGroups.pinnedChats });
+    sections.push({ rows: pinnedGroups.pinnedChats });
   }
   if (input.groupMode === "project") {
     // Shortcuts follow the rows on screen, so they skip anything inside a collapsed folder.
@@ -120,13 +130,13 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
           }),
         );
         // Factory members render as chips on the Factory card, which carry no shortcut numbers.
-        return [{ workspaces: work, collapsed }];
+        return [{ rows: work, collapsed }];
       }),
     );
   } else {
     sections.push(
       ...workspaceGroups.map((group) => ({
-        workspaces: group.rows,
+        rows: group.rows,
         collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
       })),
     );
@@ -140,7 +150,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   };
 }
 
-/** Project mode keeps its project headers and groups nothing; status mode groups the rows. */
+/** Project mode keeps its project headers and groups nothing; the other modes group the rows. */
 function buildWorkspaceGroups(
   input: SidebarProjectionInput,
   workspaces: SidebarWorkspaceEntry[],
@@ -155,8 +165,17 @@ function buildWorkspaceGroups(
           input.projectNamesByViewKey,
           input.t,
           input.workspaceRowStates,
-          input.excludeIdleInStatus ? { excludeDone: true } : undefined,
+          { excludeDone: input.excludeIdleInStatus, threads: input.statusThreads },
         ),
+      );
+    case "recent":
+      return recentWorkspaceGroups(
+        buildRecentGroups({
+          workspaces,
+          threads: input.statusThreads ?? new Map(),
+          today: input.today,
+          t: input.t,
+        }),
       );
   }
 }

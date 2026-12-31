@@ -2004,6 +2004,8 @@ export const ptBR: TranslationResources = {
       hidePinned: "Ocultar fixados",
       showStatus: "Mostrar por status",
       showFolders: "Mostrar pastas",
+      recent: "Recentes",
+      showRecent: "Mostrar por recentes",
     },
     host: {
       noHost: "Nenhum host",

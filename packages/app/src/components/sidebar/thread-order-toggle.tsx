@@ -4,7 +4,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { MenuItem } from "@/components/ui/menu";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
-import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import type { Theme } from "@/styles/theme";
 import {
   resolveThreadOrderToggleLabels,
@@ -15,7 +15,7 @@ const ThemedClock = withUnistyles(Clock);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const CLOCK_ICON = <ThemedClock size={14} uniProps={mutedColorMapping} />;
 
-export function ThreadOrderToggle({ grouping }: { grouping: SidebarGroupMode }) {
+export function ThreadOrderToggle({ grouping }: { grouping: SidebarListMode }) {
   const layout = useLayoutSetting("threadOrder");
   if (layout !== "newest" || !shouldShowProjectsHeaderThreadOrderToggle(grouping)) return null;
   return <ThreadOrderMenuItem />;

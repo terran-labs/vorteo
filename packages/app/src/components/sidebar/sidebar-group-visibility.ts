@@ -5,19 +5,26 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 export interface SidebarGroupItem {
   serverId: string;
   workspaceId: string;
+  /** Set where the row is a thread rather than its workspace. */
+  thread?: { agentId: string } | null;
+}
+
+/** What is on screen: a workspace, and the thread it shows. */
+export interface SidebarGroupSelection extends ActiveWorkspaceSelection {
+  agentId?: string | null;
 }
 
 export interface SidebarGroupVisibilityInput<T> {
   items: readonly T[];
   expanded: boolean;
   policy: SidebarGroupVisibilityPolicy<T>;
-  /** The workspace the group's rows highlight as selected. Null when no row can be selected. */
-  selection: ActiveWorkspaceSelection | null;
+  /** What the group's rows highlight as selected. Null when no row can be selected. */
+  selection: SidebarGroupSelection | null;
 }
 
 export interface SidebarGroupVisibility<T> {
   /**
-   * The open workspace when the collapsed limit would hide it. Rendered before `visibleItems`,
+   * The open row when the collapsed limit would hide it. Rendered before `visibleItems`,
    * out of group order, outside any drag list. Never also present in `visibleItems`.
    */
   leadingItem: T | null;
@@ -41,15 +48,10 @@ export function createWorkspaceVisibilityPolicy<T extends { workspaceKey: string
   };
 }
 
-function isOpenWorkspace(
-  item: SidebarGroupItem,
-  selection: ActiveWorkspaceSelection | null,
-): boolean {
-  return (
-    selection !== null &&
-    item.serverId === selection.serverId &&
-    item.workspaceId === selection.workspaceId
-  );
+function isOpenRow(item: SidebarGroupItem, selection: SidebarGroupSelection | null): boolean {
+  if (selection === null || item.serverId !== selection.serverId) return false;
+  if (item.thread) return item.thread.agentId === selection.agentId;
+  return item.workspaceId === selection.workspaceId;
 }
 
 export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
@@ -66,7 +68,7 @@ export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
       index < limit || (policy.kind === "workspaces" && policy.getStatusBucket(item) !== "done");
     if (inBaseline) {
       baseline.push(item);
-    } else if (leadingItem === null && isOpenWorkspace(item, selection)) {
+    } else if (leadingItem === null && isOpenRow(item, selection)) {
       leadingItem = item;
     } else {
       canToggle = true;

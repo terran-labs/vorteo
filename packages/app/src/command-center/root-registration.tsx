@@ -16,6 +16,7 @@ import {
   Import,
   Keyboard,
   PanelLeft,
+  Rows3,
   Plus,
   Settings,
 } from "lucide-react-native";
@@ -31,6 +32,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { THREAD_SECTION_TITLES, useHasThreadSections } from "@/components/sidebar/thread-sections";
+import { showSidebarList } from "@/folders-view/directories/sidebar-list-mode";
 import { setSidebarViewMode } from "@/folders-view/directories/view-mode";
 import { buildViewModeContributions } from "@/folders-view/directories/view-mode-contribution";
 import { VIEW_MODE_WORDS } from "@/folders-view/directories/words";
@@ -74,6 +76,9 @@ const ThemedFolderTree = withUnistyles(FolderTree, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedCircleDashed = withUnistyles(CircleDashed, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const ThemedRows3 = withUnistyles(Rows3, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedPanelLeft = withUnistyles(PanelLeft, (theme) => ({
@@ -122,6 +127,10 @@ function FolderTreeIcon({ size }: CommandCenterIconProps) {
 
 function CircleDashedIcon({ size }: CommandCenterIconProps) {
   return <ThemedCircleDashed size={size} strokeWidth={2.2} />;
+}
+
+function Rows3Icon({ size }: CommandCenterIconProps) {
+  return <ThemedRows3 size={size} strokeWidth={2.2} />;
 }
 
 function PanelLeftIcon({ size }: CommandCenterIconProps) {
@@ -377,7 +386,8 @@ export function CommandCenterRootActions() {
             : t("shell.commandCenter.groupByStatus"),
         },
         icons: { project: FolderIcon, status: CircleDashedIcon },
-        setGroupMode,
+        // All keeps the view it was left in; a docked frame names the folders, so it shows them.
+        setGroupMode: threadSections ? setGroupMode : showSidebarList,
       }),
       ...buildViewModeContributions({
         supported: threadFoldersSupported,
@@ -386,8 +396,9 @@ export function CommandCenterRootActions() {
           section: t("shell.commandCenter.actions"),
           showFolders: VIEW_MODE_WORDS.showFolders,
           showByDirectory: VIEW_MODE_WORDS.showByDirectory,
+          showRecent: VIEW_MODE_WORDS.showRecent,
         },
-        icons: { folders: FolderIcon, directory: FolderTreeIcon },
+        icons: { folders: FolderIcon, directory: FolderTreeIcon, recent: Rows3Icon },
         setViewMode: setSidebarViewMode,
       }),
     );

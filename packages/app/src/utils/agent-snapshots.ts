@@ -176,6 +176,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
+    lastActivityAt: agent.lastActivityAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
     rewind: agent.rewind,
@@ -208,6 +209,11 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     archivedAt: agent.archivedAt?.toISOString() ?? null,
     finishedHelperSince: agent.finishedHelperSince,
   };
+}
+
+// COMPAT(agentLastActivity): added 2026-12-29; absent where the record's own time is the same.
+function lastActivityOf(snapshot: AgentSnapshotPayload): Date {
+  return new Date(snapshot.lastActivityAt ?? snapshot.updatedAt);
 }
 
 export function normalizeAgentSnapshot(
@@ -255,7 +261,7 @@ export function normalizeAgentSnapshot(
     createdAt,
     updatedAt,
     lastUserMessageAt,
-    lastActivityAt: updatedAt,
+    lastActivityAt: lastActivityOf(snapshot),
     capabilities: rewindableCapabilities(snapshot),
     currentModeId: snapshot.currentModeId,
     availableModes: snapshot.availableModes ?? [],

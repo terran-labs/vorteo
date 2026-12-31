@@ -4,8 +4,8 @@ import type { SidebarStatePatch } from "@getpaseo/protocol/sidebar-state";
 import { readSidebarViewMode, setSidebarViewMode } from "./view-mode";
 
 describe("readSidebarViewMode", () => {
-  it("reads the exact directory value as By directory", () => {
-    expect(readSidebarViewMode("directory")).toBe("directory");
+  it.each(["directory", "recent"] as const)("reads the exact %s value as that view", (value) => {
+    expect(readSidebarViewMode(value)).toBe(value);
   });
 
   it.each([undefined, "", "status", "Directory"])("reads %s as the folder view", (value) => {

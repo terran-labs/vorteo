@@ -2,6 +2,10 @@ import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarSync } from "@/sidebar-state/use-sidebar-sync";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useWorkspaceRowStates } from "@/workspace-status/use-workspace-row-states";
+import { useStatusThreads } from "@/workspace-status/use-status-threads";
+import { useSidebarListMode } from "@/folders-view/directories/sidebar-list-mode";
+import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
+import { useLocalDay } from "@/hooks/use-local-day";
 import { useProjectExpansion } from "./use-project-expansion";
 import React, { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,7 +21,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import {
   hasActiveSidebarLabelFilter,
   useSidebarViewStore,
-  type SidebarGroupMode,
+  type SidebarListMode,
 } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
@@ -42,7 +46,7 @@ interface SidebarModel extends SidebarWorkspacesListResult {
   /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
   resolvedProjectFilters: readonly string[];
   hasProjectsBeforeFilter: boolean;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   workspaceGroups: SidebarWorkspaceGroup[];
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
@@ -67,7 +71,8 @@ export function SidebarModelProvider({
   const modelActive = active !== false || keyboardNavigationActive;
   const list = useSidebarWorkspacesList({ enabled: modelActive });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
-  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const groupMode = useSidebarListMode();
+  const today = useLocalDay(modelActive && groupMode === "recent");
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
@@ -160,6 +165,13 @@ export function SidebarModelProvider({
     filteredWorkspaceEntriesByKey,
     modelActive && groupMode === "status",
   );
+  // Where folders sort the threads a workspace is only where one runs, so status and recent list
+  // threads too.
+  const listsThreads = useSidebarStructure() === "folders";
+  const statusThreads = useStatusThreads(
+    filteredWorkspaceEntriesByKey,
+    modelActive && groupMode !== "project" && listsThreads,
+  );
   // Standard themes pair the status list with an Active / All switcher (`useHasThreadSections`),
   // so Idle rows live under All while docked themes keep Idle in their standalone status view.
   const excludeIdleInStatus = !useIsDockedChrome();
@@ -177,8 +189,10 @@ export function SidebarModelProvider({
       factorySupportedHosts,
       folderState,
       workspaceRowStates,
+      statusThreads,
       workspaceItemOrder: manualSort ? ("saved" as const) : ("given" as const),
       excludeIdleInStatus,
+      today,
       t,
     }),
     [
@@ -195,7 +209,9 @@ export function SidebarModelProvider({
       filteredWorkspaceEntriesByKey,
       factorySupportedHosts,
       workspaceRowStates,
+      statusThreads,
       excludeIdleInStatus,
+      today,
       t,
     ],
   );

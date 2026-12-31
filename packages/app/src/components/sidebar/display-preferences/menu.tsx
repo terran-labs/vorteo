@@ -28,6 +28,7 @@ import {
   GripVertical,
   Layers,
   MessageSquare,
+  Rows3,
   Server,
   Settings,
   Tag,
@@ -45,6 +46,7 @@ import { HostStatusDot } from "@/components/host-status-dot";
 import { useHosts } from "@/runtime/host-runtime";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { showSidebarList, useSidebarListMode } from "@/folders-view/directories/sidebar-list-mode";
 import { useHasThreadSections } from "@/components/sidebar/thread-sections";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
@@ -55,7 +57,7 @@ import type { Theme } from "@/styles/theme";
 import {
   hasActiveSidebarLabelFilter,
   SIDEBAR_UNLABELLED_LABEL_KEY,
-  type SidebarGroupMode,
+  type SidebarListMode,
 } from "@/stores/sidebar-view-store";
 import { workspaceLabelKey, type WorkspaceLabelColor } from "@getpaseo/protocol/workspace-labels";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
@@ -124,9 +126,10 @@ type OptionIcon = ComponentType<{
 
 // Options carry icons; the root rows deliberately do not. The root is four labels with their
 // current values, and a column of icons there would be decoration competing with the values.
-const GROUPING_ICONS: Record<SidebarGroupMode, OptionIcon> = {
+const GROUPING_ICONS: Record<SidebarListMode, OptionIcon> = {
   project: withUnistyles(Folder),
   status: withUnistyles(CircleDashed),
+  recent: withUnistyles(Rows3),
 };
 
 const TITLE_SOURCE_ICONS: Record<WorkspaceTitleSource, OptionIcon> = {
@@ -159,17 +162,20 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
-const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status"];
+const GROUPING_MODES: readonly SidebarListMode[] = ["project", "status"];
+/** Recent lists threads, so it is offered where a Host files them. */
+const FOLDER_GROUPING_MODES: readonly SidebarListMode[] = ["project", "recent", "status"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
-const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
+const GROUPING_LABEL_KEYS: Record<SidebarListMode, string> = {
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
+  recent: "sidebar.listHeader.recent",
 };
 
 /** Grouping by project draws the folder sidebar where a Host files threads, so it reads "Folder". */
-const FOLDER_GROUPING_LABELS: Partial<Record<SidebarGroupMode, string>> = { project: "Folder" };
+const FOLDER_GROUPING_LABELS: Partial<Record<SidebarListMode, string>> = { project: "Folder" };
 
 const TITLE_SOURCE_LABEL_KEYS: Record<WorkspaceTitleSource, string> = {
   title: "sidebar.display.titleSource.title",
@@ -215,6 +221,7 @@ export function useSidebarDisplayPreferenceSection(): {
 } {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
+  const grouping = useSidebarListMode();
 
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
@@ -283,19 +290,19 @@ export function useSidebarDisplayPreferenceSection(): {
         title: t("sidebar.display.grouping.label"),
         content: (
           <OptionList
-            values={GROUPING_MODES}
+            values={folderWords ? FOLDER_GROUPING_MODES : GROUPING_MODES}
             icons={GROUPING_ICONS}
             labelKeys={GROUPING_LABEL_KEYS}
             labels={groupingLabels}
-            selectedValue={preferences.grouping}
-            onSelect={preferences.setGrouping}
+            selectedValue={grouping}
+            onSelect={showSidebarList}
             testIDPrefix="sidebar-grouping"
           />
         ),
       });
     }
 
-    if (preferences.grouping === "project") {
+    if (grouping === "project") {
       definitions.push({
         id: "sort",
         title: t("sidebar.display.sort.label"),
@@ -344,6 +351,8 @@ export function useSidebarDisplayPreferenceSection(): {
     showHostFilter,
     showProjectFilter,
     groupingLabels,
+    folderWords,
+    grouping,
     allProjects,
     resolvedProjectFilters,
     showLabelFilter,
@@ -357,15 +366,13 @@ export function useSidebarDisplayPreferenceSection(): {
         <MenuSubTrigger
           id="grouping"
           leading={ROOT_LEADING_ICONS.grouping}
-          value={
-            groupingLabels?.[preferences.grouping] ?? t(GROUPING_LABEL_KEYS[preferences.grouping])
-          }
+          value={groupingLabels?.[grouping] ?? t(GROUPING_LABEL_KEYS[grouping])}
           testID="sidebar-display-grouping"
         >
           {t("sidebar.display.grouping.label")}
         </MenuSubTrigger>
       ) : null}
-      {preferences.grouping === "project" ? (
+      {grouping === "project" ? (
         <MenuSubTrigger
           id="sort"
           leading={ROOT_LEADING_ICONS.sort}
@@ -376,7 +383,7 @@ export function useSidebarDisplayPreferenceSection(): {
           {t("sidebar.display.sort.label")}
         </MenuSubTrigger>
       ) : null}
-      <ThreadOrderToggle grouping={preferences.grouping} />
+      <ThreadOrderToggle grouping={grouping} />
       <MenuSubTrigger
         id="titleSource"
         leading={ROOT_LEADING_ICONS.titleSource}

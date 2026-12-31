@@ -11,6 +11,9 @@ import { useSidebarFocusStore } from "@/sidebar-focus/store";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarPinsVisibilityStore } from "@/stores/sidebar-pins-visibility-store";
+import { sidebarListMode } from "@/folders-view/directories/sidebar-list-mode";
+import { readSidebarViewMode } from "@/folders-view/directories/view-mode";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSidebarListTop, useSidebarPinsPlace } from "./list-top";
 import type { ThemeChrome } from "@/styles/theme";
@@ -49,7 +52,9 @@ let root: Root;
 
 /** The list's section of the sidebar, with a plain block where the folder list goes. */
 function ListSection() {
-  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const stored = useSidebarViewStore((state) => state.groupMode);
+  const viewMode = useSidebarFolderStore((state) => readSidebarViewMode(state.sidebarViewMode));
+  const groupMode = sidebarListMode({ structure: "folders", groupMode: stored, viewMode });
   const place = useSidebarPinsPlace("folders", groupMode);
   const top = useSidebarListTop({ place, groupMode, navigation: undefined });
   return (
@@ -230,6 +235,42 @@ test("the header hides Pinned, brings it back unfolded, and keeps Status apart",
     kind: "folder",
     folderId: "kitchen",
   });
+});
+
+test("the header opens Recent, and leaving it by either button never returns to it", async () => {
+  const synced = useSidebarSyncStatus.getState();
+  await render();
+  const header = page.getByTestId("sidebar-list-header");
+  const recent = page.getByTestId("sidebar-header-recent");
+  const status = page.getByTestId("sidebar-header-status");
+  // A Host that files no threads cannot store the choice, so the button is not offered.
+  await expect.element(recent).not.toBeInTheDocument();
+  await act(async () =>
+    useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true }),
+  );
+  try {
+    await recent.click();
+    await expect.element(recent).toHaveAttribute("aria-pressed", "true");
+    await expect.element(header).toHaveTextContent("Recent");
+    expect(useSidebarViewStore.getState().groupMode).toBe("project");
+    expect(useSidebarFolderStore.getState().sidebarViewMode).toBe("recent");
+
+    await status.click();
+    await expect.element(recent).toHaveAttribute("aria-pressed", "false");
+    await status.click();
+    await expect.element(header).toHaveTextContent("Folders");
+
+    await recent.click();
+    await recent.click();
+    await expect.element(header).toHaveTextContent("Folders");
+
+    // A pinned folder shows in the folder list, so pressing it leaves Recent.
+    await recent.click();
+    await page.getByTestId("global-pinned-folder-kitchen").click();
+    await expect.element(header).toHaveTextContent("Folders");
+  } finally {
+    await act(async () => useSidebarSyncStatus.setState(synced));
+  }
 });
 
 test("New offers a folder only where the folder list's dialog can answer", async () => {

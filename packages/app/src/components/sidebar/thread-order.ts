@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import type { LayoutSettingWord } from "@/layout-settings/registry";
 import { shallow } from "zustand/shallow";
-import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
   useSidebarThreadOrderStore,
@@ -20,7 +20,7 @@ const EMPTY_TIMESTAMPS_MAP: ReadonlyMap<string, ThreadOrderTimestamps> = new Map
 /**
  * The thread order toggle belongs to the project-grouped sidebar.
  */
-export function shouldShowProjectsHeaderThreadOrderToggle(groupMode: SidebarGroupMode): boolean {
+export function shouldShowProjectsHeaderThreadOrderToggle(groupMode: SidebarListMode): boolean {
   return groupMode === "project";
 }
 

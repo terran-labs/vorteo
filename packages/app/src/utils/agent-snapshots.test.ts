@@ -61,6 +61,17 @@ describe("normalizeAgentSnapshot", () => {
       expect(imported.capabilities.supportsRewindFiles).toBe(false);
     }
   });
+  it("reads when a thread was last active, and falls back to its record's time without it", () => {
+    const active = "2026-04-01T00:00:00.000Z";
+    const upkept = normalizeAgentSnapshot(
+      { ...createSnapshot(), lastActivityAt: active },
+      "server-1",
+    );
+    expect(upkept.lastActivityAt).toEqual(new Date(active));
+    expect(projectAgentSnapshot(upkept).lastActivityAt).toBe(active);
+    const plain = normalizeAgentSnapshot(createSnapshot(), "server-1");
+    expect(plain.lastActivityAt).toEqual(plain.updatedAt);
+  });
   it("keeps the hosted flag through the snapshot boundary and leaves it out for local agents", () => {
     const hosted = normalizeAgentSnapshot({ ...createSnapshot(), hosted: true }, "server-1");
     expect(hosted.hosted).toBe(true);

@@ -2093,6 +2093,8 @@ export const es: TranslationResources = {
       hidePinned: "Ocultar anclados",
       showStatus: "Mostrar por estado",
       showFolders: "Mostrar carpetas",
+      recent: "Recientes",
+      showRecent: "Mostrar por recientes",
     },
     host: {
       noHost: "Sin anfitrión",

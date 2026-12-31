@@ -1,3 +1,4 @@
+import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
 import type { PlaceDirectory } from "@/folders-view/dialogs/set-place-dialog";
 import type { FolderTree, FolderViewThread } from "@/folders-view/model/rows";
 import { treeThreadEntry, type ThreadRef, type TreeState } from "@/folders-view/model/tree-wire";
@@ -117,7 +118,7 @@ export function newFolderParentGone(parentId: string | null, tree: TreeState): b
 export interface RailFolderChoice {
   /** Expand the sidebar and open the folder there. */
   open: boolean;
-  /** Switch back from By directory first, where the folder is not drawn. */
+  /** Switch back from By directory or Recent first, where the folder is not drawn. */
   showFolders: boolean;
 }
 
@@ -127,8 +128,8 @@ export interface RailFolderChoice {
  */
 export function railFolderChoice(input: {
   canExpand: boolean;
-  viewMode: "folders" | "directory";
+  viewMode: SidebarViewMode;
 }): RailFolderChoice {
   if (!input.canExpand) return { open: false, showFolders: false };
-  return { open: true, showFolders: input.viewMode === "directory" };
+  return { open: true, showFolders: input.viewMode !== "folders" };
 }

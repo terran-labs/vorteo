@@ -171,7 +171,7 @@ import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
-import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { type SidebarListMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 import { usePanelStore } from "@/stores/panel-store";
 import {
@@ -220,7 +220,7 @@ function isSidebarSkeletonLoading({
 }: {
   isInitialLoad: boolean;
   hasActiveHostFilter: boolean;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   sidebarStructure: SidebarStructure;
 }): boolean {
   if (isInitialLoad && !hasActiveHostFilter) return true;
@@ -246,7 +246,7 @@ interface SidebarSharedProps {
   isInitialLoad: boolean;
   isRevalidating: boolean;
   isManualRefresh: boolean;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   sidebarStructure: SidebarStructure;
   collapsedProjectKeys: ReadonlySet<string>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
@@ -1301,10 +1301,11 @@ export function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const folderCollapseAll = useFolderCollapseAllState();
-  const { projects: sidebarProjects, workspaceGroups } = useSidebarModel();
+  const { projects: sidebarProjects, workspaceGroups, groupMode } = useSidebarModel();
   // The menu folds the rows of the chosen list.
   const openThreads = useOpenThreadSection();
   const activeThreadsOpen = useHasThreadSections() && openThreads === "active";
+  const foldsGroups = activeThreadsOpen || groupMode === "recent";
   const collapsedGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
   );
@@ -1318,7 +1319,7 @@ export function SidebarToolbar({
     (state) => state.setAllProjectsCollapsed,
   );
   const collapseAllAction = useMemo(() => {
-    if (activeThreadsOpen) {
+    if (foldsGroups) {
       const keys = workspaceGroups.map((group) => group.key);
       if (keys.length === 0) return null;
       const anyExpanded = keys.some((key) => !collapsedGroupKeys.has(key));
@@ -1347,7 +1348,7 @@ export function SidebarToolbar({
       },
     };
   }, [
-    activeThreadsOpen,
+    foldsGroups,
     collapsedGroupKeys,
     setAllGroupsCollapsed,
     workspaceGroups,

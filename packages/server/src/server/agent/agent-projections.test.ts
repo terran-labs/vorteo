@@ -412,6 +412,19 @@ describe("toAgentPayload", () => {
     });
   });
 
+  it("sends when a thread was last active once upkeep has moved its record's own time", () => {
+    const record = toStoredAgentRecord(
+      createManagedAgent({ provider: "codex", config: { provider: "codex" } }),
+    );
+    expect(buildStoredAgentPayload(record, ["codex"])).not.toHaveProperty("lastActivityAt");
+
+    const upkept = { ...record, updatedAt: "2099-01-01T00:00:00.000Z" };
+    expect(buildStoredAgentPayload(upkept, ["codex"])).toMatchObject({
+      updatedAt: "2099-01-01T00:00:00.000Z",
+      lastActivityAt: record.updatedAt,
+    });
+  });
+
   it("strips MCP and system prompt metadata from stored wire payloads while preserving private persistence", () => {
     const record = toStoredAgentRecord(
       createManagedAgent({

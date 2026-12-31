@@ -1,10 +1,11 @@
 import { useCallback, useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { CircleDashed, Clock, Pin } from "lucide-react-native";
+import { CircleDashed, Clock, Pin, Rows3 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { showSidebarList } from "@/folders-view/directories/sidebar-list-mode";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { useFolderDialogHostDrawn } from "@/folders-view/list/folder-dialog-presence";
 import {
@@ -13,13 +14,14 @@ import {
 } from "@/folders-view/list/folder-requests";
 import { useStartThreadInFolder } from "@/folders-view/list/folder-sidebar-controls";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
+import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { usePanelStore } from "@/stores/panel-store";
 import {
   selectPinsVisible,
   useSidebarPinsVisibilityStore,
 } from "@/stores/sidebar-pins-visibility-store";
 import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
-import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import type { Theme } from "@/styles/theme";
 import {
   resolveThreadOrderToggleLabels,
@@ -31,6 +33,7 @@ import { useSidebarActionSize } from "./use-sidebar-action-size";
 type HeaderIcon = ComponentType<{ size: number; uniProps: (theme: Theme) => { color: string } }>;
 const PinGlyph = withUnistyles(Pin);
 const StatusGlyph = withUnistyles(CircleDashed);
+const RecentGlyph = withUnistyles(Rows3);
 const ClockGlyph = withUnistyles(Clock);
 const onColor = (theme: Theme) => ({ color: theme.colors.foreground });
 const offColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -75,7 +78,7 @@ function HeaderToggle({
   );
 }
 
-function PinsToggle({ groupMode }: { groupMode: SidebarGroupMode }) {
+function PinsToggle({ groupMode }: { groupMode: SidebarListMode }) {
   const { t } = useTranslation();
   const visible = useSidebarPinsVisibilityStore((state) => selectPinsVisible(state, groupMode));
   const toggle = useCallback(() => {
@@ -96,11 +99,11 @@ function PinsToggle({ groupMode }: { groupMode: SidebarGroupMode }) {
   );
 }
 
-function StatusToggle({ groupMode }: { groupMode: SidebarGroupMode }) {
+function StatusToggle({ groupMode }: { groupMode: SidebarListMode }) {
   const { t } = useTranslation();
   const status = groupMode === "status";
   const toggle = useCallback(() => {
-    useSidebarViewStore.getState().setGroupMode(status ? "project" : "status");
+    showSidebarList(status ? "project" : "status");
   }, [status]);
   return (
     <HeaderToggle
@@ -113,8 +116,28 @@ function StatusToggle({ groupMode }: { groupMode: SidebarGroupMode }) {
   );
 }
 
+/** Every thread by when the owner last wrote in it, where the sidebar's Host can keep the choice. */
+function RecentToggle({ groupMode }: { groupMode: SidebarListMode }) {
+  const { t } = useTranslation();
+  const offered = useThreadFoldersSupported();
+  const recent = groupMode === "recent";
+  const toggle = useCallback(() => {
+    showSidebarList(recent ? "project" : "recent");
+  }, [recent]);
+  if (!offered) return null;
+  return (
+    <HeaderToggle
+      icon={RecentGlyph}
+      on={recent}
+      label={t(recent ? "sidebar.listHeader.showFolders" : "sidebar.listHeader.showRecent")}
+      onPress={toggle}
+      testID="sidebar-header-recent"
+    />
+  );
+}
+
 /** Newest first or recent activity, wherever the View menu offers the same choice. */
-function ThreadOrderToggle({ groupMode }: { groupMode: SidebarGroupMode }) {
+function ThreadOrderToggle({ groupMode }: { groupMode: SidebarListMode }) {
   const { t } = useTranslation();
   const offered =
     useLayoutSetting("threadOrder") === "newest" &&
@@ -133,6 +156,12 @@ function ThreadOrderToggle({ groupMode }: { groupMode: SidebarGroupMode }) {
   );
 }
 
+const TITLE_KEYS: Record<SidebarListMode, string> = {
+  project: "sidebar.listHeader.folders",
+  status: "sidebar.display.grouping.status",
+  recent: "sidebar.listHeader.recent",
+};
+
 /** The top New button. It follows the open workspace, so it is a part of its own. */
 function HeaderNewButton({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const startThread = useStartThreadInFolder(onBeforeNavigate);
@@ -148,26 +177,25 @@ function HeaderNewButton({ onBeforeNavigate }: { onBeforeNavigate?: () => void }
 
 /**
  * The header row of a docked frame's folder sidebar: which list is shown, and one press each for
- * Pinned, thread order, folders or status, and New. It stays above Pinned, so no button moves
+ * Pinned, thread order, Recent, status, and New. It stays above Pinned, so no button moves
  * under the pointer.
  */
 export function SidebarListHeader({
   groupMode,
   onBeforeNavigate,
 }: {
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   onBeforeNavigate?: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <View style={styles.row} testID="sidebar-list-header">
       <Text style={styles.title} numberOfLines={1}>
-        {t(
-          groupMode === "status" ? "sidebar.display.grouping.status" : "sidebar.listHeader.folders",
-        )}
+        {t(TITLE_KEYS[groupMode])}
       </Text>
       <PinsToggle groupMode={groupMode} />
       <ThreadOrderToggle groupMode={groupMode} />
+      <RecentToggle groupMode={groupMode} />
       <StatusToggle groupMode={groupMode} />
       <HeaderNewButton onBeforeNavigate={onBeforeNavigate} />
     </View>

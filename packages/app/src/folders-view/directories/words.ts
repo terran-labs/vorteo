@@ -41,4 +41,5 @@ export function threadCount(count: number): string {
 export const VIEW_MODE_WORDS = {
   showFolders: "Show folders",
   showByDirectory: "Show by directory",
+  showRecent: "Show recent threads",
 };

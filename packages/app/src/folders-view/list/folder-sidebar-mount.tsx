@@ -30,7 +30,7 @@ import { useCreateSidebarFolderAction, useThreadFoldersSupported } from "@/sideb
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
 import { useSessionStore } from "@/stores/session-store";
-import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
 import { demoFolderSetupInput, demoFolderView } from "../state/demo-setup";
 import { toFolderSidebarThreads } from "../state/folder-view-threads";
@@ -66,7 +66,7 @@ function useProjectNames(): ReadonlyMap<string, string> {
 
 interface FolderSidebarSwitchProps {
   structure: SidebarStructure;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projects: readonly SidebarProjectEntry[];
   listTopComponent: ReactNode;
@@ -143,11 +143,17 @@ export function FolderSidebarSwitch({
   );
   const folderShortcuts = useMemo(() => <OpenSpaceArchiveShortcut />, []);
   const activeToday = useMemo(() => {
-    if (structure !== "folders" || groupMode !== "status") return children;
+    if (structure !== "folders" || groupMode === "project") return children;
+    const list = (
+      <>
+        {children}
+        {folderShortcuts}
+      </>
+    );
     if (demo) {
       return (
         <DemoFolderActiveFocusScope workspaceEntries={workspaceEntries} projects={projects}>
-          {children}
+          {list}
         </DemoFolderActiveFocusScope>
       );
     }
@@ -158,13 +164,14 @@ export function FolderSidebarSwitch({
         projectNames={projectNames}
         onBeforeNavigate={onBeforeNavigate}
       >
-        {children}
+        {list}
       </FolderActiveFocusScope>
     );
   }, [
     allProjects,
     children,
     demo,
+    folderShortcuts,
     groupMode,
     onBeforeNavigate,
     projectNames,
@@ -389,7 +396,7 @@ function DemoFolderActiveFocusScope({
 
 interface FolderRailSwitchProps {
   structure: SidebarStructure;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   header: ReactNode;
   footer: ReactNode;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -400,7 +407,7 @@ interface FolderRailSwitchProps {
 
 /** The collapsed sidebar: the folder rail where the folder sidebar is drawn, else today's rail. */
 export function FolderRailSwitch(props: FolderRailSwitchProps) {
-  const ours = props.groupMode === "project" && !isDemo();
+  const ours = props.groupMode !== "status" && !isDemo();
   if (ours && props.structure === "folders") return <MountedFolderRail {...props} />;
   // While the sidebar learns which list it draws, an empty rail: today's would flash first.
   if (ours && props.structure === "loading") {
@@ -457,7 +464,8 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
   const showThreadsInSidebar = useCallback(() => {
     if (!canExpand) return;
     useSidebarFocusStore.getState().setFocus(null);
-    if (viewMode !== "folders") setSidebarViewMode("folders");
+    // Recent lists the threads too, so it stays.
+    if (viewMode === "directory") setSidebarViewMode("folders");
     onExpand();
   }, [canExpand, onExpand, viewMode]);
   return (

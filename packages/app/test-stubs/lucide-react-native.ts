@@ -126,6 +126,7 @@ export const QrCode = StubIcon;
 export const RefreshCcw = StubIcon;
 export const RefreshCw = StubIcon;
 export const Rows2 = StubIcon;
+export const Rows3 = StubIcon;
 export const RotateCw = StubIcon;
 export const Scan = StubIcon;
 export const Search = StubIcon;

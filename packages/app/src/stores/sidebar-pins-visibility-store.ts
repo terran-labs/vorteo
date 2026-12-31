@@ -3,7 +3,7 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 import { z } from "zod";
 import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
-import type { SidebarGroupMode } from "./sidebar-view-store";
+import type { SidebarListMode } from "./sidebar-view-store";
 
 const SIDEBAR_PINS_VISIBILITY_STORAGE_KEY = "sidebar-pins-visibility";
 
@@ -13,14 +13,14 @@ const PersistedSidebarPinsVisibilitySchema = z.strictObject({
 });
 
 interface SidebarPinsVisibilityPersistedState {
-  /** Pinned above the folders (and By directory). */
+  /** Pinned above the folders, By directory and Recent. */
   pinsVisible: boolean;
   /** Pinned above the status list, which starts without it. */
   statusPinsVisible: boolean;
 }
 
 interface SidebarPinsVisibilityState extends SidebarPinsVisibilityPersistedState {
-  togglePinsVisible: (groupMode: SidebarGroupMode) => void;
+  togglePinsVisible: (groupMode: SidebarListMode) => void;
 }
 
 const DEFAULT_VISIBILITY: SidebarPinsVisibilityPersistedState = {
@@ -30,7 +30,7 @@ const DEFAULT_VISIBILITY: SidebarPinsVisibilityPersistedState = {
 
 export function selectPinsVisible(
   state: SidebarPinsVisibilityPersistedState,
-  groupMode: SidebarGroupMode,
+  groupMode: SidebarListMode,
 ): boolean {
   return groupMode === "status" ? state.statusPinsVisible : state.pinsVisible;
 }

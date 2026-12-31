@@ -33,7 +33,10 @@ import { useToast } from "@/contexts/toast-context";
 import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
-import { collectFocusedSpaceKeys } from "@/folders-view/model/focus-world";
+import {
+  collectFocusedSpaceKeys,
+  collectFocusedThreadKeys,
+} from "@/folders-view/model/focus-world";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
 import {
   addSystemHelperRows,
@@ -50,7 +53,7 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
 import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
-import { SidebarFocusProvider } from "@/sidebar-focus/context";
+import { SidebarFocusProvider, type SidebarFocusController } from "@/sidebar-focus/context";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type { Agent } from "@/stores/session-store";
@@ -556,6 +559,31 @@ function FolderFocusBreadcrumb({
   );
 }
 
+/** The Spaces and threads inside the focused folder or thread, which Active is narrowed to. */
+function useFocusedArea({
+  target,
+  folder,
+  thread,
+  workspaceEntries,
+}: Pick<ReturnType<typeof useFolderFocus>, "folder" | "thread"> & {
+  target: SidebarFocusController["focus"];
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}): Pick<ActiveFocusScope, "focusedSpaceKeys" | "focusedThreadKeys"> {
+  return useMemo(
+    () => ({
+      focusedSpaceKeys: collectFocusedSpaceKeys({
+        target,
+        folder,
+        thread,
+        spaceByFolder: spacesByFolderId(workspaceEntries.values()),
+        spaceKey: activeFocusSpaceKey,
+      }),
+      focusedThreadKeys: collectFocusedThreadKeys({ target, folder, thread }),
+    }),
+    [folder, target, thread, workspaceEntries],
+  );
+}
+
 function buildFocusBreadcrumb(input: {
   focus: Pick<FolderFocus<FolderSidebarThread>, "trail" | "folder">;
   folderMenuFacts: (folderId: string) => FolderMenuFacts;
@@ -611,24 +639,10 @@ export function FolderActiveFocusScope({
       }),
     [controls.folderMenuFacts, controls.renderFolderMenu, folder, trail],
   );
-  const spaceByFolder = useMemo(
-    () => spacesByFolderId(workspaceEntries.values()),
-    [workspaceEntries],
-  );
-  const focusedSpaceKeys = useMemo(
-    () =>
-      collectFocusedSpaceKeys({
-        target: controller.focus,
-        folder,
-        thread,
-        spaceByFolder,
-        spaceKey: activeFocusSpaceKey,
-      }),
-    [controller.focus, folder, spaceByFolder, thread],
-  );
+  const focused = useFocusedArea({ target: controller.focus, folder, thread, workspaceEntries });
   const scope = useMemo<ActiveFocusScope>(
-    () => ({ breadcrumb, focusedSpaceKeys }),
-    [breadcrumb, focusedSpaceKeys],
+    () => ({ breadcrumb, ...focused }),
+    [breadcrumb, focused],
   );
   return (
     <SidebarFocusProvider value={controller}>
@@ -690,24 +704,10 @@ export function FolderActiveFocusScopeForDemo({
     () => (trail === null ? null : <SidebarFocusBreadcrumb trail={trail} />),
     [trail],
   );
-  const spaceByFolder = useMemo(
-    () => spacesByFolderId(workspaceEntries.values()),
-    [workspaceEntries],
-  );
-  const focusedSpaceKeys = useMemo(
-    () =>
-      collectFocusedSpaceKeys({
-        target: controller.focus,
-        folder,
-        thread,
-        spaceByFolder,
-        spaceKey: activeFocusSpaceKey,
-      }),
-    [controller.focus, folder, spaceByFolder, thread],
-  );
+  const focused = useFocusedArea({ target: controller.focus, folder, thread, workspaceEntries });
   const scope = useMemo<ActiveFocusScope>(
-    () => ({ breadcrumb, focusedSpaceKeys }),
-    [breadcrumb, focusedSpaceKeys],
+    () => ({ breadcrumb, ...focused }),
+    [breadcrumb, focused],
   );
   return (
     <SidebarFocusProvider value={controller}>

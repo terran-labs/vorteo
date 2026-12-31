@@ -3,12 +3,14 @@ import { i18n } from "@/i18n/i18next";
 import type { Agent } from "@/stores/session-store";
 import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
+import { workspaceStatusThreads } from "@/workspace-status/status-threads";
 import {
   buildStatusGroups,
   buildStatusShortcutIndex,
   getStatusBucketLabel,
   workspaceRowState,
   type StatusGroup,
+  type StatusGroupRow,
 } from "./sidebar-status-view-model";
 
 function ws(
@@ -213,7 +215,7 @@ describe("buildStatusGroups", () => {
     // Each group has exactly one row with the matching bucket
     for (const group of groups) {
       expect(group.rows).toHaveLength(1);
-      expect(group.rows[0]?.statusBucket).toBe(group.bucket);
+      expect(group.rows[0]?.workspace.statusBucket).toBe(group.bucket);
     }
   });
 });
@@ -267,7 +269,7 @@ describe("Spaces that ask nothing of you but are not idle", () => {
       ]),
     );
     const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t, rowStates);
-    const names = (rows: SidebarWorkspaceEntry[]) => rows.map((row) => row.name).join(", ");
+    const names = (rows: StatusGroupRow[]) => rows.map((row) => row.workspace.name).join(", ");
     expect(groups.map(({ label, rows }) => [label, names(rows)])).toEqual([
       ["Waiting", "bath"],
       ["Usage limit", "roof"],
@@ -277,16 +279,127 @@ describe("Spaces that ask nothing of you but are not idle", () => {
   });
 });
 
+describe("the threads of one workspace", () => {
+  const bath = ws({ workspaceKey: "srv:bath", name: "Order the tiles", statusBucket: "running" });
+  function thread(id: string, rest: Partial<Agent>): Agent {
+    return {
+      serverId: "srv",
+      id,
+      title: id,
+      workspaceId: "bath",
+      status: "idle",
+      turn: { phase: "idle" },
+      parentAgentId: null,
+      archivedAt: null,
+      createdAt: d("2026-11-01T00:00:00Z"),
+      updatedAt: d("2026-12-24T05:21:00Z"),
+      lastActivityAt: d("2026-11-01T00:00:00Z"),
+      lastUserMessageAt: null,
+      attentionTimestamp: null,
+      pendingPermissions: [],
+      labels: {},
+      ...rest,
+    } as unknown as Agent;
+  }
+  function listed(
+    agents: Agent[],
+    options?: Partial<Parameters<typeof workspaceStatusThreads>[0]>,
+  ) {
+    const threads = workspaceStatusThreads({
+      workspace: bath,
+      agents: new Map(agents.map((agent) => [agent.id, agent])),
+      ...options,
+    });
+    const groups = buildStatusGroups([bath], emptyProjectNames, i18n.t, undefined, {
+      threads: new Map([[bath.workspaceKey, threads]]),
+    });
+    return groups.map(({ label, rows }) => [label, rows.map((row) => row.thread?.title ?? null)]);
+  }
+
+  it("are each listed by their own name and state, not as the workspace", () => {
+    expect(
+      listed([
+        thread("Estimate vs actual", { requiresAttention: true, attentionReason: "finished" }),
+        thread("Paint colours", {}),
+        thread("Book the plumber", {
+          status: "running",
+          turn: { phase: "open" },
+        } as unknown as Partial<Agent>),
+      ]),
+    ).toEqual([
+      ["Ready to review", ["Estimate vs actual"]],
+      ["Working", ["Book the plumber"]],
+      ["Idle", ["Paint colours"]],
+    ]);
+  });
+
+  it("stand newest first by what happened in them, not by when the Host rewrote their record", () => {
+    expect(
+      listed([
+        thread("Old, rewritten today", {
+          updatedAt: d("2026-12-29T00:00:00Z"),
+          lastActivityAt: d("2026-11-09T00:00:00Z"),
+        }),
+        thread("Asked yesterday", { lastUserMessageAt: d("2026-12-28T00:00:00Z") }),
+        thread("Active last week", { lastActivityAt: d("2026-12-22T00:00:00Z") }),
+      ]),
+    ).toEqual([["Idle", ["Asked yesterday", "Active last week", "Old, rewritten today"]]]);
+  });
+
+  it("keep their place while they work, and move up when the owner writes", () => {
+    const working = { status: "running", turn: { phase: "open" } } as unknown as Partial<Agent>;
+    const first = thread("Working since nine", {
+      ...working,
+      lastUserMessageAt: d("2026-12-29T09:00:00Z"),
+      lastActivityAt: d("2026-12-29T11:00:00Z"),
+    });
+    const second = thread("Working since ten", {
+      ...working,
+      lastUserMessageAt: d("2026-12-29T10:00:00Z"),
+      lastActivityAt: d("2026-12-29T10:00:05Z"),
+    });
+    expect(listed([first, second])).toEqual([
+      ["Working", ["Working since ten", "Working since nine"]],
+    ]);
+    const answered = { ...first, lastUserMessageAt: d("2026-12-29T11:30:00Z") };
+    expect(listed([answered, second])).toEqual([
+      ["Working", ["Working since nine", "Working since ten"]],
+    ]);
+  });
+
+  it("show a finished terminal on the newest one, and a Factory worker's finish as Idle", () => {
+    const threads = [
+      thread("Older", {}),
+      thread("Newer", { lastActivityAt: d("2026-12-22T00:00:00Z") }),
+    ];
+    expect(listed(threads, { terminalFinished: true })).toEqual([
+      ["Ready to review", ["Newer"]],
+      ["Idle", ["Older"]],
+    ]);
+    expect(
+      listed([thread("Issue 7", { requiresAttention: true, attentionReason: "finished" })], {
+        workspace: { ...bath, factoryIssue: { issue: 7, installation: null } },
+      }),
+    ).toEqual([["Idle", ["Issue 7"]]]);
+  });
+
+  it("leave a workspace without any as a row of its own", () => {
+    expect(listed([])).toEqual([["Working", [null]]]);
+  });
+});
+
 describe("buildStatusShortcutIndex", () => {
+  function group(workspaceKeys: string[], bucket: StatusGroup["bucket"]): StatusGroup {
+    const workspaces = workspaceKeys.map((workspaceKey) => ws({ workspaceKey }));
+    const states = new Map(workspaceKeys.map((key) => [key, bucket]));
+    return buildStatusGroups(workspaces, emptyProjectNames, i18n.t, states)[0]!;
+  }
+
   it("assigns sequential numbers in status visual order", () => {
-    const groups: StatusGroup[] = [
-      { bucket: "needs_input", label: "Needs input", rows: [ws({ workspaceKey: "srv:ni" })] },
-      {
-        bucket: "running",
-        label: "Working",
-        rows: [ws({ workspaceKey: "srv:run" }), ws({ workspaceKey: "srv:run2" })],
-      },
-      { bucket: "done", label: "Done", rows: [ws({ workspaceKey: "srv:dn" })] },
+    const groups = [
+      group(["srv:ni"], "needs_input"),
+      group(["srv:run", "srv:run2"], "running"),
+      group(["srv:dn"], "done"),
     ];
 
     const index = buildStatusShortcutIndex(groups);
@@ -299,13 +412,13 @@ describe("buildStatusShortcutIndex", () => {
 
   it("stops at 9 shortcuts", () => {
     const rows = Array.from({ length: 12 }, (_, i) => ws({ workspaceKey: `srv:ws${i}` }));
-    const groups: StatusGroup[] = [{ bucket: "done", label: "Done", rows }];
+    const groups = buildStatusGroups(rows, emptyProjectNames, i18n.t);
 
     const index = buildStatusShortcutIndex(groups);
 
     expect(index.size).toBe(9);
-    expect(index.has("srv:ws8")).toBe(true);
-    expect(index.has("srv:ws9")).toBe(false);
+    expect(index.get(groups[0]!.rows[8]!.rowKey)).toBe(9);
+    expect(index.has(groups[0]!.rows[9]!.rowKey)).toBe(false);
   });
 
   it("returns empty map for empty groups", () => {

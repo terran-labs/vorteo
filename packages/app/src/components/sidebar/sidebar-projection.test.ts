@@ -86,6 +86,7 @@ function projectionInput(options?: {
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
     collapsedProjectKeys: new Set<string>(),
     collapsedWorkspaceGroupKeys: new Set<string>(),
+    today: new Date(2026, 11, 30),
     t: i18n.t,
   };
 }

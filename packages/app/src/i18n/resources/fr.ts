@@ -1981,6 +1981,8 @@ export const fr: TranslationResources = {
       hidePinned: "Masquer les épinglés",
       showStatus: "Afficher par statut",
       showFolders: "Afficher les dossiers",
+      recent: "Récents",
+      showRecent: "Afficher par date récente",
     },
     host: {
       noHost: "Aucun hôte",

@@ -1984,6 +1984,8 @@ export const zhCN: TranslationResources = {
       hidePinned: "隐藏已置顶",
       showStatus: "按状态显示",
       showFolders: "显示文件夹",
+      recent: "最近",
+      showRecent: "按最近显示",
     },
     host: {
       noHost: "没有 Host",

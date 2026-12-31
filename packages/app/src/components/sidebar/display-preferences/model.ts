@@ -5,11 +5,7 @@ import {
   type SidebarWorkspaceTrailing,
   type WorkspaceTitleSource,
 } from "@/hooks/use-settings";
-import {
-  useSidebarViewStore,
-  type SidebarGroupMode,
-  type SidebarLabelFilter,
-} from "@/stores/sidebar-view-store";
+import { useSidebarViewStore, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
 import { DEFAULT_SIDEBAR_CHECKS_DISPLAY, type SidebarChecksDisplay } from "./checks-display";
 import { DEFAULT_SIDEBAR_ROW_ITEMS, type SidebarRowItem, type SidebarRowItems } from "./row-items";
 
@@ -19,10 +15,8 @@ export type SidebarTrailingChoice = Exclude<SidebarWorkspaceTrailing, "none">;
 export interface SidebarDisplayPreferences {
   showBackground: boolean;
   toggleBackground: () => void;
-  grouping: SidebarGroupMode;
   workspaceSort: WorkspaceSort;
   setWorkspaceSort: (sort: WorkspaceSort) => void;
-  setGrouping: (mode: SidebarGroupMode) => void;
   titleSource: WorkspaceTitleSource;
   setTitleSource: (source: WorkspaceTitleSource) => void;
   rowItems: SidebarRowItems;
@@ -47,7 +41,8 @@ export interface SidebarDisplayPreferences {
 /**
  * Every decision the sidebar's display-preferences menu can make, behind one interface.
  *
- * Grouping and filters share the installation sidebar state. Title source and row items
+ * Which list is drawn is `useSidebarListMode`, read by the menu itself: rows import this module.
+ * Filters share the installation sidebar state. Title source and row items
  * use app settings. Callers use the same menu interface for both.
  */
 export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
@@ -55,8 +50,6 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
-  const grouping = useSidebarViewStore((state) => state.groupMode);
-  const setGrouping = useSidebarViewStore((state) => state.setGroupMode);
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
@@ -113,10 +106,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
     () => ({
       showBackground,
       toggleBackground,
-      grouping,
       workspaceSort,
       setWorkspaceSort,
-      setGrouping,
       titleSource: workspaceTitleSource,
       setTitleSource,
       rowItems: sidebarRowItems,
@@ -138,10 +129,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
     [
       showBackground,
       toggleBackground,
-      grouping,
       workspaceSort,
       setWorkspaceSort,
-      setGrouping,
       workspaceTitleSource,
       setTitleSource,
       sidebarRowItems,

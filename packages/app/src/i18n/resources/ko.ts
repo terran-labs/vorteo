@@ -1934,6 +1934,8 @@ export const ko: TranslationResources = {
       hidePinned: "고정됨 숨기기",
       showStatus: "상태별로 표시",
       showFolders: "폴더 표시",
+      recent: "최근",
+      showRecent: "최근순으로 표시",
     },
     host: {
       noHost: "호스트 없음",

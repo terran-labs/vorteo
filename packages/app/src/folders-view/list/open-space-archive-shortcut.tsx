@@ -7,8 +7,8 @@ import { useWorkspaceMenuActions } from "@/workspace/use-workspace-menu-actions"
 const NO_PIN = () => {};
 
 /**
- * The archive shortcut for the open Space while the folder sidebar's lists are drawn. Today's rows
- * hold it otherwise, and the list switch never draws both. It archives as the Space folder's
+ * The archive shortcut for the open Space while the sidebar lists threads, in folders or by status.
+ * Today's workspace rows hold it otherwise. It archives as the Space folder's
  * menu does, through the row's own `useWorkspaceMenuActions`, so the confirmation is the same.
  */
 export function OpenSpaceArchiveShortcut() {

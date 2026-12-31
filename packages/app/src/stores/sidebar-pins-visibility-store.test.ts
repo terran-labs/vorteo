@@ -32,4 +32,6 @@ it("starts with Pinned hidden in Status and remembers each view's own choice", a
   await restored.persist.rehydrate();
   expect(selectPinsVisible(restored.getState(), "project")).toBe(false);
   expect(selectPinsVisible(restored.getState(), "status")).toBe(true);
+  // Recent shows what the folders show.
+  expect(selectPinsVisible(restored.getState(), "recent")).toBe(false);
 });

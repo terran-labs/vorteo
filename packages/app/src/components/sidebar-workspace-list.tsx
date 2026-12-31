@@ -151,7 +151,7 @@ import {
   type SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
+import { useSidebarViewStore, type SidebarListMode } from "@/stores/sidebar-view-store";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
   ContextMenu,
@@ -172,7 +172,7 @@ import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reor
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
-import { useHasThreadSections } from "@/components/sidebar/thread-sections";
+import { useHasThreadSections, useOpenThreadSection } from "@/components/sidebar/thread-sections";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
   SidebarWorkspaceContextMenu,
@@ -398,7 +398,7 @@ interface SidebarWorkspaceListProps {
   collapsedProjectKeys: ReadonlySet<string>;
   onToggleProjectCollapsed: (projectViewKey: string) => void;
   shortcutIndexByWorkspaceKey: Map<string, number>;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   isRefreshing?: boolean;
   onRefresh?: () => void;
   onWorkspacePress?: () => void;
@@ -3173,9 +3173,11 @@ function SidebarGroupedModeList({
 }) {
   const showShortcutBadges = useShowShortcutBadges();
   const hasThreadSections = useHasThreadSections();
+  const openThreads = useOpenThreadSection();
   const activeEmpty =
     !sidebarFilterEmpty &&
     hasThreadSections &&
+    openThreads === "active" &&
     workspaceGroups.length === 0 &&
     workspaceEntriesByKey.size > 0;
   const pinnedWorkspaces = useMemo(

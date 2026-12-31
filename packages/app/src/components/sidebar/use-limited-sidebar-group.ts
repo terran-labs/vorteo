@@ -2,17 +2,17 @@ import { useCallback, useMemo, useState } from "react";
 import {
   selectSidebarGroupVisibility,
   type SidebarGroupItem,
+  type SidebarGroupSelection,
   type SidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "./sidebar-group-visibility";
-import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { selectLimitedTreeRows, type SidebarTreeRow } from "@/sidebar-folders/tree";
 
 const PINNED_POLICY = { kind: "pinned" } as const;
 
 interface LimitedSidebarGroupInput<T> {
   items: readonly T[];
-  selection: ActiveWorkspaceSelection | null;
+  selection: SidebarGroupSelection | null;
   policy?: SidebarGroupVisibilityPolicy<T>;
 }
 

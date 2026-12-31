@@ -1950,6 +1950,8 @@ export const ja: TranslationResources = {
       hidePinned: "固定済みを隠す",
       showStatus: "ステータス別に表示",
       showFolders: "フォルダーを表示",
+      recent: "最近",
+      showRecent: "最近の順に表示",
     },
     host: {
       noHost: "ホストなし",

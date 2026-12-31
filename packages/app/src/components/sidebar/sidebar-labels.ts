@@ -1,13 +1,23 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
-import type { StatusBucket, StatusGroup } from "@/hooks/sidebar-status-view-model";
+import type { RecentGroup } from "@/hooks/sidebar-recent-view-model";
+import type { StatusBucket, StatusGroup, StatusGroupRow } from "@/hooks/sidebar-status-view-model";
 
 export interface SidebarWorkspaceGroup {
   key: string;
   label: string;
-  rows: SidebarWorkspaceEntry[];
-  leading: { kind: "status"; bucket: StatusBucket };
+  rows: StatusGroupRow[];
+  leading: { kind: "status"; bucket: StatusBucket } | { kind: "period" };
+}
+
+export function recentWorkspaceGroups(groups: readonly RecentGroup[]): SidebarWorkspaceGroup[] {
+  return groups.map(({ period, label, rows }) => ({
+    key: `recent:${period}`,
+    label,
+    rows,
+    leading: { kind: "period" },
+  }));
 }
 
 export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWorkspaceGroup[] {

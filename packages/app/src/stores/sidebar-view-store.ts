@@ -9,6 +9,9 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 
 export type SidebarGroupMode = "project" | "status";
 
+/** What the sidebar lists by: a grouping, or every thread by when the owner last wrote in it. */
+export type SidebarListMode = SidebarGroupMode | "recent";
+
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
 const SIDEBAR_VIEW_STORE_VERSION = 8;

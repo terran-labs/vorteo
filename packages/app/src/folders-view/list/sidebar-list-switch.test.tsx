@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
 import type { SidebarStructure } from "@/folders-view/model/structure";
-import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import { SidebarListSwitch } from "./sidebar-list-switch";
 
 type Drawn = "today" | "folders" | "byDirectory" | "loading" | "shortcuts";
@@ -11,7 +11,7 @@ type Drawn = "today" | "folders" | "byDirectory" | "loading" | "shortcuts";
 const cases: {
   name: string;
   structure: SidebarStructure;
-  groupMode?: SidebarGroupMode;
+  groupMode?: SidebarListMode;
   viewMode?: SidebarViewMode;
   drawn: Drawn[];
 }[] = [
@@ -38,6 +38,13 @@ const cases: {
     structure: "folders",
     groupMode: "status",
     viewMode: "directory",
+    drawn: ["today"],
+  },
+  {
+    name: "T7 draws Recent with the list that draws the statuses",
+    structure: "folders",
+    groupMode: "recent",
+    viewMode: "recent",
     drawn: ["today"],
   },
 ];

@@ -2606,6 +2606,8 @@ export const en = {
       hidePinned: "Hide pinned",
       showStatus: "Show by status",
       showFolders: "Show folders",
+      recent: "Recent",
+      showRecent: "Show by recent",
     },
     host: {
       noHost: "No host",

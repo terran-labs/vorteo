@@ -8,11 +8,14 @@ export interface ActiveFocusScope {
    * so Active lists only rows belonging to that area; null when viewing Top level.
    */
   focusedSpaceKeys: ReadonlySet<string> | null;
+  /** The threads inside the focused area, by `folderViewThreadKey`; null when viewing Top level. */
+  focusedThreadKeys: ReadonlySet<string> | null;
 }
 
 export const EMPTY_ACTIVE_FOCUS_SCOPE: ActiveFocusScope = {
   breadcrumb: null,
   focusedSpaceKeys: null,
+  focusedThreadKeys: null,
 };
 
 export const ActiveFocusScopeContext = createContext<ActiveFocusScope>(EMPTY_ACTIVE_FOCUS_SCOPE);

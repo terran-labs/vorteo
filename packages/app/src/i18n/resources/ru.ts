@@ -1991,6 +1991,8 @@ export const ru: TranslationResources = {
       hidePinned: "Скрыть закреплённые",
       showStatus: "Показать по статусу",
       showFolders: "Показать папки",
+      recent: "Недавние",
+      showRecent: "Показать сначала недавние",
     },
     host: {
       noHost: "Нет хоста",

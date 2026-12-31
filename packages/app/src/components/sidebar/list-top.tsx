@@ -8,7 +8,7 @@ import {
   selectPinsVisible,
   useSidebarPinsVisibilityStore,
 } from "@/stores/sidebar-pins-visibility-store";
-import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import type { SidebarListMode } from "@/stores/sidebar-view-store";
 import { GLOBAL_CARD_HEADER_HEIGHT } from "./global-card-budget";
 import { GlobalCardLayoutContext, SidebarHeightContext } from "./global-card-shell";
 import { GlobalPinnedCard } from "./global-pinned-card";
@@ -29,7 +29,7 @@ interface SidebarPinsPlace {
 
 export function useSidebarPinsPlace(
   structure: SidebarStructure,
-  groupMode: SidebarGroupMode,
+  groupMode: SidebarListMode,
 ): SidebarPinsPlace {
   const docked = useIsDockedChrome();
   const pinsVisible = useSidebarPinsVisibilityStore((state) => selectPinsVisible(state, groupMode));
@@ -51,7 +51,7 @@ export function useSidebarListTop({
   onBeforeNavigate,
 }: {
   place: SidebarPinsPlace;
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   navigation: ReactElement | undefined;
   onBeforeNavigate?: () => void;
 }): { still: ReactElement | null; scrolling: ReactElement | undefined } {
@@ -92,7 +92,7 @@ function SidebarListTop({
   still,
   onBeforeNavigate,
 }: {
-  groupMode: SidebarGroupMode;
+  groupMode: SidebarListMode;
   pinned: boolean;
   still: boolean;
   onBeforeNavigate?: () => void;

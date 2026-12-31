@@ -2,10 +2,10 @@ import type { SidebarStatePatch } from "@getpaseo/protocol/sidebar-state";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 
-export type SidebarViewMode = "folders" | "directory";
+export type SidebarViewMode = "folders" | "directory" | "recent";
 
 export function readSidebarViewMode(value: string | undefined): SidebarViewMode {
-  return value === "directory" ? "directory" : "folders";
+  return value === "directory" || value === "recent" ? value : "folders";
 }
 
 interface ViewModePorts {
