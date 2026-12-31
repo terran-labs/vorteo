@@ -15,6 +15,8 @@ import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
+import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { HostProfile } from "@/types/host-connection";
 import { WorkspaceShortcutTargetsSubscriber } from "./workspace-shortcut-targets-subscriber";
 import { SidebarModelProvider } from "./sidebar/sidebar-model";
@@ -151,6 +153,7 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
     container?.remove();
     container = null;
     act(() => {
+      useSidebarSyncStatus.setState({ serverId: undefined });
       setHostProfiles([]);
       useSessionStore.getState().clearSession("srv");
       useSessionStore.getState().clearSession("host-a");
@@ -259,6 +262,72 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
       { serverId: "srv", workspaceId: "ws-needs-input" },
       { serverId: "srv", workspaceId: "ws-running-new" },
       { serverId: "srv", workspaceId: "ws-running-old" },
+    ]);
+  });
+
+  it("publishes one status-mode target per thread where the Host keeps threads in folders", async () => {
+    const at = "2026-12-01T00:00:00.000Z";
+    const agent = (id: string, lastActivityAt: string) =>
+      normalizeAgentSnapshot(
+        {
+          id,
+          provider: "codex",
+          cwd: "/repo/main/ws-1",
+          workspaceId: "ws-1",
+          model: null,
+          createdAt: at,
+          updatedAt: "2026-12-29T00:00:00.000Z",
+          lastActivityAt,
+          lastUserMessageAt: null,
+          status: "idle",
+          capabilities: {
+            supportsStreaming: true,
+            supportsSessionPersistence: true,
+            supportsDynamicModes: true,
+            supportsMcpServers: true,
+            supportsReasoningStream: true,
+            supportsToolInvocations: true,
+          },
+          currentModeId: null,
+          availableModes: [],
+          pendingPermissions: [],
+          persistence: null,
+          title: id,
+          labels: {},
+          requiresAttention: true,
+          attentionReason: "finished",
+        },
+        "srv",
+      );
+    const agents = [
+      agent("older", "2026-12-10T00:00:00.000Z"),
+      agent("newer", "2026-12-20T00:00:00.000Z"),
+    ].map((entry) => [entry.id, { ...entry, projectPlacement: null }] as const);
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+      useSidebarSyncStatus.setState({ serverId: "srv" });
+      useSessionStore.getState().updateSessionServerInfo("srv", {
+        serverId: "srv",
+        hostname: "Shortcut Host",
+        version: "test",
+        features: { threadFolders: true },
+      } as Parameters<ReturnType<typeof useSessionStore.getState>["updateSessionServerInfo"]>[1]);
+      useSessionStore.getState().setAgents("srv", new Map(agents));
+    });
+
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <SidebarModelProvider>
+            <WorkspaceShortcutTargetsSubscriber enabled={true} />
+          </SidebarModelProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(useKeyboardShortcutsStore.getState().sidebarShortcutWorkspaceTargets).toEqual([
+      { serverId: "srv", workspaceId: "ws-1", agentId: "newer" },
+      { serverId: "srv", workspaceId: "ws-1", agentId: "older" },
     ]);
   });
 

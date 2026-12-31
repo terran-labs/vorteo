@@ -13,6 +13,7 @@ import {
   type FolderTreeThreadNode,
   type FolderViewRow,
   type FolderViewThread,
+  type FolderViewThreadKey,
 } from "./rows";
 import { treeFolderIdForProject, treeFolderIdForSpace } from "./tree-wire";
 
@@ -166,6 +167,39 @@ function addFolderSubtreeSpaces<T extends FolderViewThread>(
     if (child.kind === "folder") addFolderSubtreeSpaces(child, spaceByFolder, spaceKey, out);
     else addThreadSubtreeSpaces(child, spaceKey, out);
   }
+}
+
+function addThreadSubtreeKeys<T extends FolderViewThread>(
+  node: FolderTreeThreadNode<T>,
+  out: Set<FolderViewThreadKey>,
+): void {
+  out.add(node.key);
+  for (const helper of node.helpers) addThreadSubtreeKeys(helper, out);
+}
+
+function addFolderSubtreeThreadKeys<T extends FolderViewThread>(
+  node: FolderTreeFolderNode<T>,
+  out: Set<FolderViewThreadKey>,
+): void {
+  for (const child of node.children) {
+    if (child.kind === "folder") addFolderSubtreeThreadKeys(child, out);
+    else addThreadSubtreeKeys(child, out);
+  }
+}
+
+/** Every thread inside the focused folder or thread. One Space can hold threads of many folders. */
+export function collectFocusedThreadKeys<T extends FolderViewThread>(input: {
+  target: SidebarFocusTarget | null;
+  folder: FolderTreeFolderNode<T> | null;
+  thread: FolderTreeThreadNode<T> | null;
+}): ReadonlySet<FolderViewThreadKey> | null {
+  const { target, folder, thread } = input;
+  if (target === null) return null;
+  const out = new Set<FolderViewThreadKey>();
+  if (thread !== null) addThreadSubtreeKeys(thread, out);
+  else if (folder !== null) addFolderSubtreeThreadKeys(folder, out);
+  else return null;
+  return out;
 }
 
 /**

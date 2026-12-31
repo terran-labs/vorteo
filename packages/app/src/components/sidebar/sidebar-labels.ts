@@ -1,12 +1,12 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
-import type { StatusBucket, StatusGroup } from "@/hooks/sidebar-status-view-model";
+import type { StatusBucket, StatusGroup, StatusGroupRow } from "@/hooks/sidebar-status-view-model";
 
 export interface SidebarWorkspaceGroup {
   key: string;
   label: string;
-  rows: SidebarWorkspaceEntry[];
+  rows: StatusGroupRow[];
   leading: { kind: "status"; bucket: StatusBucket };
 }
 

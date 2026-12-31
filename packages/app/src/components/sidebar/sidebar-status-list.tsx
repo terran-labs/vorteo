@@ -40,7 +40,7 @@ import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
-import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
+import type { StatusBucket, StatusGroupRow } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
   SidebarActiveEmptyState,
@@ -94,6 +94,10 @@ import {
 import { PinnedSectionRow } from "@/components/sidebar/pinned-section-row";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
+import type { SidebarGroupSelection } from "@/components/sidebar/sidebar-group-visibility";
+import { useActiveWorkspaceThreadId } from "@/components/sidebar/use-active-workspace-thread";
+import { StatusThreadRow } from "@/components/sidebar/status-thread-row";
+import { folderViewThreadKey } from "@/folders-view/model/rows";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import { SidebarDraggableList } from "./sidebar-draggable-list";
@@ -235,12 +239,16 @@ export function SidebarStatusWorkspaceList({
     return groups
       .map((group) => ({
         ...group,
-        rows: group.rows.filter((row) =>
-          allowed.has(activeFocusSpaceKey(row.serverId, row.workspaceId)),
+        rows: group.rows.filter(({ serverId, workspaceId, thread }) =>
+          thread
+            ? activeFocus.focusedThreadKeys?.has(
+                folderViewThreadKey({ serverId, id: thread.agentId }),
+              )
+            : allowed.has(activeFocusSpaceKey(serverId, workspaceId)),
         ),
       }))
       .filter((group) => group.rows.length > 0);
-  }, [activeFocus.focusedSpaceKeys, groups]);
+  }, [activeFocus.focusedSpaceKeys, activeFocus.focusedThreadKeys, groups]);
   const effectiveActiveEmpty =
     activeEmpty ||
     (!sidebarFilterEmpty && activeFocus.focusedSpaceKeys !== null && visibleGroups.length === 0);
@@ -383,6 +391,16 @@ function StatusGroupList({
   );
 }
 
+function useOpenSelection(): SidebarGroupSelection | null {
+  const workspace = useActiveWorkspaceSelection();
+  const agentId = useActiveWorkspaceThreadId(
+    workspace?.serverId ?? "",
+    workspace?.workspaceId ?? "",
+    workspace !== null,
+  );
+  return useMemo(() => workspace && { ...workspace, agentId }, [agentId, workspace]);
+}
+
 function StatusGroupRows({
   group,
   collapsed,
@@ -404,7 +422,7 @@ function StatusGroupRows({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const selection = useOpenSelection();
   const docked = useIsDockedChrome();
   // The rows give up their step in a sidebar too narrow for it; Show more follows them.
   const depthLimit = useWorkspaceRowDepthLimit();
@@ -417,18 +435,31 @@ function StatusGroupRows({
     [bucket],
   );
   const {
-    leadingItem: leadingWorkspace,
-    visibleItems: visibleWorkspaces,
-    expanded: workspacesExpanded,
-    canToggle: canToggleWorkspaces,
-    toggleExpanded: toggleWorkspacesExpanded,
+    leadingItem: leadingRow,
+    visibleItems: visibleRows,
+    expanded: rowsExpanded,
+    canToggle: canToggleRows,
+    toggleExpanded: toggleRowsExpanded,
   } = useLimitedSidebarGroup({
     items: group.rows,
-    selection: activeWorkspaceSelection,
+    selection,
     policy,
   });
 
-  function renderWorkspaceRow(workspace: SidebarWorkspaceEntry) {
+  function renderRow({ rowKey, workspace, thread }: StatusGroupRow) {
+    const shortcutNumber = shortcutIndex.get(rowKey) ?? null;
+    if (thread) {
+      return (
+        <StatusThreadRow
+          key={rowKey}
+          thread={thread}
+          workspace={workspace}
+          indentLevel={rowLevel}
+          shortcutNumber={shortcutNumber}
+          onBeforeNavigate={onWorkspacePress}
+        />
+      );
+    }
     return (
       <StatusWorkspaceRow
         key={workspace.workspaceKey}
@@ -438,7 +469,7 @@ function StatusGroupRows({
           projectIconByProjectViewKey,
           hostBadgeByServerId,
         })}
-        shortcutNumber={shortcutIndex.get(workspace.workspaceKey) ?? null}
+        shortcutNumber={shortcutNumber}
         showShortcutBadge={showShortcutBadges}
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
@@ -455,12 +486,12 @@ function StatusGroupRows({
           style={styles.statusWorkspaceListContainer}
           testID={`sidebar-status-group-rows-${group.key}`}
         >
-          {leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null}
-          {visibleWorkspaces.map(renderWorkspaceRow)}
-          {canToggleWorkspaces ? (
+          {leadingRow ? renderRow(leadingRow) : null}
+          {visibleRows.map(renderRow)}
+          {canToggleRows ? (
             <SidebarGroupToggleRow
-              expanded={workspacesExpanded}
-              onPress={toggleWorkspacesExpanded}
+              expanded={rowsExpanded}
+              onPress={toggleRowsExpanded}
               indented={docked}
               level={rowLevel}
               testID={`sidebar-status-group-show-more-${group.key}`}

@@ -409,6 +409,14 @@ function storedDeleteCheckField(record: StoredAgentRecord) {
   });
 }
 
+/** A record rewritten for upkeep keeps the time its thread was last active; see the wire schema. */
+function storedLastActivityField(
+  record: StoredAgentRecord,
+): Pick<AgentSnapshotPayload, "lastActivityAt"> {
+  const { lastActivityAt, updatedAt } = record;
+  return lastActivityAt && lastActivityAt !== updatedAt ? { lastActivityAt } : {};
+}
+
 export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
@@ -458,6 +466,7 @@ export function buildStoredAgentPayload(
     ...(runtimeInfo ? { runtimeInfo } : {}),
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
+    ...storedLastActivityField(record),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
     capabilities: defaultCapabilities,

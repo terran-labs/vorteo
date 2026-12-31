@@ -9,6 +9,8 @@ import { hasActiveOverlay } from "./internal/overlay-dispatch";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { readActiveWorkspaceThreadId } from "@/components/sidebar/use-active-workspace-thread";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import {
@@ -123,7 +125,15 @@ export function useKeyboardShortcuts({
           serverId: action.serverId,
           workspaceId: action.workspaceId,
         };
-        navigateToWorkspace({ serverId: action.serverId, workspaceId: action.workspaceId });
+        if (action.agentId) {
+          navigateToAgent({
+            serverId: action.serverId,
+            agentId: action.agentId,
+            workspaceId: action.workspaceId,
+          });
+        } else {
+          navigateToWorkspace({ serverId: action.serverId, workspaceId: action.workspaceId });
+        }
         return true;
       case "navigate-last-workspace":
         if (navigateToLastWorkspace()) {
@@ -167,14 +177,18 @@ export function useKeyboardShortcuts({
     captureFocusRestore: () => void;
   }): boolean => {
     const store = useKeyboardShortcutsStore.getState();
+    const shownWorkspace = keyboardWorkspaceSelectionRef.current ?? activeWorkspaceSelection;
+    const shownThreadId = shownWorkspace ? readActiveWorkspaceThreadId(shownWorkspace) : null;
     const shortcutAction = routeKeyboardShortcut(
       { action: input.action, payload: input.payload },
       {
         pathname,
         isMobile,
         sidebarShortcutTargets: store.sidebarShortcutWorkspaceTargets,
-        navigationActiveWorkspace:
-          keyboardWorkspaceSelectionRef.current ?? activeWorkspaceSelection,
+        navigationActiveWorkspace: shownWorkspace && {
+          ...shownWorkspace,
+          agentId: shownThreadId ?? undefined,
+        },
         commandCenterOpen: store.commandCenterOpen,
         shortcutsDialogOpen: store.shortcutsDialogOpen,
       },

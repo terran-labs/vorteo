@@ -11,6 +11,7 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import type { StatusThreadsByWorkspace } from "@/workspace-status/use-status-threads";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import {
   resolveSidebarProjectIconTargets,
@@ -62,6 +63,8 @@ export interface SidebarProjectionInput {
   folderState?: SidebarFolderState | null;
   /** Each workspace's row state, which the status view groups by. */
   workspaceRowStates?: ReadonlyMap<string, SidebarStatusKeyState>;
+  /** Each workspace's threads, which the status view lists in its place. */
+  statusThreads?: StatusThreadsByWorkspace;
   /** `given` when a time-based workspace sort decides item order inside folders. */
   workspaceItemOrder?: SidebarTreeItemOrder;
   /** Omit the Idle (`done`) group in status mode (standard themes' Active threads tab). */
@@ -87,7 +90,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
 
   const sections: SidebarShortcutSection[] = [];
   if (!input.pinnedCollapsed) {
-    sections.push({ workspaces: pinnedGroups.pinnedChats });
+    sections.push({ rows: pinnedGroups.pinnedChats });
   }
   if (input.groupMode === "project") {
     // Shortcuts follow the rows on screen, so they skip anything inside a collapsed folder.
@@ -120,13 +123,13 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
           }),
         );
         // Factory members render as chips on the Factory card, which carry no shortcut numbers.
-        return [{ workspaces: work, collapsed }];
+        return [{ rows: work, collapsed }];
       }),
     );
   } else {
     sections.push(
       ...workspaceGroups.map((group) => ({
-        workspaces: group.rows,
+        rows: group.rows,
         collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
       })),
     );
@@ -155,7 +158,7 @@ function buildWorkspaceGroups(
           input.projectNamesByViewKey,
           input.t,
           input.workspaceRowStates,
-          input.excludeIdleInStatus ? { excludeDone: true } : undefined,
+          { excludeDone: input.excludeIdleInStatus, threads: input.statusThreads },
         ),
       );
   }

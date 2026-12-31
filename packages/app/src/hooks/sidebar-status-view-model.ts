@@ -5,11 +5,12 @@ import {
   STATUS_KEY_ORDER,
   type SidebarStatusKeyState,
 } from "@/utils/sidebar-agent-state";
-import { threadRowBuilder } from "@/utils/workspace-agent-activity";
+import { threadRowBuilder, type WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
 import { recordedWorkspaceAgents } from "@/utils/workspace-agent-membership";
 import type { Agent } from "@/stores/session-store";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { workspaceReviewTasks } from "@/task-checklist/review-wait";
+import type { StatusThread } from "@/workspace-status/status-threads";
 
 /** What the status view groups by: the state each row's own mark shows, in the hover key's order. */
 export type StatusBucket = SidebarStatusKeyState;
@@ -50,10 +51,41 @@ export function workspaceRowState(input: {
   });
 }
 
+/** A line of the status view: a thread, or a workspace that has none. */
+export interface StatusGroupRow {
+  /** The workspace's key, or the thread's own where the line is a thread. */
+  rowKey: string;
+  serverId: string;
+  workspaceId: string;
+  workspaceKey: string;
+  projectViewKey: string;
+  workspace: SidebarWorkspaceEntry;
+  thread: WorkspaceThreadRow | null;
+  /** Orders the line in its group, newest first. */
+  recentAt: Date | null;
+}
+
 export interface StatusGroup {
   bucket: StatusBucket;
   label: string;
-  rows: SidebarWorkspaceEntry[];
+  rows: StatusGroupRow[];
+}
+
+function statusGroupRow(
+  workspace: SidebarWorkspaceEntry,
+  thread: StatusThread | null,
+): StatusGroupRow {
+  const { serverId, workspaceId, workspaceKey, projectViewKey } = workspace;
+  return {
+    rowKey: thread ? `${serverId}:thread:${thread.row.agentId}` : workspaceKey,
+    serverId,
+    workspaceId,
+    workspaceKey,
+    projectViewKey,
+    workspace,
+    thread: thread?.row ?? null,
+    recentAt: thread ? thread.recentAt : workspace.statusEnteredAt,
+  };
 }
 
 export function buildStatusGroups(
@@ -61,18 +93,26 @@ export function buildStatusGroups(
   projectNamesByViewKey: Map<string, string>,
   t: TFunction,
   rowStates?: ReadonlyMap<string, SidebarStatusKeyState>,
-  options?: { excludeDone?: boolean },
+  options?: {
+    excludeDone?: boolean;
+    /** Each workspace's threads, by workspace key; one with threads is listed as those. */
+    threads?: ReadonlyMap<string, readonly StatusThread[]>;
+  },
 ): StatusGroup[] {
-  const bucketRows = new Map<StatusBucket, SidebarWorkspaceEntry[]>();
+  const bucketRows = new Map<StatusBucket, StatusGroupRow[]>();
+
+  function addRow(bucket: StatusBucket, row: StatusGroupRow) {
+    const rows = bucketRows.get(bucket);
+    if (rows) rows.push(row);
+    else bucketRows.set(bucket, [row]);
+  }
 
   for (const ws of workspaces) {
-    const bucket: StatusBucket = rowStates?.get(ws.workspaceKey) ?? ws.statusBucket;
-    let rows = bucketRows.get(bucket);
-    if (!rows) {
-      rows = [];
-      bucketRows.set(bucket, rows);
+    const threads = options?.threads?.get(ws.workspaceKey) ?? [];
+    for (const thread of threads) addRow(thread.row.state, statusGroupRow(ws, thread));
+    if (threads.length === 0) {
+      addRow(rowStates?.get(ws.workspaceKey) ?? ws.statusBucket, statusGroupRow(ws, null));
     }
-    rows.push(ws);
   }
 
   const groups: StatusGroup[] = [];
@@ -90,12 +130,12 @@ export function buildStatusGroups(
 }
 
 function compareStatusRows(
-  a: SidebarWorkspaceEntry,
-  b: SidebarWorkspaceEntry,
+  a: StatusGroupRow,
+  b: StatusGroupRow,
   projectNamesByViewKey: Map<string, string>,
 ): number {
-  const aTime = a.statusEnteredAt?.getTime() ?? null;
-  const bTime = b.statusEnteredAt?.getTime() ?? null;
+  const aTime = a.recentAt?.getTime() ?? null;
+  const bTime = b.recentAt?.getTime() ?? null;
 
   if (aTime !== null && bTime !== null) {
     if (aTime !== bTime) return bTime - aTime;
@@ -110,10 +150,10 @@ function compareStatusRows(
   const projectCmp = aProject.localeCompare(bProject);
   if (projectCmp !== 0) return projectCmp;
 
-  const nameCmp = a.name.localeCompare(b.name);
+  const nameCmp = a.workspace.name.localeCompare(b.workspace.name);
   if (nameCmp !== 0) return nameCmp;
 
-  return a.workspaceKey.localeCompare(b.workspaceKey);
+  return a.rowKey.localeCompare(b.rowKey);
 }
 
 export function buildStatusShortcutIndex(groups: StatusGroup[]): Map<string, number> {
@@ -122,7 +162,7 @@ export function buildStatusShortcutIndex(groups: StatusGroup[]): Map<string, num
   for (const group of groups) {
     for (const row of group.rows) {
       if (shortcutNumber > 9) return index;
-      index.set(row.workspaceKey, shortcutNumber);
+      index.set(row.rowKey, shortcutNumber);
       shortcutNumber += 1;
     }
   }

@@ -8,12 +8,13 @@ import {
 } from "@/sidebar-focus/model";
 import {
   collectFocusedSpaceKeys,
+  collectFocusedThreadKeys,
   focusedFolderId,
   focusedFolderRows,
   folderFocusWorld,
   sidebarProjectFolders,
 } from "./focus-world";
-import { buildFolderTree, type FolderViewThread } from "./rows";
+import { buildFolderTree, folderViewThreadKey, type FolderViewThread } from "./rows";
 import {
   EMPTY_TREE_STATE,
   treeFolderIdForProject,
@@ -174,6 +175,29 @@ describe("the rows a focused folder shows", () => {
     );
     expect(focusedFolderRows(BEFORE, null)).toBeNull();
   });
+});
+
+test("collectFocusedThreadKeys keeps a shared Space's other threads out of the focused folder", () => {
+  const tree = buildFolderTree({
+    tree: treeOf([
+      folder(KITCHEN, "Kitchen ideas", null),
+      folder(REDWOOD, "Redwood Homes", null),
+      folder(OAK, "Oak St Kitchen", REDWOOD),
+    ]),
+    threads: [
+      { ...thread("quote", OAK), spaceId: "shared" },
+      { ...thread("sketch", KITCHEN), spaceId: "shared" },
+    ],
+  });
+  const keys = collectFocusedThreadKeys({
+    target: { kind: "folder", folderId: REDWOOD },
+    folder: tree.folders.get(REDWOOD) ?? null,
+    thread: null,
+  });
+  expect([...(keys ?? [])]).toEqual([
+    folderViewThreadKey({ serverId: thread("quote", OAK).serverId, id: "quote" }),
+  ]);
+  expect(collectFocusedThreadKeys({ target: null, folder: null, thread: null })).toBeNull();
 });
 
 describe("collectFocusedSpaceKeys", () => {

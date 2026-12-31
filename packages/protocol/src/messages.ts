@@ -1586,6 +1586,10 @@ const agentSnapshotPayloadShape = {
   // remove the gate after 2027-06-24. When a finished helper thread's last turn ended. Present
   // while the live list leaves the thread out; the daemon works it out anew for every snapshot.
   finishedHelperSince: z.string().optional(),
+  // COMPAT(agentLastActivity): added 2026-12-29. When the thread itself was last active, sent where
+  // `updatedAt` has moved since for the Host's own upkeep. Absent, and from older daemons,
+  // `updatedAt` is that time.
+  lastActivityAt: z.string().optional(),
 };
 
 /**

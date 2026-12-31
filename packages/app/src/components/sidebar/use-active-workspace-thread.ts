@@ -70,6 +70,19 @@ function activeThreadTarget(
   return focusedThreadTarget(fallbackPane, tabs);
 }
 
+/** `useActiveWorkspaceThreadId`, read once: for an action, not for drawing. */
+export function readActiveWorkspaceThreadId(workspace: {
+  serverId: string;
+  workspaceId: string;
+}): string | null {
+  return agentIdFromTabTarget(
+    activeThreadTarget(
+      useWorkspaceLayoutStore.getState(),
+      buildWorkspaceTabPersistenceKey(workspace),
+    ),
+  );
+}
+
 /**
  * Resolves the active thread (agent ID) currently shown in the selected workspace.
  * Falls back from the Explorer sidebar pane to the primary visible pane so inspecting

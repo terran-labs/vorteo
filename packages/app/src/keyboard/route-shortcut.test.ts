@@ -185,6 +185,30 @@ describe("routeKeyboardShortcut — workspace.navigate.relative", () => {
     });
   });
 
+  it("steps between threads that share a workspace, and opens the thread", () => {
+    const targets = ["estimate", "bills", "payroll"].map((agentId) => ({
+      serverId: "srv",
+      workspaceId: "shared",
+      agentId,
+    }));
+    const step = (agentId: string, delta: 1 | -1) =>
+      routeKeyboardShortcut(
+        { action: "workspace.navigate.relative", payload: { delta } },
+        makeCtx({
+          sidebarShortcutTargets: targets,
+          navigationActiveWorkspace: { serverId: "srv", workspaceId: "shared", agentId },
+        }),
+      );
+    expect(step("bills", 1)).toEqual({ kind: "navigate-workspace", ...targets[2] });
+    expect(step("bills", -1)).toEqual({ kind: "navigate-workspace", ...targets[0] });
+    expect(
+      routeKeyboardShortcut(
+        { action: "workspace.navigate.index", payload: { index: 2 } },
+        makeCtx({ sidebarShortcutTargets: targets }),
+      ),
+    ).toEqual({ kind: "navigate-workspace", ...targets[1] });
+  });
+
   it("moves from status row 2 to row 3 using status visual target order", () => {
     expect(
       routeKeyboardShortcut(

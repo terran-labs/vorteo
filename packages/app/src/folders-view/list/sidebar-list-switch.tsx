@@ -16,7 +16,7 @@ interface SidebarListSwitchProps {
 }
 
 export function SidebarListSwitch(props: SidebarListSwitchProps): ReactNode {
-  // Grouping by status is today's list in every structure.
+  // Grouping by status is one list in every structure; its rows are threads where folders are.
   if (props.groupMode === "status") return props.today;
   if (props.structure === "folders") {
     return (

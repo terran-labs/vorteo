@@ -144,10 +144,16 @@ export function FolderSidebarSwitch({
   const folderShortcuts = useMemo(() => <OpenSpaceArchiveShortcut />, []);
   const activeToday = useMemo(() => {
     if (structure !== "folders" || groupMode !== "status") return children;
+    const list = (
+      <>
+        {children}
+        {folderShortcuts}
+      </>
+    );
     if (demo) {
       return (
         <DemoFolderActiveFocusScope workspaceEntries={workspaceEntries} projects={projects}>
-          {children}
+          {list}
         </DemoFolderActiveFocusScope>
       );
     }
@@ -158,13 +164,14 @@ export function FolderSidebarSwitch({
         projectNames={projectNames}
         onBeforeNavigate={onBeforeNavigate}
       >
-        {children}
+        {list}
       </FolderActiveFocusScope>
     );
   }, [
     allProjects,
     children,
     demo,
+    folderShortcuts,
     groupMode,
     onBeforeNavigate,
     projectNames,

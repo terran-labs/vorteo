@@ -47,6 +47,26 @@ describe("selectSidebarGroupVisibility", () => {
     expect(result.canToggle).toBe(true);
   });
 
+  it("leads with the open thread, not with another thread of the open workspace", () => {
+    const items = Array.from({ length: 10 }, (_, index) => ({
+      id: index + 1,
+      serverId,
+      workspaceId: "shared",
+      statusBucket: "done" as const,
+      thread: { agentId: `thread-${index + 1}` },
+    }));
+    const select = (agentId: string) =>
+      selectSidebarGroupVisibility({
+        items,
+        expanded: false,
+        policy: workspacePolicy,
+        selection: { serverId, workspaceId: "shared", agentId },
+      }).leadingItem;
+
+    expect(select("thread-10")).toBe(items[9]);
+    expect(select("thread-1")).toBeNull();
+  });
+
   it("leaves selected rows in place when they are already in the baseline", () => {
     const items = rows([...Array(8).fill("done"), "running", "done"]);
     const expected = [...items.slice(0, 7), items[8]];

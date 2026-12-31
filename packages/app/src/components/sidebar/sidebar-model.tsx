@@ -2,6 +2,8 @@ import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarSync } from "@/sidebar-state/use-sidebar-sync";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useWorkspaceRowStates } from "@/workspace-status/use-workspace-row-states";
+import { useStatusThreads } from "@/workspace-status/use-status-threads";
+import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
 import { useProjectExpansion } from "./use-project-expansion";
 import React, { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -160,6 +162,12 @@ export function SidebarModelProvider({
     filteredWorkspaceEntriesByKey,
     modelActive && groupMode === "status",
   );
+  // Where folders sort the threads a workspace is only where one runs, so status lists threads too.
+  const listsThreads = useSidebarStructure() === "folders";
+  const statusThreads = useStatusThreads(
+    filteredWorkspaceEntriesByKey,
+    modelActive && groupMode === "status" && listsThreads,
+  );
   // Standard themes pair the status list with an Active / All switcher (`useHasThreadSections`),
   // so Idle rows live under All while docked themes keep Idle in their standalone status view.
   const excludeIdleInStatus = !useIsDockedChrome();
@@ -177,6 +185,7 @@ export function SidebarModelProvider({
       factorySupportedHosts,
       folderState,
       workspaceRowStates,
+      statusThreads,
       workspaceItemOrder: manualSort ? ("saved" as const) : ("given" as const),
       excludeIdleInStatus,
       t,
@@ -195,6 +204,7 @@ export function SidebarModelProvider({
       filteredWorkspaceEntriesByKey,
       factorySupportedHosts,
       workspaceRowStates,
+      statusThreads,
       excludeIdleInStatus,
       t,
     ],
