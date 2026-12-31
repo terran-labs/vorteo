@@ -11,6 +11,78 @@ const WATCHDOG_SOURCE = String.raw`
 const { workerData, parentPort } = require("node:worker_threads");
 const { appendFileSync } = require("node:fs");
 const deadline = new BigInt64Array(workerData.deadline);
+const pulse = workerData.pulse;
+let lastPulse = Atomics.load(pulse, 0);
+let lastPoll = Date.now();
+let lastChange = lastPoll;
+let reported = false;
+let recording = false;
+let remaining = 3;
+
+function serverFrames(sites) {
+  const frames = [];
+  for (const { scriptName, functionName, lineNumber } of sites) {
+    if (!scriptName.startsWith(workerData.serverRoot)) continue;
+    const file = scriptName.slice(workerData.serverRoot.length);
+    if (!/^(?:[\w-]+\/)*[\w.-]+\.[cm]?[jt]s$/.test(file) || file.includes("node_modules/")) continue;
+    if (!Number.isSafeInteger(lineNumber) || lineNumber < 1) continue;
+    const name = /^[a-zA-Z_$][\w$]{0,79}$/.test(functionName) ? functionName : null;
+    frames.push({ file, name, line: lineNumber });
+    if (frames.length === 12) break;
+  }
+  return frames;
+}
+
+async function captureStall(time, stalledMs) {
+  let session, timer;
+  let frames = [];
+  try {
+    // The inspector stays unloaded during normal operation. Never pause the
+    // isolate or open a port. A regexp can defer this interrupt until it exits,
+    // while its caller is still on the stack. Bound the wait on this thread.
+    const { Session } = require("node:inspector/promises");
+    session = new Session();
+    session.connectToMainThread();
+    const reply = await Promise.race([
+      session.post("Runtime.evaluate", {
+        expression: 'process.getBuiltinModule("node:util").getCallSites(64)',
+        returnByValue: true,
+        silent: true,
+      }),
+      new Promise(resolve => { timer = setTimeout(resolve, 240_000); }),
+    ]);
+    if (Array.isArray(reply?.result?.value)) frames = serverFrames(reply.result.value);
+  } catch {
+    // Inspector errors may contain source text. Only write allowlisted fields.
+  } finally {
+    clearTimeout(timer);
+    try { session?.disconnect(); } catch {}
+  }
+  const entry = {
+    level: 40, time, pid: process.pid, module: "worker-watchdog",
+    reason: "main_thread_stall", stalledMs, captureMs: Date.now() - time, frames,
+    msg: "Worker main thread stopped responding",
+  };
+  await require("node:fs/promises").appendFile(workerData.logPath, JSON.stringify(entry) + "\n");
+}
+
+function checkPulse(now) {
+  const current = Atomics.load(pulse, 0);
+  // A sleeping computer stops both threads. Require independent watchdog ticks.
+  if (current !== lastPulse || now < lastPoll || now - lastPoll > 3 * workerData.pollMs) {
+    if (current !== lastPulse) reported = false;
+    lastChange = now;
+    lastPulse = current;
+  }
+  lastPoll = now;
+  if (reported || recording || now - lastChange < workerData.stallMs) return;
+  reported = recording = true;
+  remaining--;
+  captureStall(now, now - lastChange)
+    .catch(() => {})
+    .finally(() => { recording = false; });
+}
+
 let step = "running";
 parentPort.on("message", (message) => {
   if (typeof message === "string") step = message;
@@ -63,6 +135,7 @@ setInterval(() => {
     record(armed === lossDeadline ? "supervisor_lost" : "shutdown_deadline_expired", now);
     process.kill(process.pid, "SIGKILL");
   }
+  if (armed === 0n && remaining > 0) checkPulse(now);
 }, workerData.pollMs);
 `;
 
@@ -79,17 +152,23 @@ export interface WorkerWatchdogOptions {
   /** How long a worker may outlive its supervisor before it is killed. */
   supervisorLossGraceMs: number;
   pollMs?: number;
+  stallMs?: number;
 }
 
 export function startWorkerWatchdog(options: WorkerWatchdogOptions): WorkerWatchdog {
   const shared = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT);
   const deadline = new BigInt64Array(shared);
+  const pulse = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const stallMs = options.stallMs ?? 10_000;
   const thread = new Worker(WATCHDOG_SOURCE, {
     eval: true,
     // Never inherit loader or module-type flags; the source is plain CommonJS.
     execArgv: [],
     workerData: {
       deadline: shared,
+      pulse,
+      stallMs,
+      serverRoot: new URL("./", import.meta.url).href,
       supervisorPid: options.supervisorPid,
       logPath: options.logPath,
       supervisorLossGraceMs: options.supervisorLossGraceMs,
@@ -98,6 +177,9 @@ export function startWorkerWatchdog(options: WorkerWatchdogOptions): WorkerWatch
   });
   // The watchdog never keeps a healthy process alive on its own.
   thread.unref();
+  const heartbeat = setInterval(() => Atomics.add(pulse, 0, 1), Math.min(1000, stallMs / 2));
+  heartbeat.unref();
+  thread.once("exit", () => clearInterval(heartbeat));
   return {
     armDeadline(at) {
       const next = BigInt(Math.floor(at));

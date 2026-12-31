@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -101,4 +101,49 @@ test("an unarmed watchdog leaves a healthy process alone", async () => {
     child.once("exit", (value) => resolve(value)),
   );
   expect(code).toBe(7);
+});
+
+test("a stall records only server frames and leaves the worker running", async () => {
+  const logPath = temporaryLog();
+  const dir = path.dirname(logPath);
+  // Give the child a private server root. Its caller and arguments must stay out of the log.
+  copyFileSync(new URL(watchdogModule), path.join(dir, "worker-watchdog.mts"));
+  const fixture = path.join(dir, "fixture.mjs");
+  writeFileSync(
+    fixture,
+    `
+    import { startWorkerWatchdog } from "./worker-watchdog.mts";
+    const watchdog = startWorkerWatchdog({
+      supervisorPid: ${process.pid}, logPath: ${JSON.stringify(logPath)},
+      supervisorLossGraceMs: 1000, pollMs: 50, stallMs: 350,
+    });
+    watchdog.step("private step");
+    export function busyLoop(secret) {
+      const until = performance.now() + 1200;
+      while (performance.now() < until) {}
+    }
+  `,
+  );
+  const script = `
+    const { busyLoop } = await import(${JSON.stringify(pathToFileURL(fixture).href)});
+    await new Promise(resolve => setTimeout(resolve, 500));
+    function outsideCaller() { busyLoop("private argument"); }
+    outsideCaller();
+    await new Promise(resolve => setTimeout(resolve, 300));
+  `;
+  const child = spawn(
+    process.execPath,
+    ["--import", tsxLoader, "--input-type=module", "-e", script],
+    { stdio: ["ignore", "ignore", "inherit"] },
+  );
+  cleanup.push(() => child.kill("SIGKILL"));
+  await exited(child);
+  expect(child.exitCode).toBe(0);
+  const record = readFileSync(logPath, "utf8").trim();
+  expect(record).not.toContain(dir);
+  expect(record).not.toMatch(/private|outsideCaller/);
+  expect(JSON.parse(record)).toMatchObject({
+    reason: "main_thread_stall",
+    frames: [{ name: "busyLoop", file: "fixture.mjs", line: expect.any(Number) }],
+  });
 });
