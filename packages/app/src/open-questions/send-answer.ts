@@ -53,10 +53,14 @@ const uploadedPhotos = new Map<string, QuestionAnswerUpload>();
 
 function normalizedAnswerUploadFileName(attachment: AttachmentMetadata, mimeType: string): string {
   const mime = mimeType.trim().toLowerCase();
-  const ext = ANSWER_EXT_BY_MIME[mime] ?? ".png";
-  const raw = attachment.fileName?.trim() || `image-${attachment.id}`;
-  const withoutExt = raw.replace(/\.[a-z0-9]+$/i, "");
-  return `${withoutExt || "image"}${ext}`;
+  const raw = attachment.fileName?.trim();
+  if (raw) {
+    if (/\.[a-z0-9]{1,16}$/i.test(raw)) return raw;
+    const ext = ANSWER_EXT_BY_MIME[mime];
+    return ext ? `${raw}${ext}` : raw;
+  }
+  const ext = ANSWER_EXT_BY_MIME[mime] ?? "";
+  return ext ? `image-${attachment.id}${ext}` : `attachment-${attachment.id}`;
 }
 
 async function uploadAnswerAttachments(
@@ -74,7 +78,7 @@ async function uploadAnswerAttachments(
     const encoded = await encodeAttachmentsForSend([attachment]);
     const payload = encoded?.[0];
     if (!payload) {
-      throw new Error("An attached photo could not be read for upload.");
+      throw new Error("An attached file could not be read for upload.");
     }
     const binary = atob(payload.data);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
@@ -84,7 +88,7 @@ async function uploadAnswerAttachments(
       bytes,
     });
     if (!result.file) {
-      throw new Error(result.error ?? "An attached photo could not be uploaded.");
+      throw new Error(result.error ?? "An attached file could not be uploaded.");
     }
     const uploaded: QuestionAnswerUpload = {
       id: result.file.id,
@@ -227,7 +231,7 @@ export async function queueOfflineQuestionAnswer(
   input: AnswerInput,
 ): Promise<void> {
   if (input.attachments?.length) {
-    address.onFailed(new Error("Reconnect to upload attached photos before answering."));
+    address.onFailed(new Error("Reconnect to upload attached files before answering."));
     return;
   }
   const route: AnswerRoute = {

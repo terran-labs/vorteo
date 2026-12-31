@@ -754,3 +754,37 @@ test("global owner delete removes artifacts across workspaces even when authorin
   expect(await service.removeWorkspaceLiveUrls("wks_a")).toBe(1);
   expect((await service.galleryFor("a1")).versions.map((v) => v.id)).toEqual([snapA.id]);
 });
+
+test("question-media serves non-raster and spoofed files as sandboxed downloads while raster images stay inline", async () => {
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const svgBytes = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  );
+  const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "utf8");
+
+  const savedPng = await store.freezeQuestionAnswerFile(pngBytes, "image/png", "photo.png");
+  const savedSvg = await store.freezeQuestionAnswerFile(svgBytes, "image/png", "spoofed.png");
+  const savedPdf = await store.freezeQuestionAnswerFile(pdfBytes, "application/pdf", "spec.pdf");
+
+  const pngRes = await fetch(`${baseUrl}/api/previews/question-media/${savedPng.id}`);
+  expect(pngRes.status).toBe(200);
+  expect(pngRes.headers.get("content-type")).toBe("image/png");
+  expect(pngRes.headers.get("content-disposition")).toBeNull();
+  expect(pngRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+  const svgRes = await fetch(`${baseUrl}/api/previews/question-media/${savedSvg.id}`);
+  expect(svgRes.status).toBe(200);
+  expect(svgRes.headers.get("content-type")).toBe("application/octet-stream");
+  expect(svgRes.headers.get("content-disposition")).toBe('attachment; filename="spoofed.png"');
+  expect(svgRes.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  expect(svgRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+  const pdfRes = await fetch(`${baseUrl}/api/previews/question-media/${savedPdf.id}`);
+  expect(pdfRes.status).toBe(200);
+  expect(pdfRes.headers.get("content-type")).toBe("application/octet-stream");
+  expect(pdfRes.headers.get("content-disposition")).toBe('attachment; filename="spec.pdf"');
+  expect(pdfRes.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  expect(pdfRes.headers.get("x-content-type-options")).toBe("nosniff");
+});

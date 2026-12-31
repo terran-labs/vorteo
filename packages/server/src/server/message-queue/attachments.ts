@@ -46,12 +46,8 @@ export class QueueAttachmentStore {
   }
 
   async capture(attachments: QueueAttachment[]): Promise<void> {
-    let total = 0;
     for (const input of attachments) {
       const attachment = QueueAttachmentSchema.parse(input);
-      total += attachment.size;
-      if (total > 50 * 1024 * 1024)
-        throw new QueueAttachmentError("Queued attachments exceed 50 MB.");
       const previous = this.writes.get(attachment.id) ?? Promise.resolve();
       const write = previous.catch(() => undefined).then(() => this.captureOne(attachment));
       this.writes.set(attachment.id, write);
@@ -68,12 +64,8 @@ export class QueueAttachmentStore {
    * so crash recovery never depends on the transient uploads directory.
    */
   async captureFromPaths(entries: readonly CapturedAttachmentSource[]): Promise<void> {
-    let total = 0;
     for (const entry of entries) {
       const attachment = QueueAttachmentSchema.parse(entry.attachment);
-      total += attachment.size;
-      if (total > 50 * 1024 * 1024)
-        throw new QueueAttachmentError("Queued attachments exceed 50 MB.");
       const previous = this.writes.get(attachment.id) ?? Promise.resolve();
       const write = previous
         .catch(() => undefined)

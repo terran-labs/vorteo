@@ -32,7 +32,7 @@ import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptiv
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { Button } from "@/components/ui/button";
-import { FormTextInput } from "@/components/ui/form-field";
+import { AutoGrowAnswerInput } from "./auto-grow-input";
 import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -67,15 +67,7 @@ const fgIcon = (theme: Theme) => ({ color: theme.colors.foreground });
 const GALLERY_SIDE_PANEL_WIDTH = 316;
 const GALLERY_BOTTOM_DOCK_HEIGHT_WITH_STRIP = 148;
 const GALLERY_BOTTOM_DOCK_HEIGHT_SINGLE = 96;
-/** Matches the protocol's `AnswerAgentQuestionParamsSchema.note` 2,000-character limit. */
-const GALLERY_NOTE_MAX_LENGTH = 2000;
-
-function galleryNoteOverLimitText(note: string | undefined): string | null {
-  const overBy = Math.max(0, (note ?? "").trim().length - GALLERY_NOTE_MAX_LENGTH);
-  if (overBy === 0) return null;
-  const unit = overBy === 1 ? "character" : "characters";
-  return `Note is ${overBy.toLocaleString()} ${unit} over the ${GALLERY_NOTE_MAX_LENGTH.toLocaleString()}-character limit.`;
-}
+const GALLERY_NOTE_MAX_HEIGHT = 140;
 
 export interface QuestionGallerySlide {
   key: string;
@@ -476,7 +468,7 @@ interface GalleryChromeProps {
   note?: string;
   noteResetKey?: string;
   onChangeNote?: (text: string) => void;
-  noteInputRef?: React.RefObject<ComponentRef<typeof FormTextInput> | null>;
+  noteInputRef?: React.RefObject<ComponentRef<typeof AutoGrowAnswerInput> | null>;
   onNoteFocusChange?: (focused: boolean) => void;
   onPrimaryAction: () => void;
   onChooseSlide: (idx: number) => void;
@@ -500,7 +492,7 @@ function GalleryNoteInput({
   onChangeNote: (text: string) => void;
   onSubmit?: () => void;
   onFocusChange?: (focused: boolean) => void;
-  inputRef?: React.RefObject<ComponentRef<typeof FormTextInput> | null>;
+  inputRef?: React.RefObject<ComponentRef<typeof AutoGrowAnswerInput> | null>;
   compact?: boolean;
 }) {
   const handleFocus = useCallback(() => onFocusChange?.(true), [onFocusChange]);
@@ -513,9 +505,10 @@ function GalleryNoteInput({
     [onFocusChange],
   );
   return (
-    <FormTextInput
+    <AutoGrowAnswerInput
       ref={inputRef}
       size="md"
+      maxHeight={GALLERY_NOTE_MAX_HEIGHT}
       initialValue={note}
       resetKey={noteResetKey}
       onChangeText={onChangeNote}
@@ -524,7 +517,7 @@ function GalleryNoteInput({
       editable={canAnswer}
       placeholder={needsNote ? "Add a note (required)…" : "Add a note (optional)…"}
       returnKeyType={onSubmit ? "send" : "done"}
-      onSubmitEditing={onSubmit}
+      onSubmit={onSubmit}
       style={compact ? styles.noteInputCompact : styles.noteInput}
       accessibilityLabel={needsNote ? "Required note for answer" : "Optional note for answer"}
       testID="question-gallery-note-input"
@@ -584,8 +577,7 @@ function GallerySideInspector({
 }: GalleryChromeProps) {
   const detail = current.caption ?? current.optionDescription;
   const showActions = isOpen && hasAction;
-  const overLimitText = showActions ? galleryNoteOverLimitText(note) : null;
-  const actionDisabled = !canAnswer || (!isMulti && overLimitText !== null);
+  const actionDisabled = !canAnswer;
   return (
     <View style={styles.sideInspector} testID="question-gallery-chrome-side">
       <View style={styles.sideMetaSection}>
@@ -613,15 +605,6 @@ function GallerySideInspector({
             onFocusChange={onNoteFocusChange}
             inputRef={noteInputRef}
           />
-        ) : null}
-        {overLimitText ? (
-          <Text
-            style={styles.noteLimitError}
-            aria-live="polite"
-            testID="question-gallery-note-limit-error"
-          >
-            {overLimitText}
-          </Text>
         ) : null}
         {showActions ? (
           <GalleryActionButton
@@ -683,8 +666,7 @@ function GalleryBottomDock({
 }: GalleryChromeProps & { isCompact: boolean }) {
   const detail = current.caption ?? current.optionDescription;
   const showActions = isOpen && hasAction;
-  const overLimitText = showActions ? galleryNoteOverLimitText(note) : null;
-  const actionDisabled = !canAnswer || (!isMulti && overLimitText !== null);
+  const actionDisabled = !canAnswer;
   return (
     <View style={styles.footer} testID="question-gallery-chrome-bottom">
       <View style={styles.footerRow}>
@@ -728,15 +710,6 @@ function GalleryBottomDock({
           </View>
         ) : null}
       </View>
-      {overLimitText ? (
-        <Text
-          style={styles.noteLimitError}
-          aria-live="polite"
-          testID="question-gallery-note-limit-error"
-        >
-          {overLimitText}
-        </Text>
-      ) : null}
 
       {slides.length > 1 ? (
         <ScrollView
@@ -1157,7 +1130,7 @@ export function QuestionMediaGalleryModal({
   const [showAllGrid, setShowAllGrid] = useState(false);
   const [showDetails, setShowDetails] = useState(true);
   const [noteFocused, setNoteFocused] = useState(false);
-  const noteInputRef = useRef<ComponentRef<typeof FormTextInput> | null>(null);
+  const noteInputRef = useRef<ComponentRef<typeof AutoGrowAnswerInput> | null>(null);
   const [layoutState, dispatchLayout] = useReducer(
     galleryLayoutReducer,
     INITIAL_GALLERY_LAYOUT_STATE,

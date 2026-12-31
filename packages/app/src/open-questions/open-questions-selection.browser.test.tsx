@@ -1,5 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
+import type { AgentQuestion, QuestionAnswerMedia } from "@getpaseo/protocol/agent-questions";
+import type { AttachmentMetadata } from "@/attachments/types";
+import { AnsweredMediaStrip, DraftAnswerMediaStrip } from "./answer-media-strip";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,6 +128,34 @@ const MEDIA_QUESTION: AgentQuestion = {
     ],
   },
 };
+
+const FRESH_GROW_QUESTION: AgentQuestion = {
+  ...CHOICE_QUESTION,
+  id: "q-autogrow-fresh",
+  blocks: undefined,
+};
+
+const DRAFT_PDF_ATTACHMENTS: AttachmentMetadata[] = [
+  {
+    id: "draft-pdf-1",
+    mimeType: "application/pdf",
+    fileName: "north-wall-plan.pdf",
+    byteSize: 420_000,
+    storageType: "web-indexeddb",
+    storageKey: "draft-pdf-1",
+    createdAt: 0,
+  },
+];
+
+const ANSWERED_PDF_MEDIA: QuestionAnswerMedia[] = [
+  {
+    id: "media-pdf-1",
+    attachmentId: "upload-pdf-1",
+    fileName: "north-wall-plan.pdf",
+    mimeType: "application/pdf",
+    size: 420_000,
+  },
+];
 
 const TASKS = [
   {
@@ -393,15 +423,23 @@ describe("OpenQuestion answers carry their own words", () => {
         }),
       );
 
-      // Text over 2,000 chars under Other is never silently truncated when switching to a normal option.
+      // Long text over 2,000 chars stays valid and untruncated across both normal options and Other answer.
       const longAnswer = "a".repeat(2050);
       await noteBox.fill(longAnswer);
       await expect.element(sendBtn).not.toHaveAttribute("aria-disabled", "true");
       await page.getByRole("radio", { name: "Keep, recommended", exact: true }).click();
-      await expect.element(sendBtn).toHaveAttribute("aria-disabled", "true");
-      await expect
-        .element(page.getByTestId("open-question-hint-q-review-3"))
-        .toHaveTextContent("50");
+      await expect.element(sendBtn).not.toHaveAttribute("aria-disabled", "true");
+      expect(container.querySelector('[data-testid="open-question-hint-q-review-3"]')).toBeNull();
+      await sendBtn.click();
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          questionId: "q-review-3",
+          answer: `Keep. Note: ${longAnswer}`,
+          optionIds: ["keep"],
+          note: longAnswer,
+          source: "option",
+        }),
+      );
       // Switching back to Other keeps every character and sends the full 2,050-character answer.
       await page.getByRole("radio", { name: "Other answer" }).click();
       await expect.element(sendBtn).not.toHaveAttribute("aria-disabled", "true");
@@ -1258,6 +1296,80 @@ describe("Questions media tiles and gallery breadcrumbs", () => {
             ?.getAttribute("aria-checked"),
         )
         .toBe("true");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("auto-expands the multiline notes field as text stacks up and renders non-image answer file chips", async () => {
+    await page.viewport(1024, 800);
+    const container = document.createElement("div");
+    container.style.width = "520px";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onAnswer = vi.fn();
+
+    try {
+      act(() => {
+        root.render(
+          <>
+            <OpenQuestion
+              serverId="srv-1"
+              question={FRESH_GROW_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              onAnswer={onAnswer}
+            />
+            <DraftAnswerMediaStrip
+              attachments={DRAFT_PDF_ATTACHMENTS}
+              disabled={false}
+              onRemove={NOOP}
+              testIDPrefix="test-draft-media"
+            />
+            <AnsweredMediaStrip
+              media={ANSWERED_PDF_MEDIA}
+              serverId="srv-1"
+              testIDPrefix="test-answered-media"
+            />
+          </>,
+        );
+      });
+
+      const noteBox = page.getByTestId("open-question-note-q-autogrow-fresh");
+      await expect.element(noteBox).toBeVisible();
+      const textarea = container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="open-question-note-q-autogrow-fresh"]',
+      );
+      expect(textarea?.tagName).toBe("TEXTAREA");
+      const singleLineHeight = textarea!.getBoundingClientRect().height;
+      expect(singleLineHeight).toBeLessThanOrEqual(32);
+
+      const multilineText = Array.from(
+        { length: 6 },
+        (_, i) => `Line ${i + 1}: keep the wider spacing across all three wall sections.`,
+      ).join("\n");
+      await noteBox.fill(multilineText);
+
+      await expect
+        .poll(() => textarea!.getBoundingClientRect().height)
+        .toBeGreaterThan(singleLineHeight + 40);
+      const multiLineHeight = textarea!.getBoundingClientRect().height;
+      expect(multiLineHeight).toBeLessThanOrEqual(225);
+
+      // Exceeding maxHeight caps the visible height and enables internal scroll.
+      const hugeText = Array.from({ length: 30 }, (_, i) => `Paragraph line ${i + 1}`).join("\n");
+      await noteBox.fill(hugeText);
+      await expect.poll(() => textarea!.style.overflowY).toBe("auto");
+      expect(textarea!.getBoundingClientRect().height).toBeLessThanOrEqual(225);
+
+      // Clearing the text shrinks it back to a single line.
+      await noteBox.fill("");
+      await expect.poll(() => textarea!.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+
+      // Non-image draft and answered attachments render file chips / file-aware copy.
+      await expect.element(page.getByText("north-wall-plan.pdf")).toBeVisible();
+      await expect.element(page.getByText("1 file attached")).toBeVisible();
     } finally {
       act(() => root.unmount());
     }

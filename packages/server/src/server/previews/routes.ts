@@ -359,11 +359,20 @@ export function createPreviewsRouter(
         );
         return;
       }
-      await streamFile(res, resolved.file, {
+      const headers: Record<string, string> = {
         "Cache-Control": "private, max-age=31536000, immutable",
         "Cross-Origin-Resource-Policy": "cross-origin",
-        "Content-Security-Policy": SNAPSHOT_CSP,
-      });
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy":
+          resolved.inlineSafe === false ? "default-src 'none'; sandbox" : SNAPSHOT_CSP,
+      };
+      if (resolved.inlineSafe === false) {
+        const downloadName = path.basename(resolved.file).replace(/["\\\r\n]/g, "_");
+        headers["Content-Disposition"] = `attachment; filename="${downloadName}"`;
+      }
+      const contentType =
+        resolved.inlineSafe === false ? "application/octet-stream" : resolved.mimeType;
+      await streamFile(res, resolved.file, headers, contentType);
     }),
   );
 
@@ -454,6 +463,7 @@ async function streamFile(
   res: Response,
   file: string,
   headers: Record<string, string>,
+  contentType?: string,
 ): Promise<void> {
   try {
     // No symlinks are ever copied into a snapshot; refusing to follow one is a second guard.
@@ -467,7 +477,7 @@ async function streamFile(
     res.set(headers);
     res.setHeader(
       "Content-Type",
-      MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+      contentType ?? MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
     );
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Length", String(stat.size));
