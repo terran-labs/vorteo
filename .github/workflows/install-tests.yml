@@ -211,7 +211,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [release-26.11.103, release-26.11.206, release-26.12.1301, release-26.12.2900]
+        from:
+          [
+            release-26.11.103,
+            release-26.11.206,
+            release-26.12.1301,
+            release-26.12.2900,
+            release-26.12.3001,
+          ]
     env:
       VORTEO_E2E_STATE: ${{ github.workspace }}/.runtime/vorteo-e2e
       VORTEO_E2E_OLD_SOURCE: ${{ github.workspace }}/../old-source

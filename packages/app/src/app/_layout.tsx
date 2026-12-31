@@ -58,6 +58,7 @@ import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggl
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarSurfaceVisibleProvider } from "@/sidebar-state/sidebar-surface-visibility";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
 import { CompactExplorerSidebarHost } from "@/components/compact-explorer-sidebar-host";
@@ -425,6 +426,37 @@ function WindowSidebarToggleLayer({
   );
 }
 
+function WorkspaceChromeBody({
+  isCompactLayout,
+  chromeEnabled,
+  desktopSidebarVisible,
+  children,
+}: {
+  isCompactLayout: boolean;
+  chromeEnabled: boolean;
+  desktopSidebarVisible: boolean;
+  children: ReactNode;
+}) {
+  const isCompactAgentListOpen = usePanelStore(
+    (state) => state.mobilePanel.target === "agent-list",
+  );
+  const sidebarSurfaceVisible = isCompactLayout
+    ? chromeEnabled && isCompactAgentListOpen
+    : desktopSidebarVisible;
+  return (
+    <View style={flexStyle}>
+      {/* On phones the sidebar is closed, so running maintenance shows beneath each screen's
+          mobile toolbar. The context provider stays mounted so toggling never remounts the
+          page (#720). */}
+      <SidebarSurfaceVisibleProvider value={sidebarSurfaceVisible}>
+        <MaintenancePhoneEntry enabled={isCompactLayout && chromeEnabled}>
+          {children}
+        </MaintenancePhoneEntry>
+      </SidebarSurfaceVisibleProvider>
+    </View>
+  );
+}
+
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const daemons = useHosts();
@@ -546,14 +578,13 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WindowChromeRegion
           corners={compactGesturesEnabled ? "both" : appChromeLayout.contentCorners}
         >
-          <View style={flexStyle}>
-            {/* On phones the sidebar is closed, so running maintenance shows beneath each screen's
-                mobile toolbar. The context provider stays mounted so toggling never remounts the
-                page (#720). */}
-            <MaintenancePhoneEntry enabled={isCompactLayout && chromeEnabled}>
-              {children}
-            </MaintenancePhoneEntry>
-          </View>
+          <WorkspaceChromeBody
+            isCompactLayout={isCompactLayout}
+            chromeEnabled={chromeEnabled}
+            desktopSidebarVisible={desktopSidebarVisible}
+          >
+            {children}
+          </WorkspaceChromeBody>
         </WindowChromeRegion>
       </CompactExplorerSidebarHost>
     </View>

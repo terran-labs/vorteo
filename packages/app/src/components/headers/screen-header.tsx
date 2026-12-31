@@ -11,6 +11,7 @@ import {
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { MaintenancePhoneBar } from "@/execution-installation/maintenance-status";
+import { SidebarOfflineHeaderFallback } from "@/sidebar-state/status";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
 import { useIsDockedChrome } from "@/appearance/shape";
 
@@ -73,7 +74,10 @@ export function ScreenHeader({
         >
           <TitlebarDragRegion />
           <View style={leftCombinedStyle}>{left}</View>
-          <View style={rightCombinedStyle}>{right}</View>
+          <View style={rightCombinedStyle}>
+            <SidebarOfflineHeaderFallback />
+            {right}
+          </View>
         </WindowChromeSafeArea>
       </View>
       {isMobile ? <MaintenancePhoneBar topBorder={Boolean(borderless)} /> : null}
