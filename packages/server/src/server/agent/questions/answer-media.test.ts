@@ -18,7 +18,13 @@ import { MessageQueueService } from "../../message-queue/service.js";
 import { MessageQueueStore } from "../../message-queue/store.js";
 import { PreviewsService } from "../../previews/service.js";
 import { detectRasterImageMime, PreviewStore } from "../../previews/store.js";
-import { freezeUploadedAnswerMedia } from "./answer-media.js";
+import {
+  freezeUploadedAnswerMedia,
+  QUESTION_ANSWER_INLINE_MAX_IMAGE_BYTES,
+  QUESTION_ANSWER_INLINE_MAX_IMAGES,
+  QUESTION_ANSWER_INLINE_MAX_TOTAL_IMAGE_BYTES,
+  resolveAnswerAttachmentKinds,
+} from "./answer-media.js";
 import { answerMessage, answerQuestion } from "./model.js";
 import { createQuestionTools } from "./tools.js";
 
@@ -769,6 +775,127 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
         }),
       ]),
     );
+  });
+
+  it("bounds inline vision images deterministically at 12 images, 25 MB per image, and 50 MB total", async () => {
+    const twentyMb = 20 * 1024 * 1024;
+    const overSingle = QUESTION_ANSWER_INLINE_MAX_IMAGE_BYTES + 1;
+
+    // 1. Unit checks for exact boundaries and determinism.
+    expect(
+      resolveAnswerAttachmentKinds(
+        Array.from({ length: 13 }, () => ({ mimeType: "image/png", size: 1024 })),
+      ),
+    ).toEqual([...Array<string>(QUESTION_ANSWER_INLINE_MAX_IMAGES).fill("image"), "file"]);
+
+    expect(
+      resolveAnswerAttachmentKinds([
+        { mimeType: "image/png", size: QUESTION_ANSWER_INLINE_MAX_IMAGE_BYTES },
+        { mimeType: "image/png", size: overSingle },
+        { mimeType: "image/png", size: 1024 },
+      ]),
+    ).toEqual(["image", "file", "image"]);
+
+    expect(
+      resolveAnswerAttachmentKinds([
+        { mimeType: "application/pdf", size: QUESTION_ANSWER_INLINE_MAX_TOTAL_IMAGE_BYTES },
+        { mimeType: "image/png", size: twentyMb },
+        { mimeType: "image/png", size: twentyMb },
+        { mimeType: "image/png", size: twentyMb },
+      ]),
+    ).toEqual(["file", "image", "image", "file"]);
+
+    // 2. End-to-end AgentManager delivery: 13 small PNGs -> 12 image blocks + 1 uploaded_file block.
+    const { manager, queueService, queueAttachments, agent } = await createManagerHarness();
+    const qThirteen = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: qThirteen,
+      question: "Send 13 screenshots",
+      why: "Check inline image count cap.",
+      recommendedDefault: "None",
+    });
+    const thirteenUploads = [];
+    for (let index = 0; index < 13; index += 1) {
+      const up = await writeUpload(`upload_cap_${index}`, `shot-${index}.png`, PNG_BYTES);
+      thirteenUploads.push({ ...up, mimeType: "image/png" });
+    }
+    await manager.answerQuestion(agent.id, {
+      questionId: qThirteen,
+      answer: "Attached 13 screenshots",
+      answeredBy: "browser:owner",
+      source: "edited",
+      attachments: thirteenUploads,
+      uploadsHome: root,
+    });
+    const thirteenQueued = (await queueService.read(agent.id)).items.at(-1)!;
+    expect(thirteenQueued.attachments.map((item) => item.kind)).toEqual([
+      ...Array<string>(12).fill("image"),
+      "file",
+    ]);
+    const thirteenPrompt = await queueAttachments.prompt(thirteenQueued);
+    expect(thirteenPrompt.filter((block) => block.type === "image")).toHaveLength(12);
+    expect(thirteenPrompt.filter((block) => block.type === "uploaded_file")).toHaveLength(1);
+
+    // 3. End-to-end AgentManager delivery: per-image > 25 MB falls back to kind "file".
+    const qOverSingle = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: qOverSingle,
+      question: "Send high-res image",
+      why: "Check per-image inline cap.",
+      recommendedDefault: "None",
+    });
+    const bigPng = Buffer.alloc(overSingle);
+    PNG_BYTES.copy(bigPng, 0);
+    const upBig = await writeUpload("upload_over_25mb", "huge.png", bigPng);
+    const upSmall = await writeUpload("upload_small_after_big", "small.png", PNG_BYTES);
+    await manager.answerQuestion(agent.id, {
+      questionId: qOverSingle,
+      answer: "Attached huge and small",
+      answeredBy: "browser:owner",
+      source: "edited",
+      attachments: [
+        { ...upBig, mimeType: "image/png" },
+        { ...upSmall, mimeType: "image/png" },
+      ],
+      uploadsHome: root,
+    });
+    const overSingleQueued = (await queueService.read(agent.id)).items.at(-1)!;
+    expect(overSingleQueued.attachments.map((item) => item.kind)).toEqual(["file", "image"]);
+
+    // 4. End-to-end AgentManager delivery: 3 x 20 MB PNGs exceed 50 MB total -> third becomes "file".
+    const qOverTotal = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: qOverTotal,
+      question: "Send three 20 MB renders",
+      why: "Check cumulative 50 MB inline cap.",
+      recommendedDefault: "None",
+    });
+    const twentyMbPng = Buffer.alloc(twentyMb);
+    PNG_BYTES.copy(twentyMbPng, 0);
+    const upT1 = await writeUpload("upload_tot_1", "render-1.png", twentyMbPng);
+    const upT2 = await writeUpload("upload_tot_2", "render-2.png", twentyMbPng);
+    const upT3 = await writeUpload("upload_tot_3", "render-3.png", twentyMbPng);
+    await manager.answerQuestion(agent.id, {
+      questionId: qOverTotal,
+      answer: "Attached three renders",
+      answeredBy: "browser:owner",
+      source: "edited",
+      attachments: [
+        { ...upT1, mimeType: "image/png" },
+        { ...upT2, mimeType: "image/png" },
+        { ...upT3, mimeType: "image/png" },
+      ],
+      uploadsHome: root,
+    });
+    const overTotalQueued = (await queueService.read(agent.id)).items.at(-1)!;
+    expect(overTotalQueued.attachments.map((item) => item.kind)).toEqual([
+      "image",
+      "image",
+      "file",
+    ]);
   });
 
   it("rejects image attachments on lead-launch confirmation questions", async () => {

@@ -2,10 +2,41 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
+  isAllowedQuestionAnswerImageMime,
+  QUESTION_ANSWER_MAX_ATTACHMENT_BYTES,
+  QUESTION_ANSWER_MAX_ATTACHMENTS,
   QuestionAnswerUploadIdSchema,
   type QuestionAnswerMedia,
   type QuestionAnswerUpload,
 } from "@getpaseo/protocol/agent-questions";
+
+export const QUESTION_ANSWER_INLINE_MAX_IMAGES = QUESTION_ANSWER_MAX_ATTACHMENTS;
+export const QUESTION_ANSWER_INLINE_MAX_IMAGE_BYTES = QUESTION_ANSWER_MAX_ATTACHMENT_BYTES;
+export const QUESTION_ANSWER_INLINE_MAX_TOTAL_IMAGE_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Deterministically classifies each frozen answer attachment as `"image"` (inlined as a vision
+ * block in the prompt) or `"file"` (delivered as a saved file path). All files are accepted, but
+ * images beyond the inline count (12), per-image size (25 MB), or total image size (50 MB) bounds
+ * fall back to `"file"` so oversized batches cannot poison a thread's provider context.
+ */
+export function resolveAnswerAttachmentKinds(
+  answerMedia: readonly Pick<QuestionAnswerMedia, "mimeType" | "size">[],
+): Array<"image" | "file"> {
+  let inlineImages = 0;
+  let inlineImageBytes = 0;
+  return answerMedia.map((item) => {
+    const fitsInline =
+      isAllowedQuestionAnswerImageMime(item.mimeType) &&
+      inlineImages < QUESTION_ANSWER_INLINE_MAX_IMAGES &&
+      item.size <= QUESTION_ANSWER_INLINE_MAX_IMAGE_BYTES &&
+      inlineImageBytes + item.size <= QUESTION_ANSWER_INLINE_MAX_TOTAL_IMAGE_BYTES;
+    if (!fitsInline) return "file";
+    inlineImages += 1;
+    inlineImageBytes += item.size;
+    return "image";
+  });
+}
 import { PreviewError } from "../../previews/store.js";
 import type { PreviewsService } from "../../previews/service.js";
 import { QuestionError } from "./model.js";

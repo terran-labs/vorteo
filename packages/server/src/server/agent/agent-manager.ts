@@ -54,8 +54,10 @@ import {
   type DefaultNoticeMark,
   type InitialQuestionRouting,
 } from "./questions/model.js";
-import { isAllowedQuestionAnswerImageMime } from "@getpaseo/protocol/agent-questions";
-import { freezeUploadedAnswerMedia } from "./questions/answer-media.js";
+import {
+  freezeUploadedAnswerMedia,
+  resolveAnswerAttachmentKinds,
+} from "./questions/answer-media.js";
 import {
   CrossProviderRescueError,
   evaluateCrossProviderRescueEligibility,
@@ -15203,7 +15205,8 @@ export class AgentManager {
     const mediaPaths = new Map<string, string>();
     const queueAttachments: import("../message-queue/attachments.js").CapturedAttachmentSource[] =
       [];
-    for (const item of answerMedia) {
+    const kinds = resolveAnswerAttachmentKinds(answerMedia);
+    for (const [index, item] of answerMedia.entries()) {
       const resolved = await this.previews?.resolveQuestionMedia(item.id);
       if (!resolved?.file) {
         throw new QuestionError(
@@ -15214,7 +15217,7 @@ export class AgentManager {
       mediaPaths.set(item.id, resolved.file);
       queueAttachments.push({
         attachment: {
-          kind: isAllowedQuestionAnswerImageMime(item.mimeType) ? "image" : "file",
+          kind: kinds[index] ?? "file",
           id: item.attachmentId ?? `qmedia_${item.id}`,
           fileName: item.fileName,
           mimeType: item.mimeType,
