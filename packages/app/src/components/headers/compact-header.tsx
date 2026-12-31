@@ -9,6 +9,8 @@ import { useIsFloatingHeader } from "@/components/floating-header";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { MaintenancePhoneBar } from "@/execution-installation/maintenance-status";
+import { SidebarSyncNoticeButton, useOfflineIndicator } from "@/sidebar-state/status";
+import { useIsSidebarSurfaceVisible } from "@/sidebar-state/sidebar-surface-visibility";
 import {
   IconButtonChromeProvider,
   compactHeaderChromeScope,
@@ -103,12 +105,32 @@ export function CompactHeader({
                 />
               )}
             </View>
-            {actions ? <View style={styles.island}>{actions}</View> : null}
+            <CompactHeaderTrailingIsland actions={actions} />
           </CompactHeaderRow>
         </View>
         <MaintenancePhoneBar />
       </View>
     </IconButtonChromeProvider>
+  );
+}
+
+function CompactHeaderTrailingIsland({ actions }: { actions?: ReactNode }) {
+  const sidebarVisible = useIsSidebarSurfaceVisible();
+  const offlineIndicator = useOfflineIndicator();
+  const showOffline = !sidebarVisible && offlineIndicator !== null;
+  if (!actions && !showOffline) return null;
+  return (
+    <View style={styles.island}>
+      {showOffline && offlineIndicator ? (
+        <SidebarSyncNoticeButton
+          indicator={offlineIndicator}
+          variant="header"
+          tooltipSide="bottom"
+          tooltipAlign="end"
+        />
+      ) : null}
+      {actions}
+    </View>
   );
 }
 

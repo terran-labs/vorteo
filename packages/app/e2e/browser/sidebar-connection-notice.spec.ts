@@ -6,7 +6,7 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 for (const width of [1400, 390]) {
-  test(`connection notice stays in the sidebar and clears on recovery at ${width}px`, async ({
+  test(`compact offline cloud icon appears in footer or hidden-sidebar header and clears on recovery at ${width}px`, async ({
     page,
   }) => {
     const project = await seedWorkspace({ repoPrefix: "sidebar-connection-" });
@@ -34,22 +34,42 @@ for (const width of [1400, 390]) {
         .toBe(true);
       offline = true;
       await Promise.all([clientSocket?.close(), serverSocket?.close()]);
-      const notice = page.getByTestId("sidebar-sync-error").filter({ visible: true });
-      await expect(notice).toContainText("Host unavailable", { timeout: 20000 });
+
+      const footerNotice = page
+        .getByTestId("sidebar-identity-footer")
+        .getByTestId("sidebar-sync-error")
+        .filter({ visible: true });
+      await expect(footerNotice).toBeVisible({ timeout: 20000 });
+      await expect(footerNotice).toHaveAttribute("aria-label", /Host unavailable/);
+      await expect(footerNotice).toHaveText("");
       await expect(
         page.getByTestId("installation-update-toasts").getByTestId("sidebar-sync-error"),
       ).toHaveCount(0);
-      await notice.click();
-      await expect(notice).toBeVisible();
+      await footerNotice.click();
+      await expect(footerNotice).toBeVisible();
+
       if (width >= 720) {
-        await page.getByTestId("sidebar-collapse").click();
-        await expect(notice).toBeVisible();
-        await expect(notice).toHaveAttribute("aria-label", /Host unavailable/);
-        await expect(notice).toHaveText("");
-        await notice.hover();
+        await footerNotice.hover();
         await expect(page.getByText("Host unavailable", { exact: true })).toBeVisible();
         await page.mouse.move(600, 400);
+
+        await page.getByTestId("sidebar-collapse").click();
+        const railNotice = page.getByTestId("sidebar-sync-error").filter({ visible: true });
+        await expect(railNotice).toBeVisible();
+        await expect(railNotice).toHaveAttribute("aria-label", /Host unavailable/);
+        await expect(railNotice).toHaveText("");
+        await railNotice.hover();
+        await expect(page.getByText("Host unavailable", { exact: true })).toBeVisible();
+        await page.mouse.move(600, 400);
+      } else {
+        // Closing the mobile drawer hides the footer and reveals the compact header fallback.
+        await page.getByRole("button", { name: "Close menu", exact: true }).click();
+        const headerNotice = page.getByTestId("sidebar-sync-error").filter({ visible: true });
+        await expect(headerNotice).toHaveCount(1);
+        await expect(headerNotice).toHaveAttribute("aria-label", /Host unavailable/);
+        await expect(headerNotice).toHaveText("");
       }
+
       offline = false;
       await expect(page.getByTestId("sidebar-sync-error")).toHaveCount(0, { timeout: 30000 });
     } finally {

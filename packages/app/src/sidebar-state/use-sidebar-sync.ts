@@ -52,6 +52,11 @@ export const useSidebarSyncStatus = create<{
   placementSupport: "unknown" | "supported" | "unsupported";
   /** True once this synchronizer has applied a Host snapshot, so local order is reconciled. */
   hostSnapshotApplied: boolean;
+  /**
+   * True once this synchronizer has completed at least one successful Host sync for the current
+   * authority host. Remains true across subsequent disconnects so post-load outages can surface.
+   */
+  hasSyncedOnce: boolean;
 }>(() => ({
   status: "local",
   retrying: false,
@@ -61,6 +66,7 @@ export const useSidebarSyncStatus = create<{
   threadSpotSupport: "unknown",
   placementSupport: "unknown",
   hostSnapshotApplied: false,
+  hasSyncedOnce: false,
 }));
 
 let activeSidebarSync: SidebarSync | null = null;
@@ -208,7 +214,13 @@ export function useSidebarSync(): void {
     let cancelled = false;
     let current: SidebarSync | null = null;
     let unsubscribe = () => {};
-    useSidebarSyncStatus.setState({ status: "loading", hostSnapshotApplied: false, serverId });
+    useSidebarSyncStatus.setState({
+      status: "loading",
+      error: undefined,
+      hostSnapshotApplied: false,
+      hasSyncedOnce: false,
+      serverId,
+    });
     const outbox = createSidebarOutbox(AsyncStorage, serverId);
     function threadFoldersAdvertised() {
       return (
@@ -247,12 +259,20 @@ export function useSidebarSync(): void {
         },
         applyLocal: (state) => {
           applyLocalSidebar(state);
-          if (!cancelled) useSidebarSyncStatus.setState({ hostSnapshotApplied: true });
+          if (!cancelled) {
+            useSidebarSyncStatus.setState({ hostSnapshotApplied: true, hasSyncedOnce: true });
+          }
         },
         loadPending: outbox.load,
         savePending: outbox.save,
         status: (status, error) => {
-          if (!cancelled) useSidebarSyncStatus.setState({ status, error });
+          if (!cancelled) {
+            useSidebarSyncStatus.setState((previous) => ({
+              status,
+              error,
+              hasSyncedOnce: previous.hasSyncedOnce || status === "synced",
+            }));
+          }
         },
       });
       const active = current;
@@ -273,6 +293,16 @@ export function useSidebarSync(): void {
     if (demo || !sync) return;
     if (isConnected) {
       void sync.refresh();
+      return;
+    }
+    const initialSnapshot = getHostRuntimeStore().getSnapshot(serverId ?? "");
+    const initialStatus = initialSnapshot?.connectionStatus;
+    // Do not force a premature disconnected error during initial boot while the host is still
+    // dialing its first connection; wait for either connection or a real offline/error state.
+    if (
+      !useSidebarSyncStatus.getState().hasSyncedOnce &&
+      (initialStatus === undefined || initialStatus === "idle" || initialStatus === "connecting")
+    ) {
       return;
     }
     let active = true;

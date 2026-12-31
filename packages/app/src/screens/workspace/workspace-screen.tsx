@@ -45,6 +45,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
+import { SidebarOfflineHeaderFallback } from "@/sidebar-state/status";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { DroppedHeaderSpacer } from "@/components/headers/dropped-header-spacer";
 import { MenuHeader } from "@/components/headers/menu-header";
@@ -939,6 +940,11 @@ function floatsHeaderOverContent(activeTab: WorkspaceTabDescriptor | null): bool
 
 function shouldShowWorkspaceScreenHeader(input: { isMobile: boolean }): boolean {
   return input.isMobile || !supportsDesktopPaneSplits();
+}
+
+function DesktopToolbarOfflineFallback({ isMobile }: { isMobile: boolean }) {
+  if (isMobile || !supportsDesktopPaneSplits()) return null;
+  return <SidebarOfflineHeaderFallback />;
 }
 
 /**
@@ -3409,6 +3415,7 @@ function WorkspaceScreenContent({
   const desktopToolbarActions = useMemo(
     () => (
       <View style={styles.headerRight}>
+        <DesktopToolbarOfflineFallback isMobile={isMobile} />
         {!isMobile && (
           <WorkspaceDiffCounter serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
         )}

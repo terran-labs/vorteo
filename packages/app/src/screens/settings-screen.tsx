@@ -17,6 +17,7 @@ import { useAddHost } from "@/hosts/add-host";
 import { FilesSection } from "@/screens/settings/files-section";
 import { ImportConversationsSection } from "@/screens/settings/import-conversations-section";
 import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
+import { SidebarSurfaceVisibleProvider } from "@/sidebar-state/sidebar-surface-visibility";
 import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
 import { useScrollOverflow } from "@/components/sidebar/list-reach";
 import { InstallationNameSection } from "@/screens/settings/general/installation-name-section";
@@ -2087,15 +2088,32 @@ export default function SettingsScreen({
           </WindowChromeRegion>
         ) : null}
         <WindowChromeRegion corners={foldMenu ? "both" : "top-right"}>
-          <View
-            {...mainLandmarkProps}
-            style={desktopStyles.contentPane}
-            testID="settings-detail-pane"
+          <SettingsDesktopDetailPane
+            mainLandmarkProps={mainLandmarkProps}
+            sidebarVisible={!foldMenu}
           >
             {detailPage}
-          </View>
+          </SettingsDesktopDetailPane>
         </WindowChromeRegion>
       </View>
+    </View>
+  );
+}
+
+function SettingsDesktopDetailPane({
+  mainLandmarkProps,
+  sidebarVisible,
+  children,
+}: {
+  mainLandmarkProps: Record<string, unknown>;
+  sidebarVisible: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <View {...mainLandmarkProps} style={desktopStyles.contentPane} testID="settings-detail-pane">
+      <SidebarSurfaceVisibleProvider value={sidebarVisible}>
+        {children}
+      </SidebarSurfaceVisibleProvider>
     </View>
   );
 }

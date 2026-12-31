@@ -31,6 +31,7 @@ import { SidebarFooterQuota } from "@/provider-usage/footer-quota";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 import { VorteoLogo } from "@/components/icons/paseo-logo";
+import { SidebarSyncNoticeButton, useOfflineIndicator } from "@/sidebar-state/status";
 
 /**
  * On a phone the sidebar fills the screen, so this last row sits in the display's rounded bottom
@@ -121,6 +122,8 @@ export function SidebarIdentityFooter({
     onBeforeNavigate?.();
     router.push(buildSettingsSectionRoute("general"));
   }, [onBeforeNavigate]);
+  const offlineIndicator = useOfflineIndicator();
+  const offlineReserveWidth = offlineIndicator ? controlMinHeight + 4 : 0;
   return (
     <>
       {rule ? <SidebarSectionRule /> : null}
@@ -135,9 +138,16 @@ export function SidebarIdentityFooter({
           onOpenInstallationType={openInstallationType}
           testID={versionTestID}
         />
+        {offlineIndicator ? (
+          <SidebarSyncNoticeButton
+            indicator={offlineIndicator}
+            variant="footer"
+            controlHeight={controlMinHeight}
+          />
+        ) : null}
         <SidebarFooterQuota
           rowWidth={rowWidth}
-          identityWidth={identityWidth}
+          identityWidth={identityWidth + offlineReserveWidth}
           controlHeight={controlMinHeight}
         />
       </View>
