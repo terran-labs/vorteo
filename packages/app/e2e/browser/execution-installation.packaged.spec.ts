@@ -164,9 +164,13 @@ async function openSystemRestart(page: Page) {
 async function openSystemDetails(page: Page) {
   const pane = await openSystemPane(page);
   const toggle = pane.getByRole("button", { name: "Host", exact: true });
-  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   const details = pane.getByTestId("system-installation-details-host");
-  await expect(details).toBeVisible();
+  // A restart link opens these details by itself once its request loads. That can happen between
+  // reading the toggle and clicking it, and the click then closes them, so check and try again.
+  await expect(async () => {
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await expect(details).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
   return details;
 }
 
@@ -1142,7 +1146,9 @@ test("owner connects the Host, prepares host drafts, and approves a verified Hos
   await hostDetails.getByTestId("restart-history-toggle").click();
   await expect(oldCard).toContainText("Rejected");
   await expect(installationCard.getByTestId("restart-history")).toContainText("Rejected");
-  await installationCard.screenshot({ path: testInfo.outputPath("installation-history.png") });
+  // Capture the window, not the card: a card taller than the window makes Playwright narrow the
+  // page to the card's width for a moment, and a slow machine then renders the phone layout.
+  await page.screenshot({ path: testInfo.outputPath("installation-history.png") });
   await page.getByTestId("restart-history-toggle").click();
   await lockOwnerSettings(page);
   await expect(page.getByTestId("installation-status-host")).toHaveCount(0);
