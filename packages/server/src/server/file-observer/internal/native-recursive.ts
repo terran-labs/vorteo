@@ -444,11 +444,15 @@ class NativeRecursiveBackend implements ObservationBackend {
     if (!this.entries.has(directory) || this.host.isIgnored(directory)) return;
     const inventory = await this.scanTree(directory);
     if (!this.canCommit(generation)) return;
-    const previousDirs: string[] = [];
+    // Audits run serially. While this diff yields, native classifications can
+    // only append to these sets. Save their sizes so the older scan cannot
+    // report a later arrival as deleted.
+    const previousDirs = new Map<string, number>();
+    const orphanCount = this.orphanFiles.size;
     let sliceStart = performance.now();
     let seen = 0;
     for (const tracked of this.walkSubtree(directory)) {
-      previousDirs.push(tracked);
+      previousDirs.set(tracked, this.entries.get(tracked)?.files.size ?? 0);
       if (
         ++seen >= RECONCILE_YIELD_CHECK_STRIDE &&
         performance.now() - sliceStart >= RECONCILE_YIELD_BUDGET_MS
@@ -459,9 +463,13 @@ class NativeRecursiveBackend implements ObservationBackend {
         sliceStart = performance.now();
       }
     }
-    await this.queueDiff(inventory.files, this.filesUnder(directory, previousDirs), generation);
+    await this.queueDiff(
+      inventory.files,
+      this.filesUnder(directory, previousDirs, orphanCount),
+      generation,
+    );
     if (!this.canCommit(generation)) return;
-    await this.queueRemovedDirectories(inventory.entries, previousDirs, generation);
+    await this.queueRemovedDirectories(inventory.entries, previousDirs.keys(), generation);
     if (!this.canCommit(generation)) return;
     this.removeSubtree(directory, false);
     // removeSubtree unlinks `directory` from its own parent's directories set
@@ -477,12 +485,22 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   // The root index already answers membership queries. Stream old files from
   // the directory buckets instead of building a third set during a subtree scan.
-  private *filesUnder(root: string, directories: string[]): Generator<string> {
-    for (const directory of directories) {
+  private *filesUnder(
+    root: string,
+    directories: Map<string, number>,
+    orphanCount: number,
+  ): Generator<string> {
+    for (const [directory, count] of directories) {
       const entry = this.entries.get(directory);
-      if (entry) yield* entry.files;
+      if (!entry) continue;
+      let remaining = count;
+      for (const file of entry.files) {
+        if (remaining-- === 0) break;
+        yield file;
+      }
     }
     for (const file of this.orphanFiles) {
+      if (orphanCount-- === 0) break;
       if (this.host.isPathInside(root, file)) yield file;
     }
   }
