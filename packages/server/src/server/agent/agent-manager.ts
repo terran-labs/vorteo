@@ -1409,6 +1409,19 @@ const WORK_STARTING_CALLS: ReadonlySet<string> = new Set([
 export interface IdleSessionObservation {
   updatedAt: number;
   session: unknown;
+  /** Optional, local to a single release attempt. Never retain the session in diagnostics. */
+  diagnostics?: { refusedBy?: string };
+}
+
+function refuseIdleRelease(expected: IdleSessionObservation | undefined, reason: string): false {
+  if (expected?.diagnostics) expected.diagnostics.refusedBy = reason;
+  return false;
+}
+
+export interface IdleSessionSnapshot extends IdleSessionObservation {
+  id: string;
+  rows: number;
+  internal: boolean;
 }
 
 function matchesIdleObservation(
@@ -10138,17 +10151,22 @@ export class AgentManager {
     checkWork: boolean,
   ): Promise<boolean> {
     const queue = this.messageQueueControl;
-    if (this.automaticCloses.has(agentId)) return false;
-    if (!queue?.read || !this.isIdleReleasable(agentId, expected)) return false;
+    if (this.automaticCloses.has(agentId)) return refuseIdleRelease(expected, "closing");
+    if (!queue?.read) return refuseIdleRelease(expected, "queue-unavailable");
+    const initial = this.idleSessionGuard(agentId, expected);
+    if (initial) return refuseIdleRelease(expected, initial);
     const unchanged = this.idleObservation(agentId, checkWork);
     const snapshot = await queue.read(agentId);
-    const queueBusy =
-      snapshot.paused || snapshot.items.length > 0 || Boolean(snapshot.deliveryError);
-    if (queueBusy || (await queue.restartContinuationHeld?.(agentId))) return false;
+    if (snapshot.paused) return refuseIdleRelease(expected, "queue-paused");
+    if (snapshot.items.length > 0) return refuseIdleRelease(expected, "queued-messages");
+    if (snapshot.deliveryError) return refuseIdleRelease(expected, "delivery-error");
+    if (await queue.restartContinuationHeld?.(agentId))
+      return refuseIdleRelease(expected, "restart-continuation");
     // Final check, then reserve the agent in the same synchronous step. Run admission
     // (streamAgent, queued delivery) refuses an agent with a reserved run, so no turn can start
     // on a session while it closes; a refused queue item is delivered after the agent reopens.
-    if (!this.isIdleReleasable(agentId, expected)) return false;
+    const recheck = this.idleSessionGuard(agentId, expected);
+    if (recheck) return refuseIdleRelease(expected, recheck);
     // The waits for a local runtime end with the final check repeated in this synchronous step.
     const localChecks = this.localIdleRuntimeChecks(agentId, unchanged);
     if (localChecks && !(await localChecks())(expected)) return false;
@@ -10163,7 +10181,7 @@ export class AgentManager {
       return true;
     } catch (error) {
       if (!hosted) throw error;
-      return false;
+      return refuseIdleRelease(expected, "host-refused");
     } finally {
       // A completed close clears the agent's runs; otherwise drop only our own reservation.
       if (this.runs.getRun(agentId) === reservation) this.runs.clearAgentRun(agentId);
@@ -10217,9 +10235,12 @@ export class AgentManager {
     agentId: string,
     unchanged: () => boolean,
   ): Promise<(expected: IdleSessionObservation | undefined) => boolean> {
-    const keep = () => false;
+    const keep = (reason: string) => (expected?: IdleSessionObservation) =>
+      refuseIdleRelease(expected, reason);
     const agent = this.agents.get(agentId);
-    if (!agent || !unchanged() || this.keepForLiveWork(agent)) return keep;
+    if (!agent || !unchanged()) return keep("changed");
+    const liveWork = this.keepForLiveWork(agent);
+    if (liveWork) return keep(liveWork);
     // A session that was only opened, as for a timeline read, is not asked: its provider would
     // answer no before its first turn and the thread would keep its process until a restart.
     const kept = this.workedSessions.has(agent.session)
@@ -10228,16 +10249,18 @@ export class AgentManager {
     if (kept) {
       // An answer about a session the agent no longer has says nothing about its current one.
       if (unchanged()) this.noteIdleKeep(agent, kept);
-      return keep;
+      return keep(kept);
     }
     // The queue may have been paused, given a message, failed a delivery or been held for a
     // restart while the provider answered.
-    if (!unchanged() || !(await this.idleQueueStillQuiet(agentId))) return keep;
-    return (expected) =>
-      unchanged() &&
-      this.isIdleReleasable(agentId, expected) &&
-      !this.keepForLiveWork(agent) &&
-      !this.keepWhileSettling(agent);
+    if (!unchanged()) return keep("changed");
+    if (!(await this.idleQueueStillQuiet(agentId))) return keep("queue-recheck");
+    return (expected) => {
+      if (!unchanged()) return refuseIdleRelease(expected, "changed");
+      const reason = this.idleSessionGuard(agentId, expected) ?? this.keepForLiveWork(agent);
+      if (reason) return refuseIdleRelease(expected, reason);
+      return !this.keepWhileSettling(agent) || refuseIdleRelease(expected, "provider-settling");
+    };
   }
 
   /** A provider that may be starting a process now, or cannot say, keeps its session. */
@@ -10269,10 +10292,10 @@ export class AgentManager {
     }
   }
 
-  private keepForLiveWork(agent: LiveManagedAgent): boolean {
+  private keepForLiveWork(agent: LiveManagedAgent): IdleKeepReason | null {
     const reason = this.idleLiveWorkReason(agent);
     if (reason) this.noteIdleKeep(agent, reason);
-    return reason !== null;
+    return reason;
   }
 
   /** Work the attached runtime itself reported; replayed history can keep a stale "running". */
@@ -10325,29 +10348,59 @@ export class AgentManager {
     return this.releasingRuntimes.has(agentId);
   }
 
-  /** Only accelerate release when the closed cache can evict and reload this history. */
-  releasableTimelineRows(agentId: string): number {
-    const agent = this.agents.get(agentId);
-    if (!agent?.historyPrimed || !agent.persistence?.sessionId) return 0;
-    if (!this.readsHistoryPassively(agent.persistence.provider)) return 0;
-    if (this.pinnedRetainedTimelines.has(agentId) || !this.isIdleReleasable(agentId)) return 0;
-    return this.timelineStore.getRowCount(agentId);
+  /** Match the idle total in getMetricsSnapshot without copying entire agent records. */
+  listIdleSessions(): IdleSessionSnapshot[] {
+    const sessions: IdleSessionSnapshot[] = [];
+    for (const agent of this.agents.values()) {
+      if (agent.lifecycle !== "idle") continue;
+      sessions.push({
+        id: agent.id,
+        session: agent.session,
+        updatedAt: agent.updatedAt.getTime(),
+        rows: this.timelineStore.getRowCount(agent.id),
+        internal: Boolean(agent.internal),
+      });
+    }
+    return sessions;
   }
 
-  private isIdleReleasable(agentId: string, expected?: IdleSessionObservation): boolean {
+  /** Only accelerate release when the closed cache can evict and reload this history. */
+  idleTimelineExclusion(agentId: string): string | null {
     const agent = this.agents.get(agentId);
-    if (!agent?.session || agent.lifecycle !== "idle" || agent.internal) return false;
+    if (!agent?.historyPrimed) return "history-unprimed";
+    if (!agent.persistence?.sessionId) return "no-saved-session";
+    if (!this.readsHistoryPassively(agent.persistence.provider)) return "no-passive-reader";
+    if (this.pinnedRetainedTimelines.has(agentId)) return "pinned-history";
+    return this.idleSessionGuard(agentId);
+  }
+
+  private idleSessionGuard(agentId: string, expected?: IdleSessionObservation): string | null {
+    const agent = this.agents.get(agentId);
+    if (!agent?.session || agent.lifecycle !== "idle" || agent.internal) return "not-idle";
     // A newer update or a reopened session restarts the idle period the caller measured.
-    if (expected && !matchesIdleObservation(agent, expected)) return false;
-    if (this.isRestartDraining() || this.inFlightAgentCloses.has(agentId)) return false;
-    if (this.lifecycleMutationTails.has(agentId) || this.hasInFlightRun(agentId)) return false;
+    if (expected && !matchesIdleObservation(agent, expected)) return "changed";
+    if (this.isRestartDraining()) return "restart";
+    if (this.inFlightAgentCloses.has(agentId)) return "closing";
+    if (this.lifecycleMutationTails.has(agentId)) return "lifecycle-change";
+    if (this.hasInFlightRun(agentId)) return "active-run";
+    return this.idleWorkGuard(agent);
+  }
+
+  private idleWorkGuard(agent: LiveManagedAgent): string | null {
+    const agentId = agent.id;
     const awaitingPermission =
       agent.pendingPermissions.size > 0 || agent.inFlightPermissionResponses.size > 0;
-    if (agent.activeTurnId || awaitingPermission || agent.pendingReplacement) return false;
-    if (this.controllerSessions.has(agentId) || agent.owner || agent.queueGoalHold) return false;
+    if (agent.activeTurnId) return "active-turn";
+    if (awaitingPermission) return "permission";
+    if (agent.pendingReplacement) return "replacement";
+    if (this.controllerSessions.has(agentId)) return "controller";
+    if (agent.owner) return "owned";
+    if (agent.queueGoalHold) return "queue-goal";
     // Closing a watched child would send its caller a "was closed" notification.
-    if (hasArmedFinishNotification(this, agentId)) return false;
-    return !hasQuotaOrControllerHold(agent.config) && !hasLiveGoal(agent.session);
+    if (hasArmedFinishNotification(this, agentId)) return "finish-notification";
+    if (hasQuotaOrControllerHold(agent.config)) return "quota-or-controller";
+    if (hasLiveGoal(agent.session)) return "live-goal";
+    return null;
   }
 
   private async stopAgentSession(

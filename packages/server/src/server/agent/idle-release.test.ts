@@ -1,6 +1,11 @@
 import pino from "pino";
-import { expect, test } from "vitest";
-import { startIdleSessionRelease, type IdleCandidate } from "./idle-release.js";
+import { expect, test, vi } from "vitest";
+import type { ManagedAgent } from "./agent-manager.js";
+import { startIdleSessionRelease } from "./idle-release.js";
+
+type IdleCandidate = Pick<ManagedAgent, "id" | "lifecycle" | "updatedAt" | "session"> & {
+  rows?: number;
+};
 
 const logger = pino({ level: "silent" });
 const MINUTE = 60_000;
@@ -17,11 +22,23 @@ function harness(
   const released: string[] = [];
   const release = startIdleSessionRelease({
     manager: {
-      listAgents: () => agents.map((agent) => ({ ...agent })),
-      releasableTimelineRows: (id) => rows[id] ?? 0,
+      listIdleSessions: () =>
+        agents
+          .filter((agent) => agent.lifecycle === "idle")
+          .map((agent) => ({
+            id: agent.id,
+            updatedAt: agent.updatedAt.getTime(),
+            session: agent.session,
+            internal: false,
+            rows: agent.rows ?? rows[agent.id] ?? 0,
+          })),
+      idleTimelineExclusion: (id) => (rows[id] ? null : "no-saved-session"),
       releaseIdleSession: async (agentId, expected) => {
         await gate(agentId);
-        if (refuse.has(agentId)) return false;
+        if (refuse.has(agentId)) {
+          if (expected.diagnostics) expected.diagnostics.refusedBy = "queued-messages";
+          return false;
+        }
         // Mirrors the manager: an agent that changed after the sample is kept.
         const current = agents.find((agent) => agent.id === agentId);
         if (
@@ -69,9 +86,14 @@ test("an agent loaded only to be read is released once it has been idle for the 
   expect(released).toEqual(["old"]);
 });
 
-test("idle history pressure respects vetoes, the grace period and the remaining row budget", async () => {
+test("idle history pressure respects vetoes, the grace period and the remaining row budget", async (context) => {
+  const info = vi.spyOn(logger, "info");
+  context.onTestFinished(() => {
+    info.mockRestore();
+  });
   const agents: IdleCandidate[] = ["held", "old", "recent", "busy", "only-copy"].map((id) => ({
     id,
+    rows: id === "only-copy" ? 30_000 : undefined,
     lifecycle: id === "busy" ? "running" : "idle",
     updatedAt: new Date(START),
     session: SESSION,
@@ -81,8 +103,26 @@ test("idle history pressure respects vetoes, the grace period and the remaining 
   await release.runOnce();
   advance(4 * MINUTE);
   expect(await release.runOnce()).toEqual([]);
+  expect(info).toHaveBeenLastCalledWith(
+    expect.objectContaining({ idleRows: 170_000, recentRows: 170_000, candidateRows: 0 }),
+    expect.any(String),
+  );
   advance(MINUTE);
   expect(await release.runOnce()).toEqual(["old"]);
+  expect(info).toHaveBeenCalledWith(
+    {
+      idleRows: 170_000,
+      recentRows: 0,
+      excludedRows: 30_000,
+      excludedBy: { "no-saved-session": 30_000 },
+      candidateRows: 140_000,
+      releasedCandidateRows: 40_000,
+      refusedRows: 40_000,
+      refusedBy: { "queued-messages": 40_000 },
+      failedRows: 0,
+    },
+    expect.any(String),
+  );
   expect(await release.runOnce()).toEqual([]);
 });
 
