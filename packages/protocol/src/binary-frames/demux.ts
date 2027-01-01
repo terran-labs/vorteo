@@ -17,36 +17,30 @@ export type BinaryFrame =
   | { kind: "file_transfer"; frame: FileTransferFrame }
   | { kind: "plugin"; frame: PluginFrame };
 
+const TERMINAL_OPCODES = new Set<number>(Object.values(TerminalStreamOpcode));
+const FILE_TRANSFER_OPCODES = new Set<number>(Object.values(FileTransferOpcode));
+const PLUGIN_OPCODES = new Set<number>(Object.values(PluginFrameOpcode));
+
 export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame | null {
-  switch (bytes[0]) {
-    case HOST_ROUTE_OPCODE: {
-      const frame = decodeHostRouteFrame(bytes);
-      return frame ? { kind: "host_route", frame } : null;
-    }
-    case TerminalStreamOpcode.Output:
-    case TerminalStreamOpcode.Input:
-    case TerminalStreamOpcode.Resize:
-    case TerminalStreamOpcode.Snapshot:
-    case TerminalStreamOpcode.ReplayBegin:
-    case TerminalStreamOpcode.ReplayData:
-    case TerminalStreamOpcode.ReplayEnd:
-    case TerminalStreamOpcode.Restore: {
-      const frame = decodeTerminalStreamFrame(bytes);
-      return frame ? { kind: "terminal", frame } : null;
-    }
-    case FileTransferOpcode.FileBegin:
-    case FileTransferOpcode.FileChunk:
-    case FileTransferOpcode.FileEnd: {
-      const frame = decodeFileTransferFrame(bytes);
-      return frame ? { kind: "file_transfer", frame } : null;
-    }
-    case PluginFrameOpcode.Event:
-    case PluginFrameOpcode.Output:
-    case PluginFrameOpcode.Input: {
-      const frame = decodePluginFrame(bytes);
-      return frame ? { kind: "plugin", frame } : null;
-    }
-    default:
-      return null;
+  const opcode = bytes[0];
+  if (opcode === undefined) {
+    return null;
   }
+  if (opcode === HOST_ROUTE_OPCODE) {
+    const frame = decodeHostRouteFrame(bytes);
+    return frame ? { kind: "host_route", frame } : null;
+  }
+  if (TERMINAL_OPCODES.has(opcode)) {
+    const frame = decodeTerminalStreamFrame(bytes);
+    return frame ? { kind: "terminal", frame } : null;
+  }
+  if (FILE_TRANSFER_OPCODES.has(opcode)) {
+    const frame = decodeFileTransferFrame(bytes);
+    return frame ? { kind: "file_transfer", frame } : null;
+  }
+  if (PLUGIN_OPCODES.has(opcode)) {
+    const frame = decodePluginFrame(bytes);
+    return frame ? { kind: "plugin", frame } : null;
+  }
+  return null;
 }

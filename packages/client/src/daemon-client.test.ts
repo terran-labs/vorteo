@@ -4230,6 +4230,44 @@ test("streamFile aborts in flight via AbortSignal and drops subsequent chunks", 
 
   await expect(streamPromise).rejects.toMatchObject({ name: "AbortError" });
   expect(chunks).toHaveLength(1);
+  // Daemon did not advertise fileTransferCancel, so no FileCancel frame is sent.
+  expect(mock.sent.filter((entry) => entry instanceof Uint8Array)).toHaveLength(0);
+});
+
+test("streamFile sends binary FileCancel to the Host on abort when fileTransferCancel is advertised", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_file_stream_server_cancel",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true, fileTransferCancel: true } });
+  await connectPromise;
+
+  const controller = new AbortController();
+  const streamPromise = client.streamFile("/tmp/project", "large.mp4", {
+    requestId: "req-stream-server-cancel",
+    signal: controller.signal,
+    onChunk: () => {
+      controller.abort();
+    },
+  });
+
+  sendBinaryFile(mock, "req-stream-server-cancel", 10, ["12345"]);
+  await expect(streamPromise).rejects.toMatchObject({ name: "AbortError" });
+
+  const binarySent = mock.sent.filter((entry): entry is Uint8Array => entry instanceof Uint8Array);
+  expect(binarySent).toHaveLength(1);
+  expect(decodeFileTransferFrame(binarySent[0]!)).toEqual({
+    opcode: FileTransferOpcode.FileCancel,
+    requestId: "req-stream-server-cancel",
+    payload: new Uint8Array(),
+  });
 });
 
 test("streamFile rejects incomplete binary transfers", async () => {

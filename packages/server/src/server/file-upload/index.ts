@@ -115,6 +115,9 @@ export class FileUploadStore {
         await this.writeChunk(upload, frame.payload);
         return null;
       }
+      if (frame.opcode !== FileTransferOpcode.FileEnd) {
+        return null;
+      }
       return await this.completeUpload(upload);
     } catch (error) {
       await this.removeFailedUpload(upload);

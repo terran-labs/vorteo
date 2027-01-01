@@ -3668,6 +3668,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceFileEditing: true,
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
         fileByteWrites: true,
+        // COMPAT(fileTransferCancel): added 2027-01-01, remove gate after 2027-07-01.
+        fileTransferCancel: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: true,
         // COMPAT(foundAccounts): added 2026-12-12; a found sign-in nobody chose that is not ready

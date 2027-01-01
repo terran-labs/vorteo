@@ -481,6 +481,13 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         }
       }
       if (!downloadTarget) {
+        logMissingDirectHttpTarget({
+          serverId,
+          fileName: resolvedFileName,
+          totalBytes,
+          daemonProfile,
+          activeConnectionId,
+        });
         await saveOverSession();
         return;
       }
@@ -508,6 +515,15 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
           }
           // A direct host may permit its paired socket but disallow cross-origin fetch.
           if (!(error instanceof TypeError)) throw error;
+          logDirectHttpFetchFallback({
+            serverId,
+            fileName: resolvedFileName,
+            totalBytes,
+            activeConnectionId,
+            targetOrigin: downloadTarget.baseUrl,
+            hasAuthHeader: Boolean(downloadTarget.authHeader),
+            error,
+          });
           await saveOverSession();
           return;
         }
@@ -783,6 +799,71 @@ function findMostRecentDownloadId(downloads: Map<string, Download>): string | nu
 interface DownloadTarget {
   baseUrl: string | null;
   authHeader: string | null;
+}
+
+function resolveMissingDirectTargetReason(
+  daemonProfile: HostProfile | undefined,
+  activeConnectionId: string | null,
+): "missing-daemon-profile" | "missing-active-connection-id" | "unknown-active-connection-id" {
+  if (!daemonProfile) return "missing-daemon-profile";
+  if (activeConnectionId === null) return "missing-active-connection-id";
+  return "unknown-active-connection-id";
+}
+
+function logDirectHttpFetchFallback(params: {
+  serverId: string;
+  fileName: string;
+  totalBytes: number | undefined;
+  activeConnectionId: string | null;
+  targetOrigin: string;
+  hasAuthHeader: boolean;
+  error: TypeError;
+}): void {
+  console.warn("[DownloadStore] Direct HTTP download failed; falling back to session stream:", {
+    reason: "direct-http-fetch-typeerror",
+    serverId: params.serverId,
+    fileName: params.fileName,
+    totalBytes: params.totalBytes ?? null,
+    activeConnectionId: params.activeConnectionId,
+    targetOrigin: params.targetOrigin,
+    pageOrigin: typeof location !== "undefined" ? location.origin : null,
+    hasAuthHeader: params.hasAuthHeader,
+    errorName: params.error.name,
+    errorMessage: params.error.message,
+  });
+}
+
+function logMissingDirectHttpTarget(params: {
+  serverId: string;
+  fileName: string;
+  totalBytes: number | undefined;
+  daemonProfile: HostProfile | undefined;
+  activeConnectionId: string | null;
+}): void {
+  const { serverId, fileName, totalBytes, daemonProfile, activeConnectionId } = params;
+  const matchedConnection = daemonProfile?.connections.find(
+    (conn) => conn.id === activeConnectionId,
+  );
+  if (matchedConnection) {
+    console.info("[DownloadStore] Using session download for non-direct connection:", {
+      reason: "non-direct-connection",
+      serverId,
+      fileName,
+      totalBytes: totalBytes ?? null,
+      activeConnectionId,
+      connectionType: matchedConnection.type,
+    });
+    return;
+  }
+  const reason = resolveMissingDirectTargetReason(daemonProfile, activeConnectionId);
+  console.warn("[DownloadStore] Direct HTTP target unavailable; falling back to session stream:", {
+    reason,
+    serverId,
+    fileName,
+    totalBytes: totalBytes ?? null,
+    activeConnectionId,
+    knownConnections: daemonProfile?.connections.map((conn) => `${conn.id}:${conn.type}`) ?? null,
+  });
 }
 
 /**

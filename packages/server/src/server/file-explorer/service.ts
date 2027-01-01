@@ -303,13 +303,16 @@ export async function readExplorerFileBytes({
 }
 
 export async function streamExplorerFile(
-  { root, relativePath }: ReadFileParams,
+  { root, relativePath, signal }: ReadFileParams & { signal?: AbortSignal },
   consume: (file: FileExplorerFileStream) => Promise<void>,
 ): Promise<void> {
+  if (signal?.aborted) return;
   const filePath = await resolveScopedPath({ root, relativePath });
+  if (signal?.aborted) return;
   const handle = await openFileForRead(filePath.resolvedPath);
 
   try {
+    if (signal?.aborted) return;
     const stats = await handle.stat({ bigint: true });
     if (!stats.isFile()) {
       throw new Error("Requested path is not a file");
@@ -320,7 +323,10 @@ export async function streamExplorerFile(
     const ext = path.extname(filePath.resolvedPath).toLowerCase();
     const isImage = ext in IMAGE_MIME_TYPES;
     const isBinary =
-      isImage || ext in BINARY_MIME_TYPES || (await isFileHandleBinary(handle, advertisedSize));
+      isImage ||
+      ext in BINARY_MIME_TYPES ||
+      (await isFileHandleBinary(handle, advertisedSize, signal));
+    if (signal?.aborted) return;
     let kind: ExplorerFileKind = "text";
     let mimeType = textMimeTypeForExtension(ext);
     if (isImage) {
@@ -339,20 +345,25 @@ export async function streamExplorerFile(
       size: advertisedSize,
       modifiedAt: stats.mtime.toISOString(),
       revision: advertisedRevision,
-      chunks: readFileHandleChunks(handle, advertisedSize, advertisedRevision),
+      chunks: readFileHandleChunks(handle, advertisedSize, advertisedRevision, signal),
     });
   } finally {
     await handle.close();
   }
 }
 
-async function isFileHandleBinary(handle: FileHandle, advertisedSize: number): Promise<boolean> {
-  if (advertisedSize === 0) return false;
+async function isFileHandleBinary(
+  handle: FileHandle,
+  advertisedSize: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (advertisedSize === 0 || signal?.aborted) return false;
 
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let position = 0;
   let suspiciousBytes = 0;
   while (position < advertisedSize) {
+    if (signal?.aborted) return false;
     const block = Buffer.allocUnsafe(
       Math.min(FILE_EXPLORER_STREAM_CHUNK_BYTES, advertisedSize - position),
     );
@@ -386,13 +397,16 @@ async function* readFileHandleChunks(
   handle: FileHandle,
   advertisedSize: number,
   advertisedRevision: string,
+  signal?: AbortSignal,
 ): AsyncIterable<Uint8Array> {
   let position = 0;
   while (position < advertisedSize) {
+    if (signal?.aborted) return;
     const chunk = Buffer.allocUnsafe(
       Math.min(FILE_EXPLORER_STREAM_CHUNK_BYTES, advertisedSize - position),
     );
     const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, position);
+    if (signal?.aborted) return;
     if (bytesRead === 0) {
       throw new Error("File changed during transfer");
     }
@@ -400,6 +414,7 @@ async function* readFileHandleChunks(
     yield chunk.subarray(0, bytesRead);
   }
 
+  if (signal?.aborted) return;
   const finalStats = await handle.stat({ bigint: true });
   if (fileRevision(finalStats) !== advertisedRevision) {
     throw new Error("File changed during transfer");

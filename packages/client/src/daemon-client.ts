@@ -7907,6 +7907,7 @@ export class DaemonClient {
       throw abortError;
     }
     const resolvedRequestId = this.createRequestId(options.requestId);
+    const streamTransport = this.transport;
     this.pendingBinaryFileReads.set(resolvedRequestId, {
       cwd,
       path,
@@ -7919,6 +7920,20 @@ export class DaemonClient {
       this.pendingBinaryFileReads.delete(resolvedRequestId);
       this.activeBinaryFileTransfers.delete(resolvedRequestId);
       this.completedBinaryFileReads.delete(resolvedRequestId);
+      // COMPAT(fileTransferCancel): added 2027-01-01, remove gate after 2027-07-01.
+      if (
+        this.lastServerInfoMessage?.features?.fileTransferCancel === true &&
+        streamTransport &&
+        this.transport === streamTransport &&
+        this.connectionState.status === "connected"
+      ) {
+        void this.sendBinaryFrame(
+          encodeFileTransferFrame({
+            opcode: FileTransferOpcode.FileCancel,
+            requestId: resolvedRequestId,
+          }),
+        ).catch(() => undefined);
+      }
       const abortError = new Error("Download was cancelled.");
       abortError.name = "AbortError";
       this.rejectWaitersForRequestId(resolvedRequestId, abortError);
@@ -10840,6 +10855,9 @@ export class DaemonClient {
   }
 
   private handleFileTransferFrame(frame: FileTransferFrame): void {
+    if (frame.opcode === FileTransferOpcode.FileCancel) {
+      return;
+    }
     if (frame.opcode === FileTransferOpcode.FileBegin) {
       this.handleFileBeginFrame(frame);
       return;
