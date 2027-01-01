@@ -756,6 +756,29 @@ export interface FileReadResult {
   modifiedAt: string;
   revision?: string;
 }
+export interface FileStreamBeginMetadata {
+  mime: string;
+  size: number;
+  encoding: "utf-8" | "binary";
+  modifiedAt: string;
+  revision?: string;
+}
+export interface StreamFileOptions {
+  requestId?: string;
+  maxBytes?: number;
+  timeout?: number;
+  signal?: AbortSignal;
+  onBegin?: (metadata: FileStreamBeginMetadata) => void;
+  onChunk: (chunk: Uint8Array, receivedBytes: number, totalBytes: number) => void;
+}
+export interface FileStreamResult {
+  mime: string;
+  size: number;
+  path: string;
+  kind: LegacyFileExplorerFilePayload["kind"];
+  modifiedAt: string;
+  revision?: string;
+}
 export interface FileUploadInput {
   fileName: string;
   mimeType: string;
@@ -1276,6 +1299,9 @@ interface PendingBinaryFileRead {
   cwd: string;
   path: string;
   maxBytes?: number;
+  signal?: AbortSignal;
+  onBegin?: (metadata: FileStreamBeginMetadata) => void;
+  onChunk?: (chunk: Uint8Array, receivedBytes: number, totalBytes: number) => void;
 }
 
 interface BinaryFileTransferState extends PendingBinaryFileRead {
@@ -1288,6 +1314,7 @@ interface BinaryFileTransferState extends PendingBinaryFileRead {
   modifiedAt: string;
   revision?: string;
   chunks: Uint8Array[];
+  receivedBytes: number;
 }
 
 type RpcWaitResult<T> = { kind: "ok"; value: T } | { kind: "error"; error: DaemonRpcError };
@@ -7864,6 +7891,99 @@ export class DaemonClient {
     }
   }
 
+  /**
+   * Streams a file over the session's binary channel directly to `options.onChunk` without
+   * accumulating or concatenating the entire file inside `DaemonClient`. Falls back cleanly to
+   * legacy JSON file responses on older daemons.
+   */
+  async streamFile(
+    cwd: string,
+    path: string,
+    options: StreamFileOptions,
+  ): Promise<FileStreamResult> {
+    if (options.signal?.aborted) {
+      const abortError = new Error("Download was cancelled.");
+      abortError.name = "AbortError";
+      throw abortError;
+    }
+    const resolvedRequestId = this.createRequestId(options.requestId);
+    this.pendingBinaryFileReads.set(resolvedRequestId, {
+      cwd,
+      path,
+      maxBytes: options.maxBytes,
+      signal: options.signal,
+      onBegin: options.onBegin,
+      onChunk: options.onChunk,
+    });
+    const onAbort = () => {
+      this.pendingBinaryFileReads.delete(resolvedRequestId);
+      this.activeBinaryFileTransfers.delete(resolvedRequestId);
+      this.completedBinaryFileReads.delete(resolvedRequestId);
+      const abortError = new Error("Download was cancelled.");
+      abortError.name = "AbortError";
+      this.rejectWaitersForRequestId(resolvedRequestId, abortError);
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const payload = await this.requestFileExplorer(
+        cwd,
+        path,
+        "file",
+        resolvedRequestId,
+        true,
+        options.maxBytes,
+        options.timeout,
+      );
+      if (payload.error) {
+        throw new Error(payload.error);
+      }
+      const binaryResult = this.completedBinaryFileReads.get(resolvedRequestId);
+      if (binaryResult) {
+        this.completedBinaryFileReads.delete(resolvedRequestId);
+        return {
+          mime: binaryResult.mime,
+          size: binaryResult.size,
+          path: binaryResult.path,
+          kind: binaryResult.kind,
+          modifiedAt: binaryResult.modifiedAt,
+          revision: binaryResult.revision,
+        };
+      }
+      if (!payload.file) {
+        throw new Error("File unavailable.");
+      }
+      const legacy = legacyExplorerFileToBytes(payload.file);
+      if (legacy.bytes.byteLength !== legacy.size) {
+        throw new Error(
+          `File transfer incomplete: expected ${legacy.size} bytes, received ${legacy.bytes.byteLength}.`,
+        );
+      }
+      options.onBegin?.({
+        mime: legacy.mime,
+        size: legacy.size,
+        encoding: legacy.kind === "text" ? "utf-8" : "binary",
+        modifiedAt: legacy.modifiedAt,
+        revision: legacy.revision,
+      });
+      if (legacy.bytes.byteLength > 0) {
+        options.onChunk(legacy.bytes, legacy.bytes.byteLength, legacy.size);
+      }
+      return {
+        mime: legacy.mime,
+        size: legacy.size,
+        path: legacy.path,
+        kind: legacy.kind,
+        modifiedAt: legacy.modifiedAt,
+        revision: legacy.revision,
+      };
+    } finally {
+      options.signal?.removeEventListener("abort", onAbort);
+      this.pendingBinaryFileReads.delete(resolvedRequestId);
+      this.activeBinaryFileTransfers.delete(resolvedRequestId);
+      this.completedBinaryFileReads.delete(resolvedRequestId);
+    }
+  }
+
   observeFile(input: {
     cwd: string;
     path: string;
@@ -10642,21 +10762,86 @@ export class DaemonClient {
     return true;
   }
 
-  private handleFileTransferFrame(frame: FileTransferFrame): void {
-    if (frame.opcode === FileTransferOpcode.FileBegin) {
-      const pending = this.pendingBinaryFileReads.get(frame.requestId);
-      if (!pending) {
+  private handleFileBeginFrame(
+    frame: Extract<FileTransferFrame, { opcode: typeof FileTransferOpcode.FileBegin }>,
+  ): void {
+    const pending = this.pendingBinaryFileReads.get(frame.requestId);
+    if (!pending || pending.signal?.aborted) {
+      return;
+    }
+    const transfer: BinaryFileTransferState = {
+      ...pending,
+      mime: frame.metadata.mime,
+      size: frame.metadata.size,
+      encoding: frame.metadata.encoding,
+      modifiedAt: frame.metadata.modifiedAt,
+      revision: frame.metadata.revision,
+      chunks: [],
+      receivedBytes: 0,
+    };
+    this.activeBinaryFileTransfers.set(frame.requestId, transfer);
+    if (transfer.onBegin && !(transfer.maxBytes && transfer.size > transfer.maxBytes)) {
+      try {
+        transfer.onBegin({
+          mime: transfer.mime,
+          size: transfer.size,
+          encoding: transfer.encoding,
+          modifiedAt: transfer.modifiedAt,
+          revision: transfer.revision,
+        });
+      } catch (error) {
+        this.activeBinaryFileTransfers.delete(frame.requestId);
+        this.rejectWaitersForRequestId(
+          frame.requestId,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+  }
+
+  private handleFileChunkFrame(
+    frame: Extract<FileTransferFrame, { opcode: typeof FileTransferOpcode.FileChunk }>,
+    transfer: BinaryFileTransferState,
+  ): void {
+    if (transfer.signal?.aborted) {
+      this.activeBinaryFileTransfers.delete(frame.requestId);
+      return;
+    }
+    // COMPAT(fileReadByteBudget): added in v0.5.0, remove after 2027-02-21 once daemon floor >= v0.5.0.
+    // Old daemons stream despite maxBytes; discard before client-side accumulation.
+    if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
+      return;
+    }
+    const nextReceived = transfer.receivedBytes + frame.payload.byteLength;
+    transfer.receivedBytes = nextReceived;
+    if (transfer.onChunk) {
+      if (nextReceived > transfer.size) {
+        this.activeBinaryFileTransfers.delete(frame.requestId);
+        this.rejectWaitersForRequestId(
+          frame.requestId,
+          new Error(
+            `File transfer incomplete: expected ${transfer.size} bytes, received ${nextReceived}.`,
+          ),
+        );
         return;
       }
-      this.activeBinaryFileTransfers.set(frame.requestId, {
-        ...pending,
-        mime: frame.metadata.mime,
-        size: frame.metadata.size,
-        encoding: frame.metadata.encoding,
-        modifiedAt: frame.metadata.modifiedAt,
-        revision: frame.metadata.revision,
-        chunks: [],
-      });
+      try {
+        transfer.onChunk(frame.payload, nextReceived, transfer.size);
+      } catch (error) {
+        this.activeBinaryFileTransfers.delete(frame.requestId);
+        this.rejectWaitersForRequestId(
+          frame.requestId,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+      return;
+    }
+    transfer.chunks.push(frame.payload);
+  }
+
+  private handleFileTransferFrame(frame: FileTransferFrame): void {
+    if (frame.opcode === FileTransferOpcode.FileBegin) {
+      this.handleFileBeginFrame(frame);
       return;
     }
 
@@ -10666,12 +10851,7 @@ export class DaemonClient {
     }
 
     if (frame.opcode === FileTransferOpcode.FileChunk) {
-      // COMPAT(fileReadByteBudget): added in v0.5.0, remove after 2027-02-21 once daemon floor >= v0.5.0.
-      // Old daemons stream despite maxBytes; discard before client-side accumulation.
-      if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
-        return;
-      }
-      transfer.chunks.push(frame.payload);
+      this.handleFileChunkFrame(frame, transfer);
       return;
     }
 
@@ -10693,7 +10873,9 @@ export class DaemonClient {
       return;
     }
 
-    const received = transfer.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const received = transfer.onChunk
+      ? transfer.receivedBytes
+      : transfer.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
     if (received !== transfer.size) {
       this.activeBinaryFileTransfers.delete(frame.requestId);
       this.rejectWaitersForRequestId(
@@ -10705,7 +10887,9 @@ export class DaemonClient {
       return;
     }
 
-    const bytes = concatByteChunks(transfer.chunks, transfer.size);
+    const bytes = transfer.onChunk
+      ? new Uint8Array(0)
+      : concatByteChunks(transfer.chunks, transfer.size);
     this.activeBinaryFileTransfers.delete(frame.requestId);
     this.completedBinaryFileReads.set(frame.requestId, {
       bytes,

@@ -159,7 +159,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
   );
 
   const requestFileBytes = useCallback(
-    async (path: string, maxBytes: number) => {
+    async (path: string, maxBytes?: number) => {
       if (!normalizedWorkspaceRoot) {
         throw new Error(t("workspace.fileExplorer.states.unavailable"));
       }
@@ -169,6 +169,28 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       // No request timeout: a large file over a slow relay legitimately takes longer than the
       // 60 s default, and a dead connection still rejects on disconnect.
       return client.readFile(normalizedWorkspaceRoot, path, undefined, maxBytes, 0);
+    },
+    [client, normalizedWorkspaceRoot, t],
+  );
+
+  const streamFileBytes = useCallback(
+    async (
+      path: string,
+      options: {
+        signal?: AbortSignal;
+        onChunk: (chunk: Uint8Array, receivedBytes: number, totalBytes: number) => void;
+      },
+    ) => {
+      if (!normalizedWorkspaceRoot) {
+        throw new Error(t("workspace.fileExplorer.states.unavailable"));
+      }
+      if (!client) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      return client.streamFile(normalizedWorkspaceRoot, path, {
+        ...options,
+        timeout: 0,
+      });
     },
     [client, normalizedWorkspaceRoot, t],
   );
@@ -270,6 +292,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
     invalidateDirectoryListings,
     requestFileDownloadToken,
     requestFileBytes,
+    streamFileBytes,
     createEntry,
     renameEntry,
     duplicateEntry,
