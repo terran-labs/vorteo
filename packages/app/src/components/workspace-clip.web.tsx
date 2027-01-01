@@ -2,7 +2,6 @@ import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } fro
 import { usePreviewsHttpBase } from "@/previews/use-previews";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
-import { MAX_SESSION_DOWNLOAD_BYTES } from "@/stores/download-store";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { ClipPlayer } from "./clip-player.web";
 
@@ -49,6 +48,7 @@ export function WorkspaceClip({ path, root, serverId, mime, title }: Props) {
     if (!visible && !requested) return;
     let active = true;
     let objectUrl: string | undefined;
+    const abortController = new AbortController();
     async function load() {
       if (!client || !target) throw new Error("Connect to the host to load this clip.");
       const ticket = await client.requestDownloadToken(target.cwd, target.path);
@@ -61,24 +61,24 @@ export function WorkspaceClip({ path, root, serverId, mime, title }: Props) {
         setSource({ uri: url.href });
         return;
       }
-      // Older hosts can deliver bytes on the existing authenticated session. Keep
-      // small preview clips in memory; larger transfers begin only on a user gesture.
+      // Older or non-HTTP hosts can deliver bytes on the existing authenticated session. Keep
+      // small preview clips automatic; larger transfers begin only on a user gesture.
       if (!requested && (ticket.size ?? Infinity) > 2 * 1024 * 1024) {
         setSource({ waiting: true });
         return;
       }
-      if (ticket.size !== null && ticket.size > MAX_SESSION_DOWNLOAD_BYTES)
-        throw new Error("This file needs a host with streaming playback.");
-      const file = await client.readFile(
-        target.cwd,
-        target.path,
-        undefined,
-        MAX_SESSION_DOWNLOAD_BYTES,
-        0,
-      );
+      const chunks: BlobPart[] = [];
+      await client.streamFile(target.cwd, target.path, {
+        signal: abortController.signal,
+        timeout: 0,
+        onChunk: (chunk) => {
+          chunks.push(chunk as unknown as BlobPart);
+        },
+      });
       if (!active) return;
-      if (file.bytes.length !== file.size) throw new Error("The clip transfer was incomplete.");
-      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(file.bytes)], { type: mime }));
+      const blob = new Blob(chunks, { type: mime });
+      chunks.length = 0;
+      objectUrl = URL.createObjectURL(blob);
       setSource({ uri: objectUrl });
     }
     setSource({});
@@ -87,6 +87,7 @@ export function WorkspaceClip({ path, root, serverId, mime, title }: Props) {
     });
     return () => {
       active = false;
+      abortController.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [attempt, base, client, mime, target, requested, visible]);

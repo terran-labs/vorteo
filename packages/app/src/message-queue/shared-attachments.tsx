@@ -411,7 +411,9 @@ export function useQueueAttachmentOpener({
           activeConnectionId:
             getHostRuntimeStore().getSnapshot(serverId)?.activeConnectionId ?? null,
           readFile: (targetPath, maxBytes) =>
-            client.readFile(file.cwd, targetPath, undefined, maxBytes),
+            client.readFile(file.cwd, targetPath, undefined, maxBytes, 0),
+          streamFile: (targetPath, options) =>
+            client.streamFile(file.cwd, targetPath, { ...options, timeout: 0 }),
           requestFileDownloadToken: async () => {
             const download = await client.getMessageQueueAttachment({
               agentId,

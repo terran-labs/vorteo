@@ -20,6 +20,7 @@ const state = vi.hoisted(() => {
     flush: vi.fn(),
     get: vi.fn(),
     read: vi.fn(),
+    stream: vi.fn(),
     token: vi.fn(),
     download: vi.fn(),
     reportError: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("./runtime", () => ({
   requireQueueClient: () => ({
     getMessageQueueAttachment: state.get,
     readFile: state.read,
+    streamFile: state.stream,
     requestDownloadToken: state.token,
   }),
 }));
@@ -224,7 +226,10 @@ it("keeps non-image file attachments deferred until opened and uses the download
   });
   expect(state.read).not.toHaveBeenCalled();
   await request.readFile("content", 1024);
-  expect(state.read).toHaveBeenCalledWith("/captured", "content", undefined, 1024);
+  expect(state.read).toHaveBeenCalledWith("/captured", "content", undefined, 1024, 0);
+  const onChunk = vi.fn();
+  await request.streamFile("content", { onChunk });
+  expect(state.stream).toHaveBeenCalledWith("/captured", "content", { onChunk, timeout: 0 });
 });
 
 const textContext = {

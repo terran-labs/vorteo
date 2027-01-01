@@ -18,9 +18,12 @@ export type DownloadStatus = "downloading" | "complete" | "error" | "cancelled";
 
 export type DownloadPhase = "starting" | "downloading" | "saving";
 
-// The session path holds the file in memory two to three times over (client chunks, the
-// concatenated result, then the Blob or native write). Lift once the client streams chunks to disk.
-export const MAX_SESSION_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+export interface SessionStreamFileOptions {
+  signal?: AbortSignal;
+  onChunk: (chunk: Uint8Array, receivedBytes: number, totalBytes: number) => void;
+}
+
+const SESSION_PROGRESS_THROTTLE_MS = 100;
 
 export interface DownloadedBytes {
   bytes: Uint8Array;
@@ -69,8 +72,10 @@ interface DownloadState {
       size: number | null;
       error: string | null;
     }>;
-    /** Reads the whole file over the session socket; used when no direct HTTP endpoint is active. */
-    readFile: (path: string, maxBytes: number) => Promise<{ bytes: Uint8Array; size: number }>;
+    /** Reads the whole file over the session socket when streaming is unavailable. */
+    readFile: (path: string, maxBytes?: number) => Promise<{ bytes: Uint8Array; size: number }>;
+    /** Streams chunks directly over the session binary channel without buffering in DaemonClient. */
+    streamFile?: (path: string, options: SessionStreamFileOptions) => Promise<{ size: number }>;
     saveFile?: typeof saveDownloadedBytes;
   }) => Promise<void>;
 
@@ -115,6 +120,139 @@ function abortDownloadControl(id: string): void {
 
 function normalizeTotalBytes(size: number | null): number | undefined {
   return typeof size === "number" && Number.isFinite(size) && size >= 0 ? size : undefined;
+}
+
+function createSessionProgressReporter(
+  id: string,
+  totalBytesHint: number | undefined,
+  control: DownloadControl,
+  updateProgress: (id: string, progress: DownloadProgress) => void,
+) {
+  const startedAt = Date.now();
+  let lastReportedAt = 0;
+
+  return (bytesWritten: number, totalBytes: number, force = false) => {
+    if (control.cancelled) return;
+    const now = Date.now();
+    if (!force && lastReportedAt > 0 && now - lastReportedAt < SESSION_PROGRESS_THROTTLE_MS) {
+      return;
+    }
+    lastReportedAt = now;
+    const elapsedSeconds = Math.max((now - startedAt) / 1000, 0.001);
+    const speed = bytesWritten / elapsedSeconds;
+    const candidateTotal = totalBytes > 0 ? totalBytes : (totalBytesHint ?? 0);
+    const resolvedTotal = candidateTotal > 0 ? Math.max(candidateTotal, bytesWritten) : 0;
+    const percent = resolvedTotal > 0 ? Math.min(1, bytesWritten / resolvedTotal) : 0;
+    const remaining = resolvedTotal > 0 ? Math.max(0, resolvedTotal - bytesWritten) : 0;
+    const eta = resolvedTotal > 0 && speed > 0 ? remaining / speed : 0;
+
+    updateProgress(id, {
+      percent,
+      bytesWritten,
+      totalBytes: resolvedTotal,
+      speed,
+      eta,
+    });
+  };
+}
+
+async function saveStreamedChunksOnWeb(
+  chunks: BlobPart[],
+  fileName: string,
+  mimeType: string | null,
+): Promise<void> {
+  const blob = new Blob(chunks, { type: mimeType ?? "application/octet-stream" });
+  // Release JS chunk references as soon as the browser owns the Blob.
+  chunks.length = 0;
+  const url = URL.createObjectURL(blob);
+  try {
+    await triggerBrowserDownload(url, fileName);
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}
+
+async function runNativeStreamedSessionDownload(params: {
+  path: string;
+  resolvedFileName: string;
+  mimeType: string | null;
+  control: DownloadControl;
+  streamFile: NonNullable<Parameters<DownloadState["startDownload"]>[0]["streamFile"]>;
+  reportProgress: (bytesWritten: number, totalBytes: number, force?: boolean) => void;
+}): Promise<string | null> {
+  const { path, resolvedFileName, control, streamFile, reportProgress } = params;
+  const targetFile = resolveDownloadTargetFile(resolvedFileName);
+  targetFile.create();
+  const handle = targetFile.open();
+  let completed = false;
+  try {
+    let lastWritten = 0;
+    let lastTotal = 0;
+    await streamFile(path, {
+      signal: control.abortController.signal,
+      onChunk: (chunk, receivedBytes, totalBytes) => {
+        if (control.cancelled) return;
+        handle.writeBytes(chunk);
+        const isFirst = lastWritten === 0 && receivedBytes > 0;
+        lastWritten = receivedBytes;
+        lastTotal = totalBytes;
+        reportProgress(receivedBytes, totalBytes, isFirst);
+      },
+    });
+    if (control.cancelled) return null;
+    if (lastWritten > 0) reportProgress(lastWritten, lastTotal, true);
+    completed = true;
+    return targetFile.uri;
+  } finally {
+    try {
+      handle.close();
+    } catch {
+      // Ignore close errors after abort or write failure.
+    }
+    if (!completed) {
+      try {
+        if (targetFile.exists) targetFile.delete();
+      } catch {
+        // Ignore cleanup errors for partial downloads.
+      }
+    }
+  }
+}
+
+async function runWebStreamedSessionDownload(params: {
+  path: string;
+  resolvedFileName: string;
+  mimeType: string | null;
+  control: DownloadControl;
+  streamFile: NonNullable<Parameters<DownloadState["startDownload"]>[0]["streamFile"]>;
+  reportProgress: (bytesWritten: number, totalBytes: number, force?: boolean) => void;
+  patchDownload: (patch: Partial<Pick<Download, "fileName" | "phase" | "totalBytes">>) => void;
+}): Promise<boolean> {
+  const { path, resolvedFileName, mimeType, control, streamFile, reportProgress, patchDownload } =
+    params;
+  const chunks: BlobPart[] = [];
+  let lastWritten = 0;
+  let lastTotal = 0;
+  try {
+    await streamFile(path, {
+      signal: control.abortController.signal,
+      onChunk: (chunk, receivedBytes, totalBytes) => {
+        if (control.cancelled) return;
+        chunks.push(chunk as unknown as BlobPart);
+        const isFirst = lastWritten === 0 && receivedBytes > 0;
+        lastWritten = receivedBytes;
+        lastTotal = totalBytes;
+        reportProgress(receivedBytes, totalBytes, isFirst);
+      },
+    });
+    if (control.cancelled) return false;
+    if (lastWritten > 0) reportProgress(lastWritten, lastTotal, true);
+    patchDownload({ phase: "saving" });
+    await saveStreamedChunksOnWeb(chunks, resolvedFileName, mimeType);
+    return !control.cancelled;
+  } finally {
+    chunks.length = 0;
+  }
 }
 
 async function runNativeHttpDownload(params: {
@@ -199,6 +337,7 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
     activeConnectionId,
     requestFileDownloadToken,
     readFile,
+    streamFile,
     saveFile = saveDownloadedBytes,
   }) => {
     const id = generateDownloadId();
@@ -272,17 +411,49 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
 
       const downloadTarget = resolveDaemonDownloadTarget(daemonProfile, activeConnectionId);
       async function saveOverSession() {
-        // Relay, SSH, socket and pipe hosts have no HTTP endpoint: read the file over the
-        // session socket that is already connected (#543).
-        if (
-          typeof tokenResponse.size === "number" &&
-          tokenResponse.size > MAX_SESSION_DOWNLOAD_BYTES
-        ) {
-          throw new Error(
-            i18n.t("composer.errors.fileTooLarge", { fileName: resolvedFileName, size: "64 MB" }),
+        // Relay, routed, SSH, socket and pipe hosts have no direct HTTP endpoint: stream the file
+        // over the session socket without an arbitrary 64 MB cap (#543).
+        if (streamFile && saveFile === saveDownloadedBytes) {
+          const reportProgress = createSessionProgressReporter(
+            id,
+            totalBytes,
+            control,
+            get().updateProgress,
           );
+          if (isWeb) {
+            const finished = await runWebStreamedSessionDownload({
+              path,
+              resolvedFileName,
+              mimeType: tokenResponse.mimeType,
+              control,
+              streamFile,
+              reportProgress,
+              patchDownload,
+            });
+            if (!finished) {
+              markCancelled();
+              return;
+            }
+            get().completeDownload(id);
+            return;
+          }
+          const savedUri = await runNativeStreamedSessionDownload({
+            path,
+            resolvedFileName,
+            mimeType: tokenResponse.mimeType,
+            control,
+            streamFile,
+            reportProgress,
+          });
+          if (!savedUri || control.cancelled) {
+            markCancelled();
+            return;
+          }
+          get().completeDownload(id);
+          await shareSavedFile(savedUri, tokenResponse.mimeType, resolvedFileName);
+          return;
         }
-        const { bytes, size } = await readFile(path, MAX_SESSION_DOWNLOAD_BYTES);
+        const { bytes, size } = await readFile(path);
         if (control.cancelled) {
           markCancelled();
           return;
@@ -679,10 +850,14 @@ async function saveDownloadedBytes({
   mimeType,
 }: DownloadedBytes): Promise<string | null> {
   if (isWeb) {
-    const buffer = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(buffer).set(bytes);
+    const part: BlobPart =
+      bytes.buffer instanceof ArrayBuffer &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : (bytes as unknown as BlobPart);
     const url = URL.createObjectURL(
-      new Blob([buffer], { type: mimeType ?? "application/octet-stream" }),
+      new Blob([part], { type: mimeType ?? "application/octet-stream" }),
     );
     await triggerBrowserDownload(url, fileName);
     // The browser may still be reading the blob while its save prompt is open.

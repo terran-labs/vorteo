@@ -4,12 +4,11 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FileHandle, getOpenedFileDownload, type FileSession } from "@/file-panels/file/handle";
 import { defaultHostAppearance } from "@/hosts/appearance";
-import { i18n } from "@/i18n/i18next";
 import {
-  MAX_SESSION_DOWNLOAD_BYTES,
   useDownloadStore,
   type Download,
   type DownloadedBytes,
+  type SessionStreamFileOptions,
 } from "@/stores/download-store";
 import type {
   DirectTcpHostConnection,
@@ -166,8 +165,8 @@ describe("download store transport selection", () => {
     ]);
   });
 
-  it("bounds the session read even when the token reports a smaller file", async () => {
-    const readRequests: Array<{ path: string; maxBytes: number }> = [];
+  it("does not impose a 64 MB maxBytes cap on session reads", async () => {
+    const readRequests: Array<{ path: string; maxBytes: number | undefined }> = [];
     const saver = createFileSaver();
     await useDownloadStore.getState().startDownload({
       serverId: "srv_remote",
@@ -176,14 +175,14 @@ describe("download store transport selection", () => {
       path: FILE_PATH,
       daemonProfile: profileWith([relayConnection]),
       activeConnectionId: relayConnection.id,
-      requestFileDownloadToken: createTokenRequest(1).request,
-      readFile: async (path: string, maxBytes: number) => {
+      requestFileDownloadToken: createTokenRequest(150 * 1024 * 1024).request,
+      readFile: async (path: string, maxBytes?: number) => {
         readRequests.push({ path, maxBytes });
         return { bytes: FILE_BYTES, size: FILE_BYTES.byteLength };
       },
       saveFile: saver.save,
     });
-    expect(readRequests).toEqual([{ path: FILE_PATH, maxBytes: MAX_SESSION_DOWNLOAD_BYTES }]);
+    expect(readRequests).toEqual([{ path: FILE_PATH, maxBytes: undefined }]);
     expect(saver.savedFiles).toEqual([
       { bytes: FILE_BYTES, fileName: FILE_NAME, mimeType: MIME_TYPE },
     ]);
@@ -244,29 +243,87 @@ describe("download store transport selection", () => {
     expect(saver.savedFiles).toEqual([]);
   });
 
-  it("refuses a file over the session size limit before reading it", async () => {
-    const token = createTokenRequest(MAX_SESSION_DOWNLOAD_BYTES + 1);
+  it("streams files larger than 64 MB over a relay session with live progress and no size cap", async () => {
+    const largeSize = 150 * 1024 * 1024;
+    const token = createTokenRequest(largeSize);
     const reader = createFileReader(async () => ({
       bytes: FILE_BYTES,
       size: FILE_BYTES.byteLength,
     }));
-    const saver = createFileSaver();
-
-    const download = await startDownload({
-      profile: profileWith([relayConnection]),
-      activeConnectionId: relayConnection.id,
-      token,
-      reader,
-      saver,
+    const chunkA = new TextEncoder().encode("video-part-1-");
+    const chunkB = new TextEncoder().encode("video-part-2");
+    const progressEvents: Array<{ bytesWritten: number; totalBytes: number }> = [];
+    const unsubscribe = useDownloadStore.subscribe((state) => {
+      const id = state.activeDownloadId;
+      const progress = id ? state.downloads.get(id)?.progress : undefined;
+      if (progress) {
+        progressEvents.push({
+          bytesWritten: progress.bytesWritten,
+          totalBytes: progress.totalBytes,
+        });
+      }
     });
 
-    expect(download).toMatchObject({
-      status: "error",
-      message: i18n.t("composer.errors.fileTooLarge", { fileName: FILE_NAME, size: "64 MB" }),
-    });
-    expect(download?.message).toContain("64 MB");
+    try {
+      await useDownloadStore.getState().startDownload({
+        serverId: "srv_remote",
+        scopeId: "workspace-1",
+        fileName: "yeti-nye.mp4",
+        path: "exports/yeti-nye.mp4",
+        daemonProfile: profileWith([relayConnection]),
+        activeConnectionId: relayConnection.id,
+        requestFileDownloadToken: token.request,
+        readFile: reader.read,
+        streamFile: async (_path: string, options: SessionStreamFileOptions) => {
+          options.onChunk(chunkA, chunkA.byteLength, largeSize);
+          options.onChunk(chunkB, largeSize, largeSize);
+          return { size: largeSize };
+        },
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    const id = useDownloadStore.getState().activeDownloadId!;
+    const download = useDownloadStore.getState().downloads.get(id);
+    expect(download).toMatchObject({ status: "complete", totalBytes: largeSize });
     expect(reader.requested).toEqual([]);
-    expect(saver.savedFiles).toEqual([]);
+    expect(progressEvents.length).toBeGreaterThan(0);
+    expect(progressEvents.at(-1)).toEqual({ bytesWritten: largeSize, totalBytes: largeSize });
+    expect(browserDownloadMock.triggerBrowserDownload).toHaveBeenCalledWith(
+      expect.stringMatching(/^blob:/),
+      FILE_NAME,
+    );
+  });
+
+  it("cancels an in-flight streamed session download via AbortSignal", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const pending = useDownloadStore.getState().startDownload({
+      serverId: "srv_remote",
+      scopeId: "workspace-1",
+      fileName: "yeti-nye.mp4",
+      path: "exports/yeti-nye.mp4",
+      daemonProfile: profileWith([relayConnection]),
+      activeConnectionId: relayConnection.id,
+      requestFileDownloadToken: createTokenRequest(120 * 1024 * 1024).request,
+      readFile: async () => ({ bytes: FILE_BYTES, size: FILE_BYTES.byteLength }),
+      streamFile: async (_path: string, options: SessionStreamFileOptions) => {
+        capturedSignal = options.signal;
+        await waitForSignalAbort(options.signal);
+        return { size: 0 };
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    const id = useDownloadStore.getState().activeDownloadId!;
+    useDownloadStore.getState().cancelDownload(id);
+    await pending;
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(useDownloadStore.getState().downloads.get(id)).toMatchObject({ status: "cancelled" });
+    expect(browserDownloadMock.triggerBrowserDownload).not.toHaveBeenCalled();
   });
 
   it("fails instead of saving an empty file when the daemon returns no content", async () => {

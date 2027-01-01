@@ -4171,6 +4171,85 @@ test("readFile rejects a binary transfer that exceeds the announced size", async
   });
 });
 
+test("streamFile delivers binary chunks incrementally without sending a maxBytes cap", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_stream");
+  const received: string[] = [];
+  const progress: Array<[number, number]> = [];
+  const began: Array<{ mime: string; size: number }> = [];
+
+  const streamPromise = client.streamFile("/tmp/project", "yeti-nye.mp4", {
+    requestId: "req-stream",
+    timeout: 0,
+    onBegin: (meta) => began.push({ mime: meta.mime, size: meta.size }),
+    onChunk: (chunk, receivedBytes, totalBytes) => {
+      received.push(new TextDecoder().decode(chunk));
+      progress.push([receivedBytes, totalBytes]);
+    },
+  });
+
+  const sent = JSON.parse(assertStr(mock.sent[0])) as {
+    message: { type: string; acceptBinary?: boolean; maxBytes?: number };
+  };
+  expect(sent.message.type).toBe("file_explorer_request");
+  expect(sent.message.acceptBinary).toBe(true);
+  expect(sent.message.maxBytes).toBeUndefined();
+
+  sendBinaryFile(mock, "req-stream", 11, ["hello ", "world"]);
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-stream" }),
+  );
+
+  const result = await streamPromise;
+  expect(began).toEqual([{ mime: "application/octet-stream", size: 11 }]);
+  expect(received).toEqual(["hello ", "world"]);
+  expect(progress).toEqual([
+    [6, 11],
+    [11, 11],
+  ]);
+  expect(result).toMatchObject({ size: 11, path: "yeti-nye.mp4" });
+});
+
+test("streamFile aborts in flight via AbortSignal and drops subsequent chunks", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_stream_abort");
+  const controller = new AbortController();
+  const chunks: Uint8Array[] = [];
+
+  const streamPromise = client.streamFile("/tmp/project", "large.mp4", {
+    requestId: "req-stream-abort",
+    signal: controller.signal,
+    onChunk: (chunk) => {
+      chunks.push(chunk);
+      controller.abort();
+    },
+  });
+
+  sendBinaryFile(mock, "req-stream-abort", 10, ["12345", "67890"]);
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-stream-abort" }),
+  );
+
+  await expect(streamPromise).rejects.toMatchObject({ name: "AbortError" });
+  expect(chunks).toHaveLength(1);
+});
+
+test("streamFile rejects incomplete binary transfers", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_stream_short");
+
+  const streamPromise = client.streamFile("/tmp/project", "short.mp4", {
+    requestId: "req-stream-short",
+    onChunk: () => undefined,
+  });
+
+  sendBinaryFile(mock, "req-stream-short", 20, ["partial"]);
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-stream-short" }),
+  );
+
+  await expect(streamPromise).rejects.toThrow(
+    "File transfer incomplete: expected 20 bytes, received 7.",
+  );
+});
+
 test("uploadFile sends metadata request and file bytes as binary chunks", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
