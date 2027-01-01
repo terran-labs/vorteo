@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +61,38 @@ function makeTimelineRow(seq: number, item: ProjectedTimelineRow["item"]): Proje
 }
 
 describe("Prose question Stage A deterministic pre-filter", () => {
+  it("keeps the notification and final question after large blank runs", () => {
+    // A synchronous scan can block Vitest's own timeout. Bound it in another process.
+    const extractor = new URL("./prose-extractor.ts", import.meta.url).href;
+    execFileSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+          import assert from "node:assert/strict";
+          import { buildAgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
+          import { stripNonProseForQuestionScan } from ${JSON.stringify(extractor)};
+          const blank = "\\n ".repeat(131072);
+          const reply = ("Retry." + blank).repeat(3) + "Continue?";
+          const target = { serverId: "server", workspaceId: "workspace", agentId: "agent" };
+          const finished = buildAgentAttentionNotificationPayload({ ...target, reason: "finished", assistantMessage: reply });
+          assert.equal(finished.body, "Retry. Retry. Retry. Continue?");
+          const approval = buildAgentAttentionNotificationPayload({
+            ...target, reason: "permission", permissionRequest: { title: "Run" + blank + "command?" }
+          });
+          assert.equal(approval.body, "Run command?");
+          assert.ok(stripNonProseForQuestionScan(reply).endsWith("Continue?"));
+          const incomplete = "[reference](" + "a".repeat(4000);
+          assert.equal(stripNonProseForQuestionScan(incomplete), incomplete);
+        `,
+      ],
+      { timeout: 15000 },
+    );
+  }, 20000);
+
   it("strips fenced code blocks, inline code, markdown link URLs, bare URLs, and blockquotes", () => {
     const cleaned = stripNonProseForQuestionScan(
       [

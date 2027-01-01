@@ -1,4 +1,5 @@
 const NOTIFICATION_PREVIEW_LIMIT = 220;
+const NOTIFICATION_SOURCE_LIMIT = 4000;
 
 export type AgentAttentionReason = "finished" | "error" | "permission";
 
@@ -54,8 +55,8 @@ const stripMarkdownToText = (markdown: string): string => {
   let text = markdown.replace(/\r\n/g, "\n");
 
   // Strip fenced code markers but keep the code content itself.
-  text = text.replace(/^\s*```[^\n]*$/gm, "");
-  text = text.replace(/^\s*~~~[^\n]*$/gm, "");
+  text = text.replace(/^[ \t]*```[^\n]*$/gm, "");
+  text = text.replace(/^[ \t]*~~~[^\n]*$/gm, "");
 
   // Markdown links/images.
   text = text.replace(/!\[([^\]]*)\]\((?:[^()\\]|\\.)*\)/g, "$1");
@@ -86,7 +87,15 @@ const buildNotificationPreview = (text: string | null | undefined): string | nul
     return null;
   }
 
-  const normalized = normalizeNotificationText(stripMarkdownToText(text));
+  // A provider retry can leave hundreds of thousands of blank lines before the reply.
+  // Preserve line boundaries for Markdown, then bound all searches used for the preview.
+  const source =
+    text.length <= NOTIFICATION_SOURCE_LIMIT
+      ? text
+      : text
+          .replace(/\s{2,}/g, (space) => (/[\r\n]/.test(space) ? "\n" : " "))
+          .slice(0, NOTIFICATION_SOURCE_LIMIT);
+  const normalized = normalizeNotificationText(stripMarkdownToText(source));
   if (!normalized) {
     return null;
   }
