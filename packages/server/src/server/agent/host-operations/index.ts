@@ -476,6 +476,11 @@ function remoteObservation(client: DaemonClient): HostObservation {
         },
         error: onError,
       });
+      // Timeline subscriptions wait for reconnect if the first snapshot is lost.
+      // This route never reconnects. Release it so the watcher can classify the failure.
+      const stopWatchingConnection = client.subscribeConnectionStatus(({ status }) => {
+        if (status === "disconnected") void observation.release();
+      });
       try {
         await observation.ready;
         await refresh();
@@ -483,6 +488,8 @@ function remoteObservation(client: DaemonClient): HostObservation {
         unsubscribe();
         await observation.release();
         throw error;
+      } finally {
+        stopWatchingConnection();
       }
       return async () => {
         unsubscribe();
