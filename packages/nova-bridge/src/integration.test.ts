@@ -35,6 +35,7 @@ class Source implements ObservationSource {
   histories = new Map<string, HistoryPage>();
   offline = false;
   brokenThread: string | null = null;
+  historyFailure = "fixture history failure";
   pages: (string | undefined)[] = [];
   cursors: (Cursor | undefined)[] = [];
   watches = 0;
@@ -51,7 +52,7 @@ class Source implements ObservationSource {
   }
   async history(id: string, cursor?: Cursor): Promise<HistoryPage> {
     this.cursors.push(cursor);
-    if (id === this.brokenThread) throw new Error("fixture history failure");
+    if (id === this.brokenThread) throw new Error(this.historyFailure);
     const page = this.histories.get(id) ?? {
       entries: [],
       endCursor: null,
@@ -245,6 +246,39 @@ it("asks ever less often for a history that stays unreadable, until the thread c
   test.source.agents[0].updatedAt = "2026-10-11T12:02:00.000Z";
   expect(await scanFor(1)).toBe(1);
   expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(0);
+});
+
+it("keeps an unreadable transcript gap across observer restarts until the thread changes", async () => {
+  const test = fixture();
+  test.source.agents = [thread("broken", { updatedAt: later })];
+  test.source.brokenThread = "broken";
+  test.source.historyFailure =
+    "The original transcript could not be read. Restore access to the original account and retry; this thread has not changed.";
+  await test.observer.reconcile();
+  test.advance(2 * 60 * 60_000);
+  await test.observer.reconcile();
+  expect(test.source.cursors).toHaveLength(1);
+  await test.observer.close();
+  const restarted = new WorkspaceObserver(
+    "dev",
+    "dev-server",
+    test.source,
+    test.store,
+    test.events,
+    test.now,
+  );
+  try {
+    await restarted.reconcile();
+    expect(test.source.cursors).toHaveLength(1);
+    expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(1);
+    test.source.brokenThread = null;
+    test.source.agents[0].updatedAt = "2026-10-11T12:02:00.000Z";
+    await restarted.reconcile();
+    expect(test.source.cursors).toHaveLength(2);
+    expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(0);
+  } finally {
+    await restarted.close();
+  }
 });
 
 it("reports timeline reset without claiming a completion and retains its replacement cursor", async () => {
