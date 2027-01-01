@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -101,4 +101,82 @@ test("an unarmed watchdog leaves a healthy process alone", async () => {
     child.once("exit", (value) => resolve(value)),
   );
   expect(code).toBe(7);
+});
+
+test("a stall after an await includes sibling and workspace code but hides dependencies", async () => {
+  const logPath = temporaryLog();
+  const dir = path.dirname(logPath);
+  const server = path.join(dir, "packages/server/dist/server");
+  const protocol = path.join(dir, "packages/protocol/dist");
+  const dependency = path.join(protocol, "node_modules/private-dependency");
+  for (const folder of [path.join(server, "server"), path.join(server, "utils"), dependency]) {
+    mkdirSync(folder, { recursive: true });
+  }
+  copyFileSync(new URL(watchdogModule), path.join(server, "server/worker-watchdog.mts"));
+  writeFileSync(
+    path.join(dependency, "index.mjs"),
+    `
+    export function outsideCaller(callback) { callback("private argument"); }
+  `,
+  );
+  writeFileSync(
+    path.join(protocol, "dispatch.mjs"),
+    `
+    import { outsideCaller } from "./node_modules/private-dependency/index.mjs";
+    export function dispatch(callback) { outsideCaller(callback); }
+  `,
+  );
+  const fixture = path.join(server, "utils/fixture.mjs");
+  writeFileSync(
+    fixture,
+    `
+    import { startWorkerWatchdog } from "../server/worker-watchdog.mts";
+    import { dispatch } from "../../../../protocol/dist/dispatch.mjs";
+    const watchdog = startWorkerWatchdog({
+      supervisorPid: ${process.pid}, logPath: ${JSON.stringify(logPath)},
+      supervisorLossGraceMs: 1000, pollMs: 50, stallMs: 350,
+    });
+    watchdog.step("private step");
+    export async function helper() {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      dispatch(busyLoop);
+    }
+    function busyLoop(secret) {
+      const until = performance.now() + 1200;
+      while (performance.now() < until) {}
+    }
+  `,
+  );
+  const script = `
+    const { helper } = await import(${JSON.stringify(pathToFileURL(fixture).href)});
+    await helper();
+    await new Promise(resolve => setTimeout(resolve, 300));
+  `;
+  const child = spawn(
+    process.execPath,
+    ["--import", tsxLoader, "--input-type=module", "-e", script],
+    { stdio: ["ignore", "ignore", "inherit"] },
+  );
+  cleanup.push(() => child.kill("SIGKILL"));
+  await exited(child);
+  expect(child.exitCode).toBe(0);
+  const record = readFileSync(logPath, "utf8").trim();
+  expect(record).not.toContain(dir);
+  expect(record).not.toMatch(/private|outsideCaller/);
+  expect(JSON.parse(record)).toMatchObject({
+    reason: "main_thread_stall",
+    frames: [
+      {
+        name: "busyLoop",
+        file: "packages/server/dist/server/utils/fixture.mjs",
+        line: expect.any(Number),
+      },
+      { name: "dispatch", file: "packages/protocol/dist/dispatch.mjs", line: expect.any(Number) },
+      {
+        name: "helper",
+        file: "packages/server/dist/server/utils/fixture.mjs",
+        line: expect.any(Number),
+      },
+    ],
+  });
 });
