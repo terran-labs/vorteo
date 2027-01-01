@@ -110,6 +110,11 @@ const MAX_HISTORY_PAGES = 5;
 const FAILURE_RETRY_BASE_MS = 60_000;
 const FAILURE_RETRY_MAX_MS = 60 * 60_000;
 
+// The timeline response carries only a message. Unknown errors, including
+// different wording from another daemon version, keep the normal backoff.
+const UNREADABLE_TRANSCRIPT =
+  "The original transcript could not be read. Restore access to the original account and retry; this thread has not changed.";
+
 interface FailedObservation {
   change: string;
   failures: number;
@@ -191,8 +196,8 @@ function evidenceOf(agent: ObservedThread): string {
   });
 }
 
-function changeOf(agent: ObservedThread): string {
-  return `${agent.updatedAt}:${evidenceOf(agent)}`;
+function changeOf(agent: ObservedThread, evidence = evidenceOf(agent)): string {
+  return `${agent.updatedAt}:${evidence}`;
 }
 
 export class WorkspaceObserver {
@@ -220,6 +225,16 @@ export class WorkspaceObserver {
       CREATE TABLE IF NOT EXISTS observations (environment TEXT NOT NULL, thread_id TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(environment, thread_id));
       CREATE TABLE IF NOT EXISTS observer_start (environment TEXT PRIMARY KEY, started_at TEXT NOT NULL);
     `);
+    // Old error rows have no evidence of a permanent refusal. Retry them normally.
+    if (
+      !store.db
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('observation_errors') WHERE name='blocked_change'",
+        )
+        .get()
+    ) {
+      store.db.exec("ALTER TABLE observation_errors ADD COLUMN blocked_change TEXT");
+    }
     // Server identity belongs in the key: replacement daemons must not inherit a
     // previous daemon's cursor merely because both are labelled "dev".
     store.db
@@ -340,32 +355,35 @@ export class WorkspaceObserver {
     // The saved observation error stays, so the gap is still reported while waiting.
     if (failed && this.now() < failed.retryAt && failed.change === changeOf(agent)) return;
     try {
-      await this.observe(agent, recovering);
+      if ((await this.observe(agent, recovering)) === "waiting-for-change") return;
       this.failed.delete(agent.id);
       this.store.db
         .prepare("DELETE FROM observation_errors WHERE environment=? AND thread_id=?")
         .run(this.key, agent.id);
-    } catch {
-      const failures = (failed?.failures ?? 0) + 1;
-      this.failed.set(agent.id, {
-        change: changeOf(agent),
-        failures,
-        retryAt: this.now() + retryDelay(failures),
-      });
+    } catch (error) {
+      const blocked = error instanceof Error && error.message === UNREADABLE_TRANSCRIPT;
+      const change = changeOf(agent);
+      if (blocked) {
+        this.failed.delete(agent.id);
+      } else {
+        const failures = (failed?.failures ?? 0) + 1;
+        this.failed.set(agent.id, { change, failures, retryAt: this.now() + retryDelay(failures) });
+      }
       const occurredAt = new Date(this.now()).toISOString();
       this.store.db
         .prepare(
-          "INSERT INTO observation_errors (environment, thread_id, observed_at) VALUES (?, ?, ?) ON CONFLICT(environment, thread_id) DO UPDATE SET observed_at=excluded.observed_at",
+          "INSERT INTO observation_errors (environment, thread_id, observed_at, blocked_change) VALUES (?, ?, ?, ?) ON CONFLICT(environment, thread_id) DO UPDATE SET observed_at=excluded.observed_at, blocked_change=excluded.blocked_change",
         )
-        .run(this.key, agent.id, occurredAt);
+        .run(this.key, agent.id, occurredAt, blocked ? change : null);
       this.events.publish(`history-unavailable:${this.key}:${agent.id}:${agent.updatedAt}`, {
         environment: this.environment,
         serverId: this.serverId,
         workspaceId: agent.workspaceId ?? null,
         threadId: agent.id,
         kind: "gap",
-        summary:
-          "Thread history is unavailable. Other threads remain observed; this thread will be retried.",
+        summary: blocked
+          ? "The original transcript is unavailable. Observation will retry when the thread changes."
+          : "Thread history is unavailable. Other threads remain observed; this thread will be retried.",
         occurredAt,
       });
     }
@@ -440,7 +458,10 @@ export class WorkspaceObserver {
     return result;
   }
 
-  private async observe(agent: ObservedThread, recovering: boolean): Promise<void> {
+  private async observe(
+    agent: ObservedThread,
+    recovering: boolean,
+  ): Promise<void | "waiting-for-change"> {
     const raw = this.store.db
       .prepare("SELECT state FROM observations WHERE environment=? AND thread_id=?")
       .get(this.key, agent.id);
@@ -453,6 +474,15 @@ export class WorkspaceObserver {
     if (saved?.updatedAt === agent.updatedAt && saved.evidence === evidence) return;
     const untouched = !saved && agent.updatedAt < this.startedAt;
     if (untouched && agent.archivedAt) return;
+    // Preserve the gap and its last good cursor across reconnects and restarts.
+    if (
+      this.store.db
+        .prepare(
+          "SELECT 1 FROM observation_errors WHERE environment=? AND thread_id=? AND blocked_change=?",
+        )
+        .get(this.key, agent.id, changeOf(agent, evidence))
+    )
+      return "waiting-for-change";
     // Baseline an untouched older thread without reading history: nothing in it
     // is newer than monitoring start. Its first change reads the tail.
     const history = untouched

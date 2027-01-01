@@ -1134,7 +1134,7 @@ test("source-key registration remains idempotent at directory capacity", async (
 });
 
 /** Real WebSocket proxy records the A–B physical wire without replacing either daemon. */
-async function hostWire(b: TestPaseoDaemon) {
+async function hostWire(b: TestPaseoDaemon, dropReply?: (bytes: Buffer) => boolean) {
   const http = createServer();
   const wss = new WebSocketServer({ server: http });
   const frames: { binary: boolean; bytes: Buffer; direction: "toB" | "fromB" }[] = [];
@@ -1158,6 +1158,7 @@ async function hostWire(b: TestPaseoDaemon) {
     upstream.on("message", (data, binary) => {
       const bytes = Buffer.from(data as Buffer);
       frames.push({ binary, bytes, direction: "fromB" });
+      if (!binary && dropReply?.(bytes)) return;
       if (downstream.readyState === 1) downstream.send(bytes, { binary });
     });
     upstream.on("error", () => downstream.close());
@@ -2276,9 +2277,16 @@ test.each(["removed", "disabled"] as const)(
     const b = await daemon({
       agentClients: createTestAgentClients({ beforeTurnComplete: () => finish.promise }),
     });
+    // Close the route while the watcher is still waiting for its first timeline snapshot.
+    const snapshot = Promise.withResolvers<void>();
+    const wire = await hostWire(b, (bytes) => {
+      if (!bytes.includes("agent.timeline.set_subscription.response")) return false;
+      snapshot.resolve();
+      return true;
+    });
     const origin = await api(a);
     const destination = await api(b);
-    const saved = await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+    const saved = await origin.paseo.hosts.add({ connection: wire.connection });
     const directory = await online(origin.paseo);
     const serverId = directory.hosts[0]!.serverId!;
     const workspace = await origin.paseo.workspaces.create({
@@ -2311,6 +2319,7 @@ test.each(["removed", "disabled"] as const)(
     });
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
+    await snapshot.promise;
     if (availability === "removed") await origin.paseo.hosts.remove(saved.registrationId);
     else await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
     await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
