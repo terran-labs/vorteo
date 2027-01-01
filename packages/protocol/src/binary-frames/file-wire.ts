@@ -6,6 +6,7 @@ export const FileTransferOpcode = {
   FileBegin: 0x10,
   FileChunk: 0x11,
   FileEnd: 0x12,
+  FileCancel: 0x13,
 } as const;
 
 export type FileTransferOpcode = (typeof FileTransferOpcode)[keyof typeof FileTransferOpcode];
@@ -29,7 +30,13 @@ export interface FileEnd {
   payload: Uint8Array;
 }
 
-export type FileTransferFrame = FileBegin | FileChunk | FileEnd;
+export interface FileCancel {
+  opcode: typeof FileTransferOpcode.FileCancel;
+  requestId: string;
+  payload: Uint8Array;
+}
+
+export type FileTransferFrame = FileBegin | FileChunk | FileEnd | FileCancel;
 
 type FileTransferFrameInput =
   | {
@@ -44,6 +51,10 @@ type FileTransferFrameInput =
     }
   | {
       opcode: typeof FileTransferOpcode.FileEnd;
+      requestId: string;
+    }
+  | {
+      opcode: typeof FileTransferOpcode.FileCancel;
       requestId: string;
     };
 
@@ -128,7 +139,8 @@ function isFileTransferOpcode(value: number): value is FileTransferOpcode {
   return (
     value === FileTransferOpcode.FileBegin ||
     value === FileTransferOpcode.FileChunk ||
-    value === FileTransferOpcode.FileEnd
+    value === FileTransferOpcode.FileEnd ||
+    value === FileTransferOpcode.FileCancel
   );
 }
 

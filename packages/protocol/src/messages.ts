@@ -5779,6 +5779,9 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
         fileByteWrites: z.boolean().optional(),
+        // COMPAT(fileTransferCancel): added 2027-01-01, remove gate after 2027-07-01.
+        // Client sends binary FileCancel frames to stop in-flight session file streams on the Host.
+        fileTransferCancel: z.boolean().optional(),
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: z.boolean().optional(),
         // COMPAT(foundAccounts): added 2026-12-12. The daemon treats a provider's own sign-in that

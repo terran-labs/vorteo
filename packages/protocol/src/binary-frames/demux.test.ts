@@ -48,6 +48,21 @@ describe("binary frame demux", () => {
         payload: new TextEncoder().encode("hello"),
       },
     });
+    expect(
+      decodeBinaryFrame(
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileCancel,
+          requestId: "req-download",
+        }),
+      ),
+    ).toEqual({
+      kind: "file_transfer",
+      frame: {
+        opcode: FileTransferOpcode.FileCancel,
+        requestId: "req-download",
+        payload: new Uint8Array(),
+      },
+    });
   });
 
   it("rejects unknown binary opcodes", () => {
@@ -63,6 +78,10 @@ describe("host route binary framing", () => {
         opcode: FileTransferOpcode.FileChunk,
         requestId: "upload",
         payload: new Uint8Array([0, 255, 128, 1]),
+      }),
+      encodeFileTransferFrame({
+        opcode: FileTransferOpcode.FileCancel,
+        requestId: "download",
       }),
     ];
     for (const payload of frames) {

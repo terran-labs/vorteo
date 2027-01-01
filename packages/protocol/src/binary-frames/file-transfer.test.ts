@@ -15,6 +15,7 @@ describe("file transfer binary frames", () => {
     expect(Object.values(TerminalStreamOpcode)).not.toContain(FileTransferOpcode.FileBegin);
     expect(Object.values(TerminalStreamOpcode)).not.toContain(FileTransferOpcode.FileChunk);
     expect(Object.values(TerminalStreamOpcode)).not.toContain(FileTransferOpcode.FileEnd);
+    expect(Object.values(TerminalStreamOpcode)).not.toContain(FileTransferOpcode.FileCancel);
   });
 
   it("encodes FileBegin as opcode plus request id prefix plus JSON metadata", () => {
@@ -102,6 +103,24 @@ describe("file transfer binary frames", () => {
     });
   });
 
+  it("encodes FileCancel as opcode plus request id prefix only", () => {
+    const encoded = encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileCancel,
+      requestId: "req-cancel",
+    });
+    const requestId = encoder.encode("req-cancel");
+
+    expect(encoded).toEqual(
+      new Uint8Array([FileTransferOpcode.FileCancel, requestId.byteLength, ...requestId]),
+    );
+
+    expect(decodeFileTransferFrame(encoded)).toEqual({
+      opcode: FileTransferOpcode.FileCancel,
+      requestId: "req-cancel",
+      payload: new Uint8Array(),
+    });
+  });
+
   it("rejects malformed metadata but ignores unknown metadata fields", () => {
     expect(
       decodeFileTransferFrame(
@@ -161,5 +180,12 @@ describe("file transfer binary frames", () => {
       1,
     ]);
     expect(decodeFileTransferFrame(encoded)).toBeNull();
+    const cancelWithTail = new Uint8Array([
+      FileTransferOpcode.FileCancel,
+      requestId.byteLength,
+      ...requestId,
+      1,
+    ]);
+    expect(decodeFileTransferFrame(cancelWithTail)).toBeNull();
   });
 });

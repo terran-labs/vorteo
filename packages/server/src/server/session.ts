@@ -160,6 +160,7 @@ import type { BinaryFrame } from "@getpaseo/protocol/binary-frames/index";
 import {
   encodePluginEventFrame,
   encodePluginOutputFrame,
+  FileTransferOpcode,
   PluginFrameOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import { CursorError } from "./pagination/cursor.js";
@@ -5724,6 +5725,16 @@ export class Session {
         },
         source,
       );
+      return;
+    }
+    if (
+      binaryFrame.kind === "file_transfer" &&
+      binaryFrame.frame.opcode === FileTransferOpcode.FileCancel
+    ) {
+      if (!this.authorization.allowsPermission("workspace.read")) {
+        return;
+      }
+      await this.workspaceFilesSession.handleFileTransferFrame(binaryFrame.frame, source);
       return;
     }
     if (!this.authorization.allowsPermission("workspace.write")) {
@@ -15320,6 +15331,8 @@ export class Session {
     this.providerCatalogSession.dispose();
 
     this.terminalController.dispose();
+
+    this.workspaceFilesSession.dispose();
 
     this.checkoutSession.cleanup();
 

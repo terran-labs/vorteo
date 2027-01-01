@@ -70,6 +70,8 @@ export class WorkspaceFilesSession {
   private readonly logger: pino.Logger;
   private readonly fileUploads: FileUploadStore;
   private readonly fileObserver: FileObserver;
+  private readonly defaultSource = {};
+  private readonly activeDownloads = new Map<object, Map<string, AbortController>>();
 
   constructor(options: WorkspaceFilesSessionOptions) {
     this.host = options.host;
@@ -266,6 +268,7 @@ export class WorkspaceFilesSession {
       return;
     }
 
+    let downloadController: AbortController | undefined;
     try {
       if (mode === "list") {
         const directory = await listDirectoryEntries({
@@ -296,39 +299,53 @@ export class WorkspaceFilesSession {
           }
         }
         if (request.acceptBinary && this.host.hasBinaryChannel()) {
-          await streamExplorerFile({ root: cwd, relativePath: requestedPath }, async (file) => {
-            await this.host.emitBinary(
-              encodeFileTransferFrame({
-                opcode: FileTransferOpcode.FileBegin,
-                requestId,
-                metadata: {
-                  mime: file.mimeType,
-                  size: file.size,
-                  encoding: file.encoding,
-                  modifiedAt: file.modifiedAt,
-                  revision: file.revision,
-                },
-              }),
-              source,
+          const downloadSource = source ?? this.defaultSource;
+          const controller = new AbortController();
+          downloadController = controller;
+          this.registerActiveDownload(downloadSource, requestId, controller);
+          try {
+            await streamExplorerFile(
+              { root: cwd, relativePath: requestedPath, signal: controller.signal },
+              async (file) => {
+                if (controller.signal.aborted) return;
+                await this.host.emitBinary(
+                  encodeFileTransferFrame({
+                    opcode: FileTransferOpcode.FileBegin,
+                    requestId,
+                    metadata: {
+                      mime: file.mimeType,
+                      size: file.size,
+                      encoding: file.encoding,
+                      modifiedAt: file.modifiedAt,
+                      revision: file.revision,
+                    },
+                  }),
+                  source,
+                );
+                for await (const chunk of file.chunks) {
+                  if (controller.signal.aborted) return;
+                  await this.host.emitBinary(
+                    encodeFileTransferFrame({
+                      opcode: FileTransferOpcode.FileChunk,
+                      requestId,
+                      payload: chunk,
+                    }),
+                    source,
+                  );
+                }
+                if (controller.signal.aborted) return;
+                await this.host.emitBinary(
+                  encodeFileTransferFrame({
+                    opcode: FileTransferOpcode.FileEnd,
+                    requestId,
+                  }),
+                  source,
+                );
+              },
             );
-            for await (const chunk of file.chunks) {
-              await this.host.emitBinary(
-                encodeFileTransferFrame({
-                  opcode: FileTransferOpcode.FileChunk,
-                  requestId,
-                  payload: chunk,
-                }),
-                source,
-              );
-            }
-            await this.host.emitBinary(
-              encodeFileTransferFrame({
-                opcode: FileTransferOpcode.FileEnd,
-                requestId,
-              }),
-              source,
-            );
-          });
+          } finally {
+            this.clearActiveDownload(downloadSource, requestId, controller);
+          }
         } else {
           const file = await readExplorerFile({
             root: cwd,
@@ -353,6 +370,9 @@ export class WorkspaceFilesSession {
         }
       }
     } catch (error) {
+      if (downloadController?.signal.aborted) {
+        return;
+      }
       this.logger.error(
         { err: error, cwd, path: requestedPath },
         `Failed to fulfill file explorer request for workspace ${cwd}`,
@@ -391,7 +411,65 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileTransferFrame(frame: FileTransferFrame, source: object): Promise<void> {
+    if (frame.opcode === FileTransferOpcode.FileCancel) {
+      this.cancelActiveDownload(source, frame.requestId);
+      return;
+    }
     await this.fileUploads.receiveFrame(frame, source);
+  }
+
+  dispose(): void {
+    for (const downloads of this.activeDownloads.values()) {
+      for (const controller of downloads.values()) {
+        controller.abort();
+      }
+    }
+    this.activeDownloads.clear();
+  }
+
+  private registerActiveDownload(
+    source: object,
+    requestId: string,
+    controller: AbortController,
+  ): void {
+    let downloads = this.activeDownloads.get(source);
+    if (!downloads) {
+      downloads = new Map();
+      this.activeDownloads.set(source, downloads);
+    }
+    const existing = downloads.get(requestId);
+    if (existing) {
+      existing.abort();
+    }
+    downloads.set(requestId, controller);
+  }
+
+  private clearActiveDownload(
+    source: object,
+    requestId: string,
+    controller: AbortController,
+  ): void {
+    const downloads = this.activeDownloads.get(source);
+    if (!downloads || downloads.get(requestId) !== controller) {
+      return;
+    }
+    downloads.delete(requestId);
+    if (downloads.size === 0) {
+      this.activeDownloads.delete(source);
+    }
+  }
+
+  private cancelActiveDownload(source: object, requestId: string): void {
+    const downloads = this.activeDownloads.get(source);
+    const controller = downloads?.get(requestId);
+    if (!controller) {
+      return;
+    }
+    downloads?.delete(requestId);
+    if (downloads && downloads.size === 0) {
+      this.activeDownloads.delete(source);
+    }
+    controller.abort();
   }
 
   async handleProjectIconRequest(

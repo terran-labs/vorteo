@@ -4,6 +4,7 @@ export {
   FileTransferOpcode,
   encodeFileTransferFrame,
   type FileBegin,
+  type FileCancel,
   type FileChunk,
   type FileEnd,
   type FileTransferFrame,

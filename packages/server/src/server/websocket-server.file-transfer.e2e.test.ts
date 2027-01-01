@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import {
   decodeFileTransferFrame,
+  encodeFileTransferFrame,
   FileTransferOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/index.js";
@@ -264,3 +265,82 @@ test("malformed chunk metadata closes the daemon socket with a protocol error", 
   source.send(new Uint8Array([0x31, 2, 0, 3, 65]));
   expect(await closed).toBe(1002);
 });
+
+test(
+  "FileCancel stops an in-flight daemon file stream and leaves the socket responsive",
+  async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-cancel-file-transfer-"));
+    temporaryDirectories.push(cwd);
+    const totalSize = 32 * 1024 * 1024;
+    writeFileSync(join(cwd, "big-video.mp4"), Buffer.alloc(totalSize));
+
+    daemon = await createTestPaseoDaemon();
+    const source = await connectSocket(daemon.port, "cancel-file-client");
+    sockets.push(source);
+
+    let receivedBytes = 0;
+    let sawFileEnd = false;
+    let sentCancel = false;
+
+    const firstChunkReceived = new Promise<void>((resolve) => {
+      source.on("message", (data: RawData, isBinary: boolean) => {
+        if (!isBinary) return;
+        const frame = decodeFileTransferFrame(new Uint8Array(data as Buffer));
+        if (!frame || frame.requestId !== "req-cancel-big") return;
+        if (frame.opcode === FileTransferOpcode.FileChunk) {
+          receivedBytes += frame.payload.byteLength;
+          if (!sentCancel) {
+            sentCancel = true;
+            source.send(
+              encodeFileTransferFrame({
+                opcode: FileTransferOpcode.FileCancel,
+                requestId: "req-cancel-big",
+              }),
+            );
+            resolve();
+          }
+        } else if (frame.opcode === FileTransferOpcode.FileEnd) {
+          sawFileEnd = true;
+        }
+      });
+    });
+
+    source.send(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "file_explorer_request",
+          cwd,
+          path: "big-video.mp4",
+          mode: "file",
+          acceptBinary: true,
+          requestId: "req-cancel-big",
+        },
+      }),
+    );
+
+    await firstChunkReceived;
+
+    // A follow-up ping confirms the socket remains open and responsive right after cancel.
+    await sendAndWait(
+      source,
+      {
+        type: "session",
+        message: { type: "ping", requestId: "req-after-cancel", clientSentAt: 2 },
+      },
+      (message) =>
+        message.type === "session" &&
+        message.message.type === "pong" &&
+        message.message.payload.requestId === "req-after-cancel",
+    );
+
+    // Give the server a brief settle window to verify it stopped streaming.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(sentCancel).toBe(true);
+    expect(sawFileEnd).toBe(false);
+    expect(receivedBytes).toBeLessThan(totalSize);
+    expect(source.readyState).toBe(WebSocket.OPEN);
+  },
+  TEST_TIMEOUT_MS,
+);

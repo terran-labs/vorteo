@@ -403,6 +403,96 @@ describe("download store transport selection", () => {
     expect(saver.savedFiles).toEqual([]);
   });
 
+  it("logs structured diagnostics without secrets when direct HTTP download fails with TypeError and falls back", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      browserDownloadMock.triggerBrowserDownload
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValueOnce(undefined);
+
+      const streamed = new Uint8Array([1, 2, 3, 4]);
+      const streamFile = vi.fn(
+        async (
+          _path: string,
+          options: {
+            onChunk: (chunk: Uint8Array, receivedBytes: number, totalBytes: number) => void;
+          },
+        ) => {
+          options.onChunk(streamed, streamed.byteLength, streamed.byteLength);
+          return { size: streamed.byteLength };
+        },
+      );
+
+      await useDownloadStore.getState().startDownload({
+        serverId: "srv_host",
+        scopeId: "workspace-1",
+        fileName: "yeti-nye.mp4",
+        path: FILE_PATH,
+        daemonProfile: profileWith([localTcpConnection]),
+        activeConnectionId: localTcpConnection.id,
+        requestFileDownloadToken: async () => ({
+          token: "secret-download-token-123",
+          fileName: "yeti-nye.mp4",
+          mimeType: "video/mp4",
+          size: streamed.byteLength,
+          error: null,
+        }),
+        readFile: async () => ({ bytes: streamed, size: streamed.byteLength }),
+        streamFile,
+      });
+
+      const id = useDownloadStore.getState().activeDownloadId!;
+      expect(useDownloadStore.getState().downloads.get(id)?.status).toBe("complete");
+      expect(streamFile).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[DownloadStore] Direct HTTP download failed; falling back to session stream:",
+        expect.objectContaining({
+          reason: "direct-http-fetch-typeerror",
+          serverId: "srv_host",
+          fileName: "yeti-nye.mp4",
+          activeConnectionId: localTcpConnection.id,
+          targetOrigin: "http://localhost:6767",
+          errorName: "TypeError",
+          errorMessage: "Failed to fetch",
+        }),
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("secret-download-token-123");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("logs structured diagnostics when activeConnectionId does not match a known connection and falls back", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const saver = createFileSaver();
+      const reader = createFileReader(async () => ({
+        bytes: FILE_BYTES,
+        size: FILE_BYTES.byteLength,
+      }));
+
+      await startDownload({
+        profile: profileWith([localTcpConnection]),
+        activeConnectionId: "direct:stale-id",
+        reader,
+        saver,
+      });
+
+      expect(saver.savedFiles).toHaveLength(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[DownloadStore] Direct HTTP target unavailable; falling back to session stream:",
+        expect.objectContaining({
+          reason: "unknown-active-connection-id",
+          serverId: "srv_remote",
+          activeConnectionId: "direct:stale-id",
+          knownConnections: [`${localTcpConnection.id}:directTcp`],
+        }),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it("tracks simultaneous downloads independently and forwards browser progress", async () => {
     let finishFirst!: () => void;
     let finishSecond!: () => void;

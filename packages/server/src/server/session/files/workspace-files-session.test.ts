@@ -465,6 +465,108 @@ describe("WorkspaceFilesSession", () => {
     expect(emitted).toHaveLength(1);
   }, 30_000);
 
+  test("stops an in-flight binary download on FileCancel from the same source and ignores other sources", async () => {
+    const cwd = makeDir("workspace-files-cancel-binary-");
+    const fileBytes = Buffer.alloc(4 * 1024 * 1024);
+    writeFileSync(join(cwd, "video.mp4"), fileBytes);
+
+    let releaseFirstChunk: (() => void) | undefined;
+    const firstChunkBlocked = new Promise<void>((resolve) => {
+      releaseFirstChunk = resolve;
+    });
+    let chunkSends = 0;
+    const { subsystem, emitted, binary } = makeSubsystem({
+      hasBinaryChannel: true,
+      emitBinary: async (frame) => {
+        if (decodeFileTransferFrame(frame)?.opcode !== FileTransferOpcode.FileChunk) return;
+        chunkSends += 1;
+        if (chunkSends === 1) await firstChunkBlocked;
+      },
+    });
+
+    const ownerSource = { id: "owner" };
+    const otherSource = { id: "other" };
+
+    const transfer = subsystem.handleFileExplorerRequest(
+      {
+        type: "file_explorer_request",
+        cwd,
+        path: "video.mp4",
+        mode: "file",
+        requestId: "req-cancel-video",
+        acceptBinary: true,
+      },
+      ownerSource,
+    );
+
+    await expect.poll(() => chunkSends).toBe(1);
+
+    // Another socket with the same requestId cannot cancel the owner's download.
+    await subsystem.handleFileTransferFrame(
+      {
+        opcode: FileTransferOpcode.FileCancel,
+        requestId: "req-cancel-video",
+        payload: new Uint8Array(),
+      },
+      otherSource,
+    );
+
+    // Matching source cancels the in-flight stream immediately.
+    await subsystem.handleFileTransferFrame(
+      {
+        opcode: FileTransferOpcode.FileCancel,
+        requestId: "req-cancel-video",
+        payload: new Uint8Array(),
+      },
+      ownerSource,
+    );
+
+    releaseFirstChunk?.();
+    await transfer;
+
+    const opcodes = binary.map((frame) => decodeFileTransferFrame(frame)?.opcode);
+    expect(opcodes).toEqual([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk]);
+    expect(opcodes).not.toContain(FileTransferOpcode.FileEnd);
+    expect(emitted).toEqual([]);
+  }, 30_000);
+
+  test("dispose aborts active binary downloads cleanly", async () => {
+    const cwd = makeDir("workspace-files-dispose-binary-");
+    writeFileSync(join(cwd, "video.mp4"), Buffer.alloc(2 * 1024 * 1024));
+
+    let releaseFirstChunk: (() => void) | undefined;
+    const firstChunkBlocked = new Promise<void>((resolve) => {
+      releaseFirstChunk = resolve;
+    });
+    let chunkSends = 0;
+    const { subsystem, emitted, binary } = makeSubsystem({
+      hasBinaryChannel: true,
+      emitBinary: async (frame) => {
+        if (decodeFileTransferFrame(frame)?.opcode !== FileTransferOpcode.FileChunk) return;
+        chunkSends += 1;
+        if (chunkSends === 1) await firstChunkBlocked;
+      },
+    });
+
+    const transfer = subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "video.mp4",
+      mode: "file",
+      requestId: "req-dispose-video",
+      acceptBinary: true,
+    });
+
+    await expect.poll(() => chunkSends).toBe(1);
+    subsystem.dispose();
+    releaseFirstChunk?.();
+    await transfer;
+
+    const opcodes = binary.map((frame) => decodeFileTransferFrame(frame)?.opcode);
+    expect(opcodes).toEqual([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk]);
+    expect(emitted).toEqual([]);
+  }, 30_000);
+
   test("rejects an empty file-explorer cwd with an error envelope", async () => {
     const { subsystem, emitted } = makeSubsystem();
 
