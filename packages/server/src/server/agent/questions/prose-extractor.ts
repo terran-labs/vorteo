@@ -156,9 +156,9 @@ export function stripNonProseForQuestionScan(text: string): string {
     .replace(/~~~[\s\S]*?~~~/g, " ")
     .replace(/(?:```|~~~)[\s\S]*$/g, " ")
     .replace(/`[^`\n]*`/g, " ")
-    .replace(/\[([^\]]*)\]\((?:[^()\s]+|\([^)]*\))*\)/g, "$1")
+    .replace(/\[([^[\]]*)\]\((?:[^()\s]|\([^()]*\))*\)/g, "$1")
     .replace(/\b(?:https?|file|mailto|wss?):\/\/[^\s<>)\]]+/gi, " ")
-    .replace(/^\s*>.*$/gm, " ");
+    .replace(/^[ \t]*>.*$/gm, " ");
 }
 
 export function isNonOwnerEnvelope(
