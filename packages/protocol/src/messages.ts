@@ -5933,6 +5933,8 @@ export const ServerInfoStatusPayloadSchema = z
         checklistReviewStatus: z.boolean().optional(),
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
+        // COMPAT(checklistValidation): added 2027-01-01; gate validate mutations and server-stamped timestamps until the daemon floor includes them.
+        checklistValidation: z.boolean().optional(),
         agentJournal: z.boolean().optional(),
         // COMPAT(agentReplyModel): added in Vorteo 2026-12; show reply models only when advertised.
         // Remove the gate after 2027-06-05 once the daemon floor includes it.

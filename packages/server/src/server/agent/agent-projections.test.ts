@@ -758,6 +758,14 @@ describe("projectAgentSnapshotSummary", () => {
           metadata: { rawLog: "very large metadata blob" },
           wakeCondition: { kind: "deadline", at: "2026-12-01T00:00:00.000Z" },
         },
+        {
+          id: "t-archived",
+          text: "Archived historical task",
+          completed: true,
+          status: "completed",
+          source: "vorteo",
+          archivedAt: "2026-11-30T00:05:00.000Z",
+        },
       ],
       persistence: {
         provider: "claude",

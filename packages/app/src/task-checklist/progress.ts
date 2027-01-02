@@ -30,7 +30,11 @@ export function checklistProgress(tasks: readonly TodoEntry[]): ChecklistProgres
   let active = 0;
   let blocked = 0;
   let partial = 0;
+  let total = 0;
   for (const task of tasks) {
+    // Non-destructively archived tasks stay out of active progress counts and sidebar flowers.
+    if (task.archivedAt) continue;
+    total++;
     if (isCompleted(task)) {
       completed++;
       continue;
@@ -39,7 +43,7 @@ export function checklistProgress(tasks: readonly TodoEntry[]): ChecklistProgres
     else if (task.status === "blocked") blocked++;
     partial += partialCredit(task);
   }
-  return { completed, active, blocked, total: tasks.length, credit: completed + partial };
+  return { completed, active, blocked, total, credit: completed + partial };
 }
 
 /** Whole-number percentage of the checklist's credit. */

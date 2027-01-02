@@ -85,6 +85,11 @@ const ChecklistMutationToolSchema = z
     description: z.string().optional().describe("Criteria or blocker."),
     activeForm: z.string().optional(),
     owner: z.string().optional().describe("Owner ('' clears)."),
+    category: z
+      .string()
+      .nullable()
+      .optional()
+      .describe("Agent-curated workstream category ('' or null clears)."),
     blockedBy: z.array(z.string()).optional().describe("Replace prerequisites."),
     addBlocks: z.array(z.string()).optional().describe("Add dependents."),
     addBlockedBy: z.array(z.string()).optional().describe("Add prerequisites."),
@@ -137,7 +142,19 @@ const UpdateChecklistSchema = z
 function parseBatch(items: Record<string, unknown>[]): ChecklistMutation[] {
   return items.map((item, index) => {
     const parsed = ChecklistMutationSchema.safeParse(item);
-    if (parsed.success) return parsed.data;
+    if (
+      parsed.success &&
+      parsed.data.operation !== "validate" &&
+      parsed.data.operation !== "archive"
+    ) {
+      return parsed.data;
+    }
+    if (parsed.success) {
+      throw new ChecklistError(
+        "invalid",
+        `Mutation ${index + 1} of ${items.length} cannot validate or archive tasks; only the owner validates or archives completed tasks.`,
+      );
+    }
     const issues = parsed.error.issues
       .map((issue) => `${issue.path.join(".") || "mutation"}: ${issue.message}`)
       .join("; ");
@@ -154,7 +171,22 @@ function result(value: unknown): PaseoToolResult {
 
 // Keep routine tool results bounded even when legacy tasks contain large metadata.
 function compactTask(task: AgentTaskItem) {
-  const { id, text, owner, blockedBy, progress, source, wakeCondition } = task;
+  const {
+    id,
+    text,
+    owner,
+    category,
+    blockedBy,
+    progress,
+    source,
+    wakeCondition,
+    createdAt,
+    startedAt,
+    updatedAt,
+    completedAt,
+    validatedAt,
+    archivedAt,
+  } = task;
   const status = task.status ?? (task.completed ? "completed" : "pending");
   const description = task.description?.slice(0, 200);
   const checks = task.checks
@@ -166,11 +198,18 @@ function compactTask(task: AgentTaskItem) {
     status,
     source,
     owner,
+    ...(category ? { category } : {}),
     blockedBy,
     progress,
     checks,
     description,
     wakeCondition,
+    ...(createdAt ? { createdAt } : {}),
+    ...(startedAt ? { startedAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(completedAt ? { completedAt } : {}),
+    ...(validatedAt ? { validatedAt } : {}),
+    ...(archivedAt ? { archivedAt } : {}),
   };
 }
 
@@ -195,7 +234,12 @@ async function applyBatch(
   const affected = new Set<string>();
   const deleted: string[] = [];
   for (const mutation of mutations) {
-    if (mutation.operation === "reorder") continue;
+    if (
+      mutation.operation === "reorder" ||
+      mutation.operation === "validate" ||
+      mutation.operation === "archive"
+    )
+      continue;
     if (mutation.operation === "delete") {
       if (!remaining.has(mutation.id) && !deleted.includes(mutation.id)) deleted.push(mutation.id);
       continue;
@@ -277,6 +321,12 @@ export function createChecklistTools(
           return result(await applyBatch(manager, callerAgentId, parseBatch(mutations)));
         }
         if (mutation === undefined) throw new ChecklistError("invalid", exactlyOne);
+        if (mutation.operation === "validate" || mutation.operation === "archive") {
+          throw new ChecklistError(
+            "invalid",
+            "Only the owner can validate or archive completed tasks.",
+          );
+        }
         const previous =
           mutation.operation === "create" ? manager.readChecklist(callerAgentId) : [];
         const tasks = await manager.mutateChecklist(callerAgentId, mutation);

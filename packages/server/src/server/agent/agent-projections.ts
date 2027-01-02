@@ -535,7 +535,7 @@ export function projectAgentSnapshotSummary(
     );
   }
   if (snapshot.tasks !== undefined) {
-    projected.tasks = snapshot.tasks.map(compactSummaryTask);
+    projected.tasks = snapshot.tasks.filter((task) => !task.archivedAt).map(compactSummaryTask);
   }
   return projected;
 }

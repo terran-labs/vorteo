@@ -3801,6 +3801,8 @@ export class VoiceAssistantWebSocketServer {
         scheduleEvents: true,
         checklistReviewStatus: true,
         checklistProgress: true,
+        // COMPAT(checklistValidation): added 2027-01-01; retain until the client floor includes it.
+        checklistValidation: true,
         agentJournal: true,
         // COMPAT(agentReplyModel): added in Vorteo 2026-12; retain until the client floor includes it,
         // revisit after 2027-06-05.

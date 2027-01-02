@@ -162,6 +162,7 @@ export class DemoSession {
               agentChecklistMutations: true,
               checklistBlockedStatus: true,
               checklistReviewStatus: true,
+              checklistValidation: true,
               agentJournal: true,
               workspaceFileEditing: true,
               agentQuestions: true,

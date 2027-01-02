@@ -98,6 +98,8 @@ describe("thread checklist mutations", () => {
         description: "Acceptance: clients can create tasks",
         status: "pending",
         completed: false,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
       },
     ]);
   });
@@ -132,6 +134,8 @@ describe("thread checklist mutations", () => {
       metadata: { milestone: 1 },
       status: "pending",
       completed: false,
+      createdAt: expect.any(String),
+      updatedAt: expect.any(String),
     });
   });
 
@@ -162,7 +166,16 @@ describe("thread checklist mutations", () => {
     tasks = mutateChecklist(tasks, { operation: "delete", id: "a" });
     expect(tasks).toEqual([
       provider,
-      { id: "b", text: "B", source: "vorteo", status: "pending", completed: false, blockedBy: [] },
+      {
+        id: "b",
+        text: "B",
+        source: "vorteo",
+        status: "pending",
+        completed: false,
+        blockedBy: [],
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+      },
     ]);
     expect(() => mutateChecklist(tasks, { operation: "delete", id: "native" })).toThrow(
       "native provider task tool",
@@ -214,7 +227,7 @@ test("wake conditions round-trip optionally, clear explicitly and protect expect
       wakeCondition: null,
     }),
   );
-  expect(cleared[0]).toEqual(oldSnapshot);
+  expect(cleared[0]).toEqual({ ...oldSnapshot, updatedAt: expect.any(String) });
   expect(
     mutateChecklist([], { operation: "create", text: "No condition", wakeCondition: null })[0],
   ).not.toHaveProperty("wakeCondition");
@@ -890,7 +903,17 @@ describe("batched checklist updates", () => {
       const response = await tool.handler({ mutation }, {});
       expect(manager.mutateChecklist).toHaveBeenLastCalledWith("thread", mutation);
       expect(response.structuredContent).toEqual({
-        tasks: [{ id: "a", text: "A", source: "vorteo", status: "in_progress" }],
+        tasks: [
+          {
+            id: "a",
+            text: "A",
+            source: "vorteo",
+            status: "in_progress",
+            createdAt: expect.any(String),
+            startedAt: expect.any(String),
+            updatedAt: expect.any(String),
+          },
+        ],
         summary: { pending: 1, in_progress: 1, review: 0, blocked: 0, completed: 0 },
       });
       await expect(
@@ -957,5 +980,113 @@ describe("batched checklist updates", () => {
     } finally {
       await cleanup();
     }
+  });
+});
+
+describe("checklist lifecycle timestamps and preview validation", () => {
+  it("stamps createdAt, startedAt, updatedAt, completedAt, and validates/unvalidates atomically", async () => {
+    let tasks = mutateChecklist([], { operation: "create", id: "a", text: "Build monitor" });
+    expect(tasks[0].createdAt).toEqual(expect.any(String));
+    expect(tasks[0].updatedAt).toEqual(expect.any(String));
+    expect(tasks[0].startedAt).toBeUndefined();
+    expect(tasks[0].completedAt).toBeUndefined();
+
+    tasks = mutateChecklist(tasks, { operation: "update", id: "a", status: "in_progress" });
+    expect(tasks[0].startedAt).toEqual(expect.any(String));
+    const startedAt = tasks[0].startedAt;
+
+    tasks = mutateChecklist(tasks, { operation: "update", id: "a", progress: 50 });
+    expect(tasks[0].startedAt).toBe(startedAt);
+
+    expect(() => mutateChecklist(tasks, { operation: "validate", ids: ["a"] })).toThrow(
+      "Only completed tasks can be validated",
+    );
+
+    tasks = mutateChecklist(tasks, { operation: "update", id: "a", status: "completed" });
+    expect(tasks[0].completedAt).toEqual(expect.any(String));
+    expect(tasks[0].validatedAt).toBeUndefined();
+    const { completedAt, updatedAt } = tasks[0];
+
+    tasks = mutateChecklist(tasks, { operation: "validate", ids: ["a"] });
+    expect(tasks[0].validatedAt).toEqual(expect.any(String));
+    expect(tasks[0].completedAt).toBe(completedAt);
+    expect(tasks[0].updatedAt).toBe(updatedAt);
+
+    // Older apps strip new timestamp fields from expectedTask; edits still succeed cleanly.
+    const {
+      createdAt: _c,
+      startedAt: _s,
+      updatedAt: _u,
+      completedAt: _done,
+      validatedAt: _val,
+      ...legacyView
+    } = tasks[0];
+    const renamed = mutateChecklist(tasks, {
+      operation: "update",
+      id: "a",
+      text: "Build monitor v2",
+      expectedTask: legacyView,
+    });
+    expect(renamed[0].text).toBe("Build monitor v2");
+
+    // Un-validating clears validatedAt, and reopening clears both completedAt and validatedAt.
+    const unvalidated = mutateChecklist(tasks, {
+      operation: "validate",
+      ids: ["a"],
+      validated: false,
+    });
+    expect(unvalidated[0].validatedAt).toBeUndefined();
+
+    const reopened = mutateChecklist(tasks, { operation: "update", id: "a", status: "pending" });
+    expect(reopened[0].completedAt).toBeUndefined();
+    expect(reopened[0].validatedAt).toBeUndefined();
+
+    // Agents cannot self-validate or archive owner preview checkpoints via update_checklist.
+    const manager = {
+      readChecklist: vi.fn(() => tasks),
+      mutateChecklist: vi.fn(async () => tasks),
+    };
+    const updateTool = createChecklistTools(manager, "thread")[1];
+    await expect(
+      updateTool.handler({ mutation: { operation: "validate", ids: ["a"] } }, {}),
+    ).rejects.toThrow("Only the owner can validate or archive completed tasks");
+    await expect(
+      updateTool.handler({ mutation: { operation: "archive", ids: ["a"] } }, {}),
+    ).rejects.toThrow("Only the owner can validate or archive completed tasks");
+
+    // Non-destructive archive stamps archivedAt + validatedAt and supports Restore.
+    const archived = mutateChecklist(tasks, { operation: "archive", ids: ["a"] });
+    expect(archived[0].archivedAt).toEqual(expect.any(String));
+    expect(archived[0].validatedAt).toEqual(expect.any(String));
+    const restored = mutateChecklist(archived, {
+      operation: "archive",
+      ids: ["a"],
+      archived: false,
+    });
+    expect(restored[0].archivedAt).toBeUndefined();
+    expect(restored[0].completedAt).toBe(completedAt);
+
+    // Agent-curated category sets, trims, clears on null/empty, and stays compatible with legacy expectedTask.
+    let categorized = mutateChecklist([], {
+      operation: "create",
+      id: "cat-1",
+      text: "Cut beta train",
+      category: "  Releases & Trains  ",
+    });
+    expect(categorized[0].category).toBe("Releases & Trains");
+    const { category: _cat, createdAt: _c2, updatedAt: _u2, ...legacyNoCategory } = categorized[0];
+    categorized = mutateChecklist(categorized, {
+      operation: "update",
+      id: "cat-1",
+      text: "Cut beta train v2",
+      expectedTask: legacyNoCategory,
+    });
+    expect(categorized[0].category).toBe("Releases & Trains");
+    categorized = mutateChecklist(categorized, {
+      operation: "update",
+      id: "cat-1",
+      category: null,
+    });
+    expect(categorized[0].category).toBeUndefined();
   });
 });
