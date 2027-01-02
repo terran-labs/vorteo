@@ -59,7 +59,9 @@ function useThreadArtifactCounts(serverId: string, agentId: string) {
   return useMemo(() => {
     if (!gallery) return { total: 0, unseen: 0 };
     const artifacts = gallery.versions.filter((version) => version.kind !== "url");
-    const lineages = groupByLineage(scopeVersions(artifacts, "thread", agentId));
+    const lineages = groupByLineage(scopeVersions(artifacts, "thread", agentId)).filter(
+      (lineage) => !lineage.newest.archivedAt,
+    );
     const seen = review.seen;
     const unseen = seen ? lineages.filter((lineage) => !seen.has(lineage.newest.id)).length : 0;
     return { total: lineages.length, unseen };

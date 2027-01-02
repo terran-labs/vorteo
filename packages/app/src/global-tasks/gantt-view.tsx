@@ -1,7 +1,8 @@
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { CategoryRail } from "@/task-checklist/category-rail";
@@ -76,6 +77,8 @@ function GanttSwimlaneCard({
  * Guard 4: Critical-Path Gantt Waterfall view partitioned into strictly intra-thread
  * swimlanes (`${serverId}:${agentId}`) so `blockedBy` arrows never cross thread boundaries.
  */
+const INITIAL_GANTT_LANES = 16;
+
 export function GlobalTasksGanttView({
   rows,
   sessions,
@@ -95,7 +98,11 @@ export function GlobalTasksGanttView({
   compact: boolean;
   onSelectThread: (serverId: string, agentId: string) => void;
 }) {
+  const [laneLimit, setLaneLimit] = useState(INITIAL_GANTT_LANES);
   const swimlanes = useMemo(() => buildGlobalGanttSwimlanes(rows, sessions), [rows, sessions]);
+  const displayedLanes = useMemo(() => swimlanes.slice(0, laneLimit), [laneLimit, swimlanes]);
+  const remainingLanes = Math.max(0, swimlanes.length - displayedLanes.length);
+  const showMoreLanes = useCallback(() => setLaneLimit((prev) => prev + INITIAL_GANTT_LANES), []);
 
   return (
     <View style={styles.root} testID="global-tasks-gantt">
@@ -119,20 +126,27 @@ export function GlobalTasksGanttView({
           </View>
         ) : null}
         <ScrollView style={styles.lanesPane} contentContainerStyle={styles.lanesContent}>
-          {swimlanes.length === 0 ? (
+          {displayedLanes.length === 0 ? (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>No active tasks to plot on the timeline.</Text>
             </View>
           ) : (
-            swimlanes.map((lane) => (
-              <GanttSwimlaneCard
-                key={lane.key}
-                lane={lane}
-                nowMs={nowMs}
-                compact={compact}
-                onSelectThread={onSelectThread}
-              />
-            ))
+            <>
+              {displayedLanes.map((lane) => (
+                <GanttSwimlaneCard
+                  key={lane.key}
+                  lane={lane}
+                  nowMs={nowMs}
+                  compact={compact}
+                  onSelectThread={onSelectThread}
+                />
+              ))}
+              {remainingLanes > 0 ? (
+                <Button size="sm" variant="ghost" onPress={showMoreLanes}>
+                  {`Show more threads (${remainingLanes} remaining)`}
+                </Button>
+              ) : null}
+            </>
           )}
         </ScrollView>
       </View>

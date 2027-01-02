@@ -77,6 +77,23 @@ export function BeforeAfterWipe({
     [updateFromLocalX],
   );
 
+  const stepRatio = useCallback((delta: number) => {
+    setRatio((prev) => clampRatio(prev + delta));
+  }, []);
+
+  const accessibilityActions = useMemo(() => [{ name: "increment" }, { name: "decrement" }], []);
+  const accessibilityValue = useMemo(
+    () => ({ min: 5, max: 95, now: Math.round(ratio * 100) }),
+    [ratio],
+  );
+  const onAccessibilityAction = useCallback(
+    (event: { nativeEvent: { actionName: string } }) => {
+      if (event.nativeEvent.actionName === "increment") stepRatio(0.05);
+      else if (event.nativeEvent.actionName === "decrement") stepRatio(-0.05);
+    },
+    [stepRatio],
+  );
+
   const webPointerHandlers = useMemo(() => {
     if (!isWeb) return {};
     const updateFromClientX = (event: {
@@ -88,6 +105,16 @@ export function BeforeAfterWipe({
       setRatio(clampRatio((event.clientX - rect.left) / rect.width));
     };
     return {
+      tabIndex: 0 as const,
+      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
+        if (event.key === "ArrowRight") {
+          event.preventDefault?.();
+          stepRatio(0.05);
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault?.();
+          stepRatio(-0.05);
+        }
+      },
       onPointerDown: (event: {
         currentTarget?: {
           getBoundingClientRect?: () => DOMRect;
@@ -116,7 +143,7 @@ export function BeforeAfterWipe({
         draggingRef.current = false;
       },
     };
-  }, []);
+  }, [stepRatio]);
 
   const splitPx = width > 0 ? Math.round(width * ratio) : 0;
 
@@ -127,6 +154,9 @@ export function BeforeAfterWipe({
       style={[styles.frame, { height }]}
       accessibilityRole="adjustable"
       accessibilityLabel={`Before and after comparison at ${Math.round(ratio * 100)} percent`}
+      accessibilityValue={accessibilityValue}
+      accessibilityActions={accessibilityActions}
+      onAccessibilityAction={onAccessibilityAction}
       {...(isWeb ? webPointerHandlers : panResponder.panHandlers)}
     >
       <Image source={afterSource} style={styles.fullImage} resizeMode="cover" />

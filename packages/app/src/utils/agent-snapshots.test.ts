@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { normalizeAgentSnapshot, projectAgentSnapshot } from "./agent-snapshots";
+import {
+  mergeSummaryAgentDetail,
+  normalizeAgentSnapshot,
+  projectAgentSnapshot,
+} from "./agent-snapshots";
+import { checklistProgress } from "@/task-checklist/progress";
 
 function createSnapshot(
   input: Partial<Omit<AgentSnapshotPayload, "labels">> & {
@@ -32,6 +37,10 @@ function createSnapshot(
     persistence: input.persistence ?? null,
     title: input.title ?? null,
     labels: (input.labels ?? {}) as AgentSnapshotPayload["labels"],
+    ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
+    ...(input.taskHistoryCounts !== undefined
+      ? { taskHistoryCounts: input.taskHistoryCounts }
+      : {}),
   };
 }
 
@@ -160,5 +169,89 @@ describe("normalizeAgentSnapshot", () => {
     expect(missing.parentAgentId).toBeNull();
     expect(empty.parentAgentId).toBeNull();
     expect(nonString.parentAgentId).toBeNull();
+  });
+
+  it("keeps completed tasks, checks, and n/m progress identical across full and summary updates", () => {
+    const full = normalizeAgentSnapshot(
+      createSnapshot({
+        tasks: [
+          {
+            id: "t-1",
+            text: "Active task",
+            completed: false,
+            status: "in_progress",
+            source: "vorteo",
+            description: "Full description",
+            checks: [{ text: "Passes", done: true }],
+          },
+          {
+            id: "t-done",
+            text: "Validated done",
+            completed: true,
+            status: "completed",
+            source: "vorteo",
+            completedAt: "2027-01-01T01:00:00.000Z",
+            validatedAt: "2027-01-01T02:00:00.000Z",
+          },
+          {
+            id: "t-arch",
+            text: "Archived done",
+            completed: true,
+            status: "completed",
+            source: "vorteo",
+            completedAt: "2027-01-01T00:10:00.000Z",
+            validatedAt: "2027-01-01T00:20:00.000Z",
+            archivedAt: "2027-01-01T00:30:00.000Z",
+          },
+        ],
+      }),
+      "server-1",
+    );
+    const summaryIncoming = normalizeAgentSnapshot(
+      createSnapshot({
+        tasks: [
+          {
+            id: "t-1",
+            text: "Active task",
+            completed: false,
+            status: "in_progress",
+            source: "vorteo",
+            checks: [{ text: "Passes", done: true }],
+          },
+          {
+            id: "t-done",
+            text: "Validated done",
+            completed: true,
+            status: "completed",
+            source: "vorteo",
+            completedAt: "2027-01-01T01:00:00.000Z",
+            validatedAt: "2027-01-01T02:00:00.000Z",
+          },
+        ],
+        taskHistoryCounts: { completed: 0, archived: 1 },
+      }),
+      "server-1",
+      { summary: true },
+    );
+
+    // n/m progress before and after full load is identical (archived excluded from both).
+    expect(checklistProgress(summaryIncoming.tasks ?? [])).toEqual(
+      checklistProgress(full.tasks ?? []),
+    );
+    expect(checklistProgress(summaryIncoming.tasks ?? [])).toEqual({
+      completed: 1,
+      total: 2,
+      active: 1,
+      blocked: 0,
+      credit: 1,
+    });
+
+    // A live summary update after full load preserves completed tasks, checks, and heavy fields.
+    const merged = mergeSummaryAgentDetail(full, summaryIncoming, false);
+    expect(merged.tasks?.map((t) => t.id)).toEqual(["t-1", "t-done"]);
+    expect(merged.tasks?.[0]?.checks).toEqual([{ text: "Passes", done: true }]);
+    expect(merged.tasks?.[0]?.description).toBe("Full description");
+    expect(merged.taskHistoryCounts).toEqual({ completed: 0, archived: 1 });
+    expect(projectAgentSnapshot(merged).taskHistoryCounts).toEqual({ completed: 0, archived: 1 });
   });
 });

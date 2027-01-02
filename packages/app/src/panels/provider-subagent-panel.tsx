@@ -122,11 +122,12 @@ function ProviderSubagentPanel() {
     () => (
       <SubagentsTrack
         serverId={serverId}
+        parentAgentId={target.parentAgentId}
         rows={childRows}
         onOpenProviderSubagent={openProviderChild}
       />
     ),
-    [serverId, childRows, openProviderChild],
+    [serverId, target.parentAgentId, childRows, openProviderChild],
   );
 
   useEffect(() => {

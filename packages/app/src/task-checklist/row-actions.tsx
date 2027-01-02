@@ -23,6 +23,7 @@ interface InlineFactoryActionsProps {
   linkedAgentId: string | null;
   canMutate: boolean;
   mutate: (input: ChecklistMutation) => void;
+  mutateAsync?: (input: ChecklistMutation) => Promise<unknown>;
 }
 
 /**
@@ -38,6 +39,7 @@ export function InlineFactoryActions({
   linkedAgentId,
   canMutate,
   mutate,
+  mutateAsync,
 }: InlineFactoryActionsProps) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
@@ -61,22 +63,28 @@ export function InlineFactoryActions({
   const prioritizeOnNexus = useCallback(() => {
     if (!task.id || task.source !== "vorteo" || !canMutate) return;
     const nowIso = new Date().toISOString();
-    mutate({
+    const input: ChecklistMutation = {
       operation: "update",
       id: task.id,
       expectedTask: task,
       metadata: { priority: "urgent", prioritizedAt: nowIso },
-    });
-    if (client && connected) {
-      void client
-        .sendAgentMessage(
-          coordinatorAgentId,
-          `Prioritize task "${task.text}" (${task.id}) on Nexus.`,
-        )
-        .catch(() => {});
-    }
-    toast.show(`Prioritized "${task.text}"`, { variant: "success" });
-  }, [task, canMutate, mutate, client, connected, coordinatorAgentId, toast]);
+    };
+    const savePromise = mutateAsync ? mutateAsync(input) : Promise.resolve(mutate(input));
+    void savePromise
+      .then(async () => {
+        if (client && connected) {
+          await client.sendAgentMessage(
+            coordinatorAgentId,
+            `Prioritize task "${task.text}" (${task.id}) on Nexus.`,
+          );
+        }
+        toast.show(`Prioritized "${task.text}"`, { variant: "success" });
+        return undefined;
+      })
+      .catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Could not prioritize task.");
+      });
+  }, [task, canMutate, mutate, mutateAsync, client, connected, coordinatorAgentId, toast]);
 
   const sendTweak = useCallback(async () => {
     const trimmed = tweakText.trim();

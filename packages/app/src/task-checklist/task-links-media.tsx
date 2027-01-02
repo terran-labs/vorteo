@@ -13,6 +13,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -154,6 +155,54 @@ function PreviewLinkPill({ url, taskId }: { url: string; taskId?: string }) {
   );
 }
 
+const WEB_VIDEO_STYLE = { width: "100%", maxHeight: 380, borderRadius: 8 } as const;
+
+function MediaModalContent({
+  isVideo,
+  hasBeforeAfter,
+  media,
+  imageSource,
+  taskId,
+  taskTitle,
+  onOpenVideo,
+}: {
+  isVideo: boolean;
+  hasBeforeAfter: boolean;
+  media: TaskMediaSummary;
+  imageSource: { uri: string };
+  taskId?: string;
+  taskTitle: string;
+  onOpenVideo: () => void;
+}) {
+  if (isVideo) {
+    if (isWeb) {
+      return <video src={media.url} controls playsInline style={WEB_VIDEO_STYLE} />;
+    }
+    return (
+      <PressHighlight
+        accessibilityRole="link"
+        accessibilityLabel={`Open video for ${taskTitle}`}
+        onPress={onOpenVideo}
+        style={styles.videoFallbackButton}
+      >
+        <ThemedPlay size={16} uniProps={foregroundIconProps} />
+        <Text style={styles.popoverTitle}>Open video clip</Text>
+      </PressHighlight>
+    );
+  }
+  if (hasBeforeAfter && media.beforeUrl) {
+    return (
+      <BeforeAfterWipe
+        beforeUri={media.beforeUrl}
+        afterUri={media.url}
+        height={340}
+        testID={taskId ? `checklist-wipe-${taskId}` : undefined}
+      />
+    );
+  }
+  return <Image source={imageSource} style={styles.modalImage} resizeMode="contain" />;
+}
+
 function LatestMediaThumb({
   media,
   taskId,
@@ -166,6 +215,9 @@ function LatestMediaThumb({
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
   const closeModal = useCallback(() => setModalOpen(false), []);
+  const openVideo = useCallback(() => {
+    void openExternalUrl(media.url);
+  }, [media.url]);
   const imageSource = useMemo(() => ({ uri: media.url }), [media.url]);
   const modalHeader = useMemo(
     () => ({ title: media.caption ?? taskTitle }),
@@ -233,16 +285,15 @@ function LatestMediaThumb({
           testID={taskId ? `checklist-media-modal-${taskId}` : "checklist-media-modal"}
         >
           <View style={styles.modalBody}>
-            {hasBeforeAfter && media.beforeUrl ? (
-              <BeforeAfterWipe
-                beforeUri={media.beforeUrl}
-                afterUri={media.url}
-                height={340}
-                testID={taskId ? `checklist-wipe-${taskId}` : undefined}
-              />
-            ) : (
-              <Image source={imageSource} style={styles.modalImage} resizeMode="contain" />
-            )}
+            <MediaModalContent
+              isVideo={isVideo}
+              hasBeforeAfter={hasBeforeAfter}
+              media={media}
+              imageSource={imageSource}
+              taskId={taskId}
+              taskTitle={taskTitle}
+              onOpenVideo={openVideo}
+            />
             {media.caption ? <Text style={styles.popoverMeta}>{media.caption}</Text> : null}
           </View>
         </AdaptiveModalSheet>
@@ -397,6 +448,16 @@ const styles = StyleSheet.create((theme) => ({
   modalImage: {
     width: "100%",
     height: 340,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  videoFallbackButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[3],
+    paddingHorizontal: theme.spacing[4],
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
   },

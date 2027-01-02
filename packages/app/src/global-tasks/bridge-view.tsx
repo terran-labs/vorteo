@@ -43,7 +43,9 @@ const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const successIcon = (theme: Theme) => ({ color: theme.colors.statusSuccess });
 const accentIcon = (theme: Theme) => ({ color: theme.colors.accent });
 
-const INITIAL_VISIBLE_ACTIVE = 80;
+const INITIAL_VISIBLE_ACTIVE = 60;
+const INITIAL_VISIBLE_READY = 40;
+const INITIAL_VISIBLE_ARCHIVED = 40;
 
 function RowStatusDot({ row }: { row: GlobalTaskRow }) {
   if (row.task.status === "in_progress") {
@@ -65,13 +67,39 @@ function RowStatusDot({ row }: { row: GlobalTaskRow }) {
   return <ThemedCircle size={13} uniProps={mutedIcon} />;
 }
 
+function BridgeRowOriginBadges({ row }: { row: GlobalTaskRow }) {
+  return (
+    <>
+      <View style={styles.projectPill}>
+        <Text style={styles.projectPillText} numberOfLines={1}>
+          {row.projectName}
+        </Text>
+      </View>
+      {row.isSystemManaged ? (
+        <View style={styles.systemPill}>
+          <Text style={styles.systemPillText}>System</Text>
+        </View>
+      ) : null}
+      {row.showHostBadge ? (
+        <View style={row.trust === "dev" ? styles.devTrustPill : styles.hostTrustPill}>
+          <Text style={row.trust === "dev" ? styles.devTrustText : styles.hostTrustText}>
+            {row.trust === "dev" ? `${row.hostLabel} · Dev` : row.hostLabel}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 const BridgeTaskRow = memo(function BridgeTaskRow({
   row,
+  compact,
   pending,
   onSelectThread,
   onArchiveOne,
 }: {
   row: GlobalTaskRow;
+  compact: boolean;
   pending: boolean;
   onSelectThread: (serverId: string, agentId: string) => void;
   onArchiveOne: (row: GlobalTaskRow) => void;
@@ -87,9 +115,13 @@ const BridgeTaskRow = memo(function BridgeTaskRow({
     row.task.activeForm && row.task.activeForm !== row.task.text
       ? row.task.text
       : row.task.description?.split("\n")[0];
+  const canArchive = row.readyToValidate && row.supportsArchive && Boolean(row.task.id);
 
   return (
-    <View style={styles.rowCard} testID={`global-task-row-${row.key}`}>
+    <View
+      style={[styles.rowCard, compact && styles.rowCardCompact]}
+      testID={`global-task-row-${row.key}`}
+    >
       <PressHighlight
         onPress={openThread}
         style={styles.rowMain}
@@ -100,27 +132,11 @@ const BridgeTaskRow = memo(function BridgeTaskRow({
           <RowStatusDot row={row} />
         </View>
         <View style={styles.rowBody}>
-          <View style={styles.rowTopLine}>
-            <Text style={styles.rowTitle} numberOfLines={1}>
+          <View style={[styles.rowTopLine, compact && styles.rowTopLineCompact]}>
+            <Text style={styles.rowTitle} numberOfLines={compact ? 2 : 1}>
               {title}
             </Text>
-            <View style={styles.projectPill}>
-              <Text style={styles.projectPillText} numberOfLines={1}>
-                {row.projectName}
-              </Text>
-            </View>
-            {row.isSystemManaged ? (
-              <View style={styles.systemPill}>
-                <Text style={styles.systemPillText}>System</Text>
-              </View>
-            ) : null}
-            {row.showHostBadge ? (
-              <View style={row.trust === "dev" ? styles.devTrustPill : styles.hostTrustPill}>
-                <Text style={row.trust === "dev" ? styles.devTrustText : styles.hostTrustText}>
-                  {row.trust === "dev" ? `${row.hostLabel} · Dev` : row.hostLabel}
-                </Text>
-              </View>
-            ) : null}
+            <BridgeRowOriginBadges row={row} />
           </View>
           <View style={styles.rowSubLine}>
             <Text style={styles.threadLabel} numberOfLines={1}>
@@ -135,14 +151,14 @@ const BridgeTaskRow = memo(function BridgeTaskRow({
         </View>
       </PressHighlight>
 
-      <View style={styles.rowMeta}>
+      <View style={[styles.rowMeta, compact && styles.rowMetaCompact]}>
         <TaskLinksMedia links={row.links} taskId={row.task.id} taskTitle={row.task.text} />
         {row.telemetry ? (
           <TaskLinkedAgentChip telemetry={row.telemetry} taskId={row.task.id} />
         ) : null}
         <TaskStagePill stage={row.stage} taskId={row.task.id} />
         {row.timing ? <TaskTimingBadge timing={row.timing} taskId={row.task.id} /> : null}
-        {row.readyToValidate && row.supportsArchive && row.task.id ? (
+        {canArchive ? (
           <PressHighlight
             onPress={archive}
             disabled={pending}
@@ -172,11 +188,14 @@ function StageFilterPill({
     () => onSelect(selected ? "all" : item.kind),
     [item.kind, onSelect, selected],
   );
+  const a11yState = useMemo(() => ({ selected }), [selected]);
   return (
     <PressHighlight
       onPress={handlePress}
       style={[styles.railItem, selected && styles.railItemSelected]}
       accessibilityRole="button"
+      accessibilityLabel={`${item.label} (${item.count})`}
+      accessibilityState={a11yState}
     >
       <Text
         style={[styles.railItemLabel, selected && styles.railItemLabelSelected]}
@@ -202,11 +221,14 @@ function ProviderFilterPill({
     () => onSelect(selected ? GLOBAL_ALL_KEY : item.key),
     [item.key, onSelect, selected],
   );
+  const a11yState = useMemo(() => ({ selected }), [selected]);
   return (
     <PressHighlight
       onPress={handlePress}
       style={[styles.providerChip, selected && styles.providerChipSelected]}
       accessibilityRole="button"
+      accessibilityLabel={`${item.label} (${item.count})`}
+      accessibilityState={a11yState}
     >
       <Text style={[styles.providerChipText, selected && styles.providerChipTextSelected]}>
         {item.label} {item.count}
@@ -299,6 +321,95 @@ function ArchivedRow({
   );
 }
 
+function BridgeArchivedSection({
+  archivedOpen,
+  archivedCount,
+  displayedArchived,
+  remainingLocalArchived,
+  archivedLoading,
+  archivedLoadingMore,
+  archivedHasMore,
+  archivedError,
+  pendingKeys,
+  onToggle,
+  onShowMore,
+  onRestoreOne,
+  onSelectThread,
+}: {
+  archivedOpen: boolean;
+  archivedCount: number;
+  displayedArchived: readonly ArchivedTaskEntry[];
+  remainingLocalArchived: number;
+  archivedLoading: boolean;
+  archivedLoadingMore: boolean;
+  archivedHasMore: boolean;
+  archivedError: string | null;
+  pendingKeys: ReadonlySet<string>;
+  onToggle: () => void;
+  onShowMore: () => void;
+  onRestoreOne: (entry: ArchivedTaskEntry) => void;
+  onSelectThread: (serverId: string, agentId: string) => void;
+}) {
+  const archivedA11yState = useMemo(() => ({ expanded: archivedOpen }), [archivedOpen]);
+  if (archivedCount <= 0) return null;
+  let loadMoreLabel = "Load more archived";
+  if (archivedLoadingMore) loadMoreLabel = "Loading more archived…";
+  else if (remainingLocalArchived > 0) {
+    loadMoreLabel = `Show more archived (${remainingLocalArchived} loaded)`;
+  }
+
+  return (
+    <View style={styles.archivedSection} testID="global-tasks-archived-accordion">
+      <PressHighlight
+        onPress={onToggle}
+        style={styles.archivedToggle}
+        accessibilityRole="button"
+        accessibilityLabel={`Archived (${archivedCount})`}
+        accessibilityState={archivedA11yState}
+        testID="global-tasks-archived-toggle"
+      >
+        {archivedOpen ? (
+          <ThemedChevronDown size={14} uniProps={mutedIcon} />
+        ) : (
+          <ThemedChevronRight size={14} uniProps={mutedIcon} />
+        )}
+        <Text style={styles.archivedToggleText}>{`Archived (${archivedCount})`}</Text>
+      </PressHighlight>
+      {archivedOpen && archivedError ? (
+        <Text style={styles.archivedErrorText}>{archivedError}</Text>
+      ) : null}
+      {archivedOpen && archivedLoading ? (
+        <View style={styles.archivedLoader}>
+          <ActivityIndicator size="small" />
+          <Text style={styles.emptyText}>Loading archived history…</Text>
+        </View>
+      ) : null}
+      {archivedOpen && !archivedLoading
+        ? displayedArchived.map((entry) => (
+            <ArchivedRow
+              key={entry.key}
+              entry={entry}
+              pending={pendingKeys.has(entry.key)}
+              onRestore={onRestoreOne}
+              onSelectThread={onSelectThread}
+            />
+          ))
+        : null}
+      {archivedOpen && !archivedLoading && (remainingLocalArchived > 0 || archivedHasMore) ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={archivedLoadingMore}
+          onPress={onShowMore}
+          testID="global-tasks-archived-load-more"
+        >
+          {loadMoreLabel}
+        </Button>
+      ) : null}
+    </View>
+  );
+}
+
 export function GlobalTasksBridgeView({
   rows,
   categories,
@@ -310,16 +421,23 @@ export function GlobalTasksBridgeView({
   onSelectCategory,
   onSelectStage,
   onSelectProvider,
+  archivedOpen,
   archivedCount,
   archivedEntries,
   archivedLoading,
-  onExpandArchived,
+  archivedLoadingMore,
+  archivedHasMore,
+  archivedError,
+  onToggleArchived,
+  onLoadMoreArchived,
   onSelectThread,
   onArchiveOne,
   onArchiveValidatedAll,
+  bulkArchiving,
   onRestoreOne,
   pendingKeys,
   openQuestions,
+  emptyMessage,
   compact,
   wide,
 }: {
@@ -333,22 +451,37 @@ export function GlobalTasksBridgeView({
   onSelectCategory: (key: string) => void;
   onSelectStage: (kind: TaskStageKind | "all") => void;
   onSelectProvider: (key: string) => void;
+  archivedOpen: boolean;
   archivedCount: number;
   archivedEntries: readonly ArchivedTaskEntry[];
   archivedLoading: boolean;
-  onExpandArchived: () => void;
+  archivedLoadingMore: boolean;
+  archivedHasMore: boolean;
+  archivedError: string | null;
+  onToggleArchived: (nextOpen: boolean) => void;
+  onLoadMoreArchived: () => void;
   onSelectThread: (serverId: string, agentId: string) => void;
   onArchiveOne: (row: GlobalTaskRow) => void;
   onArchiveValidatedAll: (rows: readonly GlobalTaskRow[]) => void;
+  bulkArchiving: boolean;
   onRestoreOne: (entry: ArchivedTaskEntry) => void;
   pendingKeys: ReadonlySet<string>;
   openQuestions: readonly GlobalOpenQuestion[];
+  emptyMessage: string;
   compact: boolean;
   wide: boolean;
 }) {
-  const [archivedOpen, setArchivedOpen] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ACTIVE);
+  const [readyLimit, setReadyLimit] = useState(INITIAL_VISIBLE_READY);
+  const [archivedLimit, setArchivedLimit] = useState(INITIAL_VISIBLE_ARCHIVED);
   const readyRows = useMemo(() => rows.filter((row) => row.readyToValidate), [rows]);
+  const archivableReadyRows = useMemo(
+    () => readyRows.filter((row) => row.supportsArchive && Boolean(row.task.id)),
+    [readyRows],
+  );
+  const displayedReady = useMemo(() => readyRows.slice(0, readyLimit), [readyLimit, readyRows]);
+  const remainingReady = Math.max(0, readyRows.length - displayedReady.length);
+
   const activeRows = useMemo(() => rows.filter((row) => !row.readyToValidate), [rows]);
   const displayedActive = useMemo(
     () => activeRows.slice(0, visibleLimit),
@@ -356,18 +489,26 @@ export function GlobalTasksBridgeView({
   );
   const remainingActive = Math.max(0, activeRows.length - displayedActive.length);
 
-  const handleLoadMore = useCallback(() => setVisibleLimit((prev) => prev + 80), []);
-  const handleArchiveAll = useCallback(
-    () => onArchiveValidatedAll(readyRows),
-    [onArchiveValidatedAll, readyRows],
+  const displayedArchived = useMemo(
+    () => archivedEntries.slice(0, archivedLimit),
+    [archivedEntries, archivedLimit],
   );
-  const handleToggleArchived = useCallback(() => {
-    setArchivedOpen((prev) => {
-      const next = !prev;
-      if (next) onExpandArchived();
-      return next;
-    });
-  }, [onExpandArchived]);
+  const remainingLocalArchived = Math.max(0, archivedEntries.length - displayedArchived.length);
+
+  const handleLoadMore = useCallback(() => setVisibleLimit((prev) => prev + 60), []);
+  const handleLoadMoreReady = useCallback(() => setReadyLimit((prev) => prev + 40), []);
+  const handleShowMoreArchived = useCallback(() => {
+    if (remainingLocalArchived > 0) setArchivedLimit((prev) => prev + 40);
+    else onLoadMoreArchived();
+  }, [onLoadMoreArchived, remainingLocalArchived]);
+  const handleArchiveAll = useCallback(
+    () => onArchiveValidatedAll(archivableReadyRows),
+    [archivableReadyRows, onArchiveValidatedAll],
+  );
+  const handleToggleArchived = useCallback(
+    () => onToggleArchived(!archivedOpen),
+    [archivedOpen, onToggleArchived],
+  );
   const handleOpenAllQuestions = useCallback(() => requestGlobalQuestionsModal(), []);
 
   return (
@@ -431,25 +572,34 @@ export function GlobalTasksBridgeView({
                   <View style={styles.readyDot} />
                   <Text style={styles.sectionHeading}>READY TO VALIDATE ({readyRows.length})</Text>
                 </View>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  leftIcon={Archive}
-                  onPress={handleArchiveAll}
-                  testID="global-tasks-archive-validated"
-                >
-                  {`Archive validated (${readyRows.length})`}
-                </Button>
+                {archivableReadyRows.length > 0 ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    leftIcon={Archive}
+                    disabled={bulkArchiving}
+                    onPress={handleArchiveAll}
+                    testID="global-tasks-archive-validated"
+                  >
+                    {`Archive validated (${archivableReadyRows.length})`}
+                  </Button>
+                ) : null}
               </View>
-              {readyRows.map((row) => (
+              {displayedReady.map((row) => (
                 <BridgeTaskRow
                   key={row.key}
                   row={row}
+                  compact={compact}
                   pending={pendingKeys.has(row.key)}
                   onSelectThread={onSelectThread}
                   onArchiveOne={onArchiveOne}
                 />
               ))}
+              {remainingReady > 0 ? (
+                <Button size="sm" variant="ghost" onPress={handleLoadMoreReady}>
+                  {`Show more ready (${remainingReady} remaining)`}
+                </Button>
+              ) : null}
             </View>
           ) : null}
 
@@ -461,13 +611,14 @@ export function GlobalTasksBridgeView({
             </View>
             {displayedActive.length === 0 && readyRows.length === 0 ? (
               <View style={styles.emptyState}>
-                <Text style={styles.emptyText}>No tasks match the current filters.</Text>
+                <Text style={styles.emptyText}>{emptyMessage}</Text>
               </View>
             ) : (
               displayedActive.map((row) => (
                 <BridgeTaskRow
                   key={row.key}
                   row={row}
+                  compact={compact}
                   pending={pendingKeys.has(row.key)}
                   onSelectThread={onSelectThread}
                   onArchiveOne={onArchiveOne}
@@ -481,41 +632,21 @@ export function GlobalTasksBridgeView({
             ) : null}
           </View>
 
-          {archivedCount > 0 ? (
-            <View style={styles.archivedSection} testID="global-tasks-archived-accordion">
-              <PressHighlight
-                onPress={handleToggleArchived}
-                style={styles.archivedToggle}
-                accessibilityRole="button"
-                accessibilityLabel={`Archived (${archivedCount})`}
-                testID="global-tasks-archived-toggle"
-              >
-                {archivedOpen ? (
-                  <ThemedChevronDown size={14} uniProps={mutedIcon} />
-                ) : (
-                  <ThemedChevronRight size={14} uniProps={mutedIcon} />
-                )}
-                <Text style={styles.archivedToggleText}>{`Archived (${archivedCount})`}</Text>
-              </PressHighlight>
-              {archivedOpen && archivedLoading ? (
-                <View style={styles.archivedLoader}>
-                  <ActivityIndicator size="small" />
-                  <Text style={styles.emptyText}>Loading archived history…</Text>
-                </View>
-              ) : null}
-              {archivedOpen && !archivedLoading
-                ? archivedEntries.map((entry) => (
-                    <ArchivedRow
-                      key={entry.key}
-                      entry={entry}
-                      pending={pendingKeys.has(entry.key)}
-                      onRestore={onRestoreOne}
-                      onSelectThread={onSelectThread}
-                    />
-                  ))
-                : null}
-            </View>
-          ) : null}
+          <BridgeArchivedSection
+            archivedOpen={archivedOpen}
+            archivedCount={archivedCount}
+            displayedArchived={displayedArchived}
+            remainingLocalArchived={remainingLocalArchived}
+            archivedLoading={archivedLoading}
+            archivedLoadingMore={archivedLoadingMore}
+            archivedHasMore={archivedHasMore}
+            archivedError={archivedError}
+            pendingKeys={pendingKeys}
+            onToggle={handleToggleArchived}
+            onShowMore={handleShowMoreArchived}
+            onRestoreOne={onRestoreOne}
+            onSelectThread={onSelectThread}
+          />
         </ScrollView>
 
         {wide ? (
@@ -631,10 +762,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
     gap: theme.spacing[2],
     paddingBottom: 4,
   },
-  sectionTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  sectionTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
   readyDot: {
     width: 7,
     height: 7,
@@ -646,15 +778,18 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.bold,
     color: theme.colors.statusSuccess,
     letterSpacing: 0.5,
+    flexShrink: 1,
   },
   sectionHeadingMuted: {
     fontSize: 11,
     fontWeight: theme.fontWeight.bold,
     color: theme.colors.foregroundMuted,
     letterSpacing: 0.5,
+    flexShrink: 1,
   },
   rowCard: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
@@ -665,9 +800,14 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.divider,
   },
+  rowCardCompact: {
+    flexDirection: "column",
+    alignItems: "stretch",
+  },
   rowMain: {
     flex: 1,
-    minWidth: 0,
+    flexBasis: 240,
+    minWidth: 200,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -676,6 +816,7 @@ const styles = StyleSheet.create((theme) => ({
   ringBox: { transform: [{ scale: 0.8 }] },
   rowBody: { flex: 1, minWidth: 0, gap: 2 },
   rowTopLine: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "nowrap" },
+  rowTopLineCompact: { flexWrap: "wrap" },
   rowTitle: {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
@@ -727,9 +868,20 @@ const styles = StyleSheet.create((theme) => ({
   subText: { fontSize: 11, color: theme.colors.foregroundMuted, flexShrink: 1 },
   rowMeta: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 6,
-    flexShrink: 0,
+    flexShrink: 1,
+  },
+  rowMetaCompact: {
+    flexWrap: "wrap",
+    flexShrink: 1,
+    paddingLeft: 26,
+  },
+  archivedErrorText: {
+    fontSize: 11,
+    color: theme.colors.statusWarning,
+    paddingHorizontal: 4,
   },
   validateBtn: {
     width: 28,

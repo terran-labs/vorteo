@@ -228,6 +228,10 @@ export default defineConfig({
       "tiny-invariant",
       // Reached through the whole sidebar; found late, it reloads the page mid-run.
       "qrcode",
+      // Dynamically imported by the 3D model viewer; pre-bundle so Vite never reloads mid-run.
+      "three",
+      "three/examples/jsm/loaders/GLTFLoader.js",
+      "three/examples/jsm/controls/OrbitControls.js",
       "use-sync-external-store/shim/with-selector",
       "react/jsx-dev-runtime",
       "react-native-web/dist/exports/StyleSheet/compiler/createReactDOMStyle",

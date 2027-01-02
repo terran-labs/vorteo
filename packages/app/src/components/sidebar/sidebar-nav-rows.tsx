@@ -130,7 +130,10 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
   const hasSchedules = pages.includes("schedules");
   const hasHistory = pages.includes("history");
   const links = docked ? (
-    pageLinks
+    <>
+      {pageLinks}
+      <SidebarTasksPageRow onBeforeNavigate={onBeforeNavigate} />
+    </>
   ) : (
     <SidebarPageGrid>
       {hasDashboard ? <DashboardSidebarRow onBeforeNavigate={onBeforeNavigate} /> : null}

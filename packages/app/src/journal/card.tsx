@@ -88,22 +88,22 @@ function JournalContent({
     onError: () => toast.error("Could not save the journal view. Please try again."),
   });
   const { mutate } = changeView;
-  const showHistory = useCallback(
-    () => mutate({ key: storageKey, sequence: 0 }),
-    [mutate, storageKey],
-  );
-  const clearJournal = useCallback(
-    () => mutate({ key: storageKey, sequence: latestJournalSequence(entries) }),
-    [mutate, storageKey, entries],
-  );
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
+  const showHistory = useCallback(() => {
+    setArchivedOpen(false);
+    mutate({ key: storageKey, sequence: 0 });
+  }, [mutate, storageKey]);
+  const clearJournal = useCallback(() => {
+    setArchivedOpen(false);
+    mutate({ key: storageKey, sequence: latestJournalSequence(entries) });
+  }, [mutate, storageKey, entries]);
   const clearedThrough = cleared.data ?? 0;
   const visibleEntries = visibleJournalEntries(entries, clearedThrough);
   const archivedEntries = useMemo(
     () => entries.filter((entry) => entry.sequence <= clearedThrough),
     [entries, clearedThrough],
   );
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
   const count = visibleEntries.length;
   const seenState = useSeenEntries(serverId, agentId);
   const appVisible = useAppActivelyVisible();
@@ -125,6 +125,7 @@ function JournalContent({
       ) : null,
     [count, seenState.ready, unreadCount],
   );
+  const archivedA11yState = useMemo(() => ({ expanded: archivedOpen }), [archivedOpen]);
   const notice = useMemo(
     () => <JournalSeenError failed={seenState.failed} onRetry={seenState.retry} />,
     [seenState.failed, seenState.retry],
@@ -182,6 +183,8 @@ function JournalContent({
               style={styles.archivedToggle}
               accessibilityRole="button"
               accessibilityLabel={`Archived (${hiddenCount})`}
+              accessibilityState={archivedA11yState}
+              aria-expanded={archivedOpen}
               testID="journal-archived-fold"
             >
               {archivedOpen ? (

@@ -840,6 +840,8 @@ describe("projectAgentSnapshotSummary", () => {
     // Not queued any more, or on an archived thread: it will not be delivered, so it says nothing.
     expect(listed({ queue: null })).toEqual(open);
     expect(listed({ archived: true })).toEqual(open);
+    // Directory summaries keep every unarchived task (including completed/validated) and raw checks[],
+    // omitting only archived tasks and reporting their count in taskHistoryCounts.archived.
     expect(summary.tasks).toEqual([
       {
         id: "t-1",
@@ -848,14 +850,23 @@ describe("projectAgentSnapshotSummary", () => {
         status: "in_progress",
         owner: "worker-1",
         progress: 50,
+        checks: [{ text: "Tests pass", done: true }],
         source: "vorteo",
         blockedBy: ["t-0"],
-        checksSummary: { passed: 1, total: 1 },
         wakeConditionKind: "deadline",
         linkedAgentId: "worker-agent-42",
       },
+      {
+        id: "t-done-history",
+        text: "Older validated task",
+        completed: true,
+        status: "completed",
+        source: "vorteo",
+        completedAt: "2026-11-29T00:00:00.000Z",
+        validatedAt: "2026-11-29T01:00:00.000Z",
+      },
     ]);
-    expect(summary.taskHistoryCounts).toEqual({ completed: 1, archived: 1 });
+    expect(summary.taskHistoryCounts).toEqual({ completed: 0, archived: 1 });
     expect(summary.persistence).toEqual({
       provider: "claude",
       sessionId: "sess-1",

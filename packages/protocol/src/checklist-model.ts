@@ -142,11 +142,18 @@ export function normalizeTaskProgress(task: AgentTaskItem): AgentTaskItem {
 }
 
 /**
- * Apps from before checklist progress drop `progress` and `checks` when they parse an item, so
- * their expectedTask never contains them. Compare those fields only when the client sent them;
- * every other field keeps exact optimistic concurrency. Agents own these fields; editors never
- * change them.
+ * Strip summary-only derived fields from `expectedTask` and ignore fields omitted by older apps
+ * or directory summary projections so edits, checkbox toggles, and deletes work on tasks known
+ * only from a summary while keeping exact optimistic concurrency on every field the client sent.
  */
+function comparableExpected(expected: AgentTaskItem): AgentTaskItem {
+  const cleaned = { ...expected };
+  delete cleaned.checksSummary;
+  delete cleaned.wakeConditionKind;
+  delete cleaned.linkedAgentId;
+  return cleaned;
+}
+
 function comparableTask(expected: AgentTaskItem, current: AgentTaskItem): AgentTaskItem {
   const comparable = { ...current };
   if (!("progress" in expected)) delete comparable.progress;
@@ -158,6 +165,16 @@ function comparableTask(expected: AgentTaskItem, current: AgentTaskItem): AgentT
   if (!("validatedAt" in expected)) delete comparable.validatedAt;
   if (!("archivedAt" in expected)) delete comparable.archivedAt;
   if (!("category" in expected)) delete comparable.category;
+  if (!("description" in expected)) delete comparable.description;
+  if (!("activeForm" in expected)) delete comparable.activeForm;
+  if (!("metadata" in expected)) delete comparable.metadata;
+  if (
+    !("wakeCondition" in expected) &&
+    "wakeConditionKind" in expected &&
+    current.wakeCondition?.kind === expected.wakeConditionKind
+  ) {
+    delete comparable.wakeCondition;
+  }
   return comparable;
 }
 
@@ -208,6 +225,9 @@ function validateTasks(
   });
 }
 
+export const MAX_ACTIVE_CHECKLIST_TASKS = 500;
+export const MAX_ARCHIVED_CHECKLIST_TASKS = 2000;
+
 function archiveTasks(
   items: readonly AgentTaskItem[],
   mutation: Extract<ChecklistMutation, { operation: "archive" }>,
@@ -215,6 +235,7 @@ function archiveTasks(
 ): AgentTaskItem[] {
   const shouldArchive = mutation.archived !== false;
   const targetIds = new Set(mutation.ids);
+  let newlyTransitioned = 0;
   for (const id of targetIds) {
     const task =
       items.find((item) => item.id === id && item.source === "vorteo") ??
@@ -230,6 +251,22 @@ function archiveTasks(
     if (shouldArchive && !isCompleted) {
       throw new ChecklistError("invalid", "Only completed tasks can be archived.");
     }
+    if (shouldArchive && !task.archivedAt) newlyTransitioned += 1;
+    if (!shouldArchive && task.archivedAt) newlyTransitioned += 1;
+  }
+  const existingArchived = items.filter((item) => Boolean(item.archivedAt)).length;
+  const existingActive = items.length - existingArchived;
+  if (shouldArchive && existingArchived + newlyTransitioned > MAX_ARCHIVED_CHECKLIST_TASKS) {
+    throw new ChecklistError(
+      "limit",
+      `A checklist can contain at most ${MAX_ARCHIVED_CHECKLIST_TASKS} archived tasks.`,
+    );
+  }
+  if (!shouldArchive && existingActive + newlyTransitioned > MAX_ACTIVE_CHECKLIST_TASKS) {
+    throw new ChecklistError(
+      "limit",
+      `Restoring these tasks would exceed the ${MAX_ACTIVE_CHECKLIST_TASKS} active task limit.`,
+    );
   }
   return items.map((item) => {
     if (item.source !== "vorteo" || !item.id || !targetIds.has(item.id)) return item;
@@ -264,8 +301,12 @@ function createTask(
   if (items.some((item) => item.id === id)) {
     throw new ChecklistError("duplicate", `Task ${id} already exists. Read it before retrying.`);
   }
-  if (items.length >= 500) {
-    throw new ChecklistError("limit", "A checklist can contain at most 500 tasks.");
+  const activeCount = items.filter((item) => !item.archivedAt).length;
+  if (activeCount >= MAX_ACTIVE_CHECKLIST_TASKS) {
+    throw new ChecklistError(
+      "limit",
+      `A checklist can contain at most ${MAX_ACTIVE_CHECKLIST_TASKS} active tasks.`,
+    );
   }
   const created = applyCategoryField(
     applyWakeCondition(
@@ -290,17 +331,27 @@ function createTask(
 
 function reorderTasks(items: readonly AgentTaskItem[], ids: readonly string[]): AgentTaskItem[] {
   const managed = items.filter((item) => item.source === "vorteo");
-  const byId = new Map(managed.map((item) => [item.id, item]));
+  const unarchived = managed.filter((item) => !item.archivedAt);
+  const archived = managed.filter((item) => Boolean(item.archivedAt));
   const unique = new Set(ids);
-  if (unique.size !== managed.length || ids.length !== managed.length) {
+
+  const isFullSet = unique.size === managed.length && ids.length === managed.length;
+  const isUnarchivedSet =
+    archived.length > 0 && unique.size === unarchived.length && ids.length === unarchived.length;
+
+  if (!isFullSet && !isUnarchivedSet) {
     throw new ChecklistError("order", "Supply every Vorteo task ID exactly once.");
   }
+
+  const targetPool = isFullSet ? managed : unarchived;
+  const byId = new Map(targetPool.map((item) => [item.id, item]));
   const ordered = ids.map((id) => {
     const item = byId.get(id);
     if (!item) throw new ChecklistError("order", `Unknown Vorteo task ${id}.`);
     return item;
   });
-  return [...items.filter((item) => item.source !== "vorteo"), ...ordered];
+  const trailingArchived = isFullSet ? [] : archived;
+  return [...items.filter((item) => item.source !== "vorteo"), ...ordered, ...trailingArchived];
 }
 
 function deleteTask(
@@ -357,7 +408,10 @@ export function mutateChecklist(
   }
   if (
     mutation.expectedTask &&
-    !platform.equal(mutation.expectedTask, comparableTask(mutation.expectedTask, current))
+    !platform.equal(
+      comparableExpected(mutation.expectedTask),
+      comparableTask(mutation.expectedTask, current),
+    )
   ) {
     throw new ChecklistError(
       "conflict",

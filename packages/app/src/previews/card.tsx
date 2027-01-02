@@ -1,6 +1,7 @@
 import type { PreviewGallery } from "@getpaseo/protocol/previews";
 import {
   Archive,
+  BrushCleaning,
   ChevronDown,
   ChevronRight,
   LayoutGrid,
@@ -78,6 +79,7 @@ const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedLayoutGrid = withUnistyles(LayoutGrid);
 const ThemedRows2 = withUnistyles(Rows2);
 const ThemedArchive = withUnistyles(Archive);
+const ThemedBrush = withUnistyles(BrushCleaning);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedRotateCcw = withUnistyles(RotateCcw);
@@ -209,18 +211,23 @@ function ArtifactsContent({
     () => scopeVersions(nonUrlVersions, scope, agentId),
     [agentId, nonUrlVersions, scope],
   );
-  const activeInScope = useMemo(() => inScope.filter((version) => !version.archivedAt), [inScope]);
-  const archivedInScope = useMemo(
-    () => inScope.filter((version) => Boolean(version.archivedAt)),
-    [inScope],
-  );
+  // Group by lineage first so an active lineage with an archived older version never shows in both sections.
+  const allScopedLineages = useMemo(() => groupByLineage(inScope), [inScope]);
   const sortedLineages = useMemo(
-    () => sortLineages(groupByLineage(activeInScope), sort),
-    [activeInScope, sort],
+    () =>
+      sortLineages(
+        allScopedLineages.filter((lineage) => !lineage.newest.archivedAt),
+        sort,
+      ),
+    [allScopedLineages, sort],
   );
   const archivedLineages = useMemo(
-    () => sortLineages(groupByLineage(archivedInScope), "newest"),
-    [archivedInScope],
+    () =>
+      sortLineages(
+        allScopedLineages.filter((lineage) => Boolean(lineage.newest.archivedAt)),
+        "newest",
+      ),
+    [allScopedLineages],
   );
   const visibleLineages = useMemo(
     () => filterLineages(sortedLineages, filterQuery),
@@ -363,6 +370,7 @@ function ArtifactsContent({
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         showClear={(artifactsArchive || artifactsV2) && sortedLineages.length > 0}
+        artifactsArchive={artifactsArchive}
         clearDisabled={!actions.canAct || actions.pending}
         onOpenConfirmClear={openConfirmClear}
       />
@@ -478,6 +486,7 @@ function ArtifactsContent({
         scope={scope}
         count={sortedLineages.length}
         hasLivePreviews={liveRows.length > 0}
+        artifactsArchive={artifactsArchive}
         disabled={!actions.canAct || actions.pending}
         onCancel={closeConfirmClear}
         onConfirm={handleClearAll}
@@ -595,6 +604,7 @@ function ArchivedArtifactsAccordion({
   onOpen: (lineage: string) => void;
   onRestore: (lineage: string) => void;
 }) {
+  const toggleState = useMemo(() => ({ expanded }), [expanded]);
   return (
     <View
       style={[styles.archivedSection, taskCardStyles.proseInset]}
@@ -605,6 +615,8 @@ function ArchivedArtifactsAccordion({
         style={styles.archivedToggle}
         accessibilityRole="button"
         accessibilityLabel={`Archived (${lineages.length})`}
+        accessibilityState={toggleState}
+        aria-expanded={expanded}
         testID="artifacts-archived-fold"
       >
         {expanded ? (
@@ -642,6 +654,7 @@ function ArtifactsToolbar({
   viewMode,
   onViewModeChange,
   showClear,
+  artifactsArchive,
   clearDisabled,
   onOpenConfirmClear,
 }: {
@@ -657,6 +670,7 @@ function ArtifactsToolbar({
   viewMode: ArtifactViewMode;
   onViewModeChange: (value: ArtifactViewMode) => void;
   showClear: boolean;
+  artifactsArchive: boolean;
   clearDisabled: boolean;
   onOpenConfirmClear: () => void;
 }) {
@@ -707,6 +721,7 @@ function ArtifactsToolbar({
           {showClear ? (
             <ClearArtifactsButton
               scope={scope}
+              artifactsArchive={artifactsArchive}
               disabled={clearDisabled}
               onPress={onOpenConfirmClear}
             />
@@ -854,17 +869,37 @@ function ViewModeToggle({
   );
 }
 
+function clearArtifactsCopy(scope: PreviewScope, artifactsArchive: boolean) {
+  if (artifactsArchive) {
+    return {
+      label:
+        scope === "all" ? "Archive artifacts for all threads here" : "Archive thread artifacts",
+      title:
+        scope === "all" ? "Archive artifacts for all threads here?" : "Archive thread artifacts?",
+      confirm: scope === "all" ? "Archive for all threads" : "Archive all",
+      description: "Moves saved artifacts into the collapsed Archived section (live previews stay)",
+    };
+  }
+  return {
+    label: scope === "all" ? "Clear artifacts for all threads here" : "Clear thread artifacts",
+    title: scope === "all" ? "Clear artifacts for all threads here?" : "Clear thread artifacts?",
+    confirm: scope === "all" ? "Clear for all threads" : "Clear all",
+    description: "Permanently deletes saved artifacts (live previews stay)",
+  };
+}
+
 function ClearArtifactsButton({
   scope,
+  artifactsArchive,
   disabled,
   onPress,
 }: {
   scope: PreviewScope;
+  artifactsArchive: boolean;
   disabled: boolean;
   onPress: () => void;
 }) {
-  const label =
-    scope === "all" ? "Archive artifacts for all threads here" : "Archive thread artifacts";
+  const { label, description } = clearArtifactsCopy(scope, artifactsArchive);
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
@@ -874,16 +909,17 @@ function ClearArtifactsButton({
           style={styles.toolbarIconButton}
           accessibilityRole="button"
           accessibilityLabel={label}
-          testID="artifacts-archive-all"
+          testID={artifactsArchive ? "artifacts-archive-all" : "artifacts-clear-all"}
         >
-          <ThemedArchive size={14} uniProps={mutedIcon} />
+          {artifactsArchive ? (
+            <ThemedArchive size={14} uniProps={mutedIcon} />
+          ) : (
+            <ThemedBrush size={14} uniProps={mutedIcon} />
+          )}
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
-        <TooltipText
-          label={label}
-          description="Moves saved artifacts into the collapsed Archived section (live previews stay)"
-        />
+        <TooltipText label={label} description={description} />
       </TooltipContent>
     </Tooltip>
   );
@@ -894,6 +930,7 @@ function ClearArtifactsModal({
   scope,
   count,
   hasLivePreviews,
+  artifactsArchive,
   disabled,
   onCancel,
   onConfirm,
@@ -902,18 +939,17 @@ function ClearArtifactsModal({
   scope: PreviewScope;
   count: number;
   hasLivePreviews: boolean;
+  artifactsArchive: boolean;
   disabled: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const scopeNoun = scope === "all" ? "this thread and the threads under it" : "this thread";
-  const header = useMemo(
-    () => ({
-      title:
-        scope === "all" ? "Archive artifacts for all threads here?" : "Archive thread artifacts?",
-    }),
-    [scope],
+  const copy = useMemo(
+    () => clearArtifactsCopy(scope, artifactsArchive),
+    [artifactsArchive, scope],
   );
+  const header = useMemo(() => ({ title: copy.title }), [copy.title]);
   const footer = useMemo(
     () => (
       <ActionFooter>
@@ -923,17 +959,17 @@ function ClearArtifactsModal({
           </Button>
         </ActionFooterLeading>
         <Button
-          variant="secondary"
+          variant={artifactsArchive ? "secondary" : "destructive"}
           size="md"
           disabled={disabled}
           onPress={onConfirm}
           testID="artifacts-clear-confirm"
         >
-          {scope === "all" ? "Archive for all threads" : "Archive all"}
+          {copy.confirm}
         </Button>
       </ActionFooter>
     ),
-    [disabled, onCancel, onConfirm, scope],
+    [artifactsArchive, copy.confirm, disabled, onCancel, onConfirm],
   );
   return (
     <AdaptiveModalSheet
@@ -945,7 +981,9 @@ function ClearArtifactsModal({
       testID="artifacts-clear-modal"
     >
       <Text style={styles.confirmBody}>
-        {`Move ${count === 1 ? "1 saved artifact" : `all ${count} saved artifacts`} from ${scopeNoun} into the collapsed Archived section?${hasLivePreviews ? " Active live preview links will remain pinned." : ""}`}
+        {artifactsArchive
+          ? `Move ${count === 1 ? "1 saved artifact" : `all ${count} saved artifacts`} from ${scopeNoun} into the collapsed Archived section?${hasLivePreviews ? " Active live preview links will remain pinned." : ""}`
+          : `Permanently delete ${count === 1 ? "1 saved artifact" : `all ${count} saved artifacts`} from ${scopeNoun}?${hasLivePreviews ? " Active live preview links will remain pinned." : ""}`}
       </Text>
     </AdaptiveModalSheet>
   );
@@ -1055,14 +1093,20 @@ function ArtifactTile({
               disabled={!actions.canAct || actions.pending}
               style={dismissStyle}
               accessibilityRole="button"
-              accessibilityLabel={`Archive ${version.title}`}
+              accessibilityLabel={
+                artifactsArchive ? `Archive ${version.title}` : `Remove ${version.title}`
+              }
               testID={`artifact-dismiss-${lineage.lineage}`}
             >
-              <ThemedArchive size={compact && CAN_HOVER ? 12 : 14} uniProps={mutedIcon} />
+              {artifactsArchive ? (
+                <ThemedArchive size={compact && CAN_HOVER ? 12 : 14} uniProps={mutedIcon} />
+              ) : (
+                <ThemedClose size={compact && CAN_HOVER ? 12 : 14} uniProps={mutedIcon} />
+              )}
             </PressHighlight>
           </TooltipTrigger>
           <TooltipContent side="top" offset={6}>
-            <TooltipText label="Archive artifact" />
+            <TooltipText label={artifactsArchive ? "Archive artifact" : "Remove artifact"} />
           </TooltipContent>
         </Tooltip>
       </View>

@@ -22,7 +22,7 @@ import {
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
-import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Archive, ChevronDown, ChevronRight, MoreVertical, RotateCcw } from "lucide-react-native";
@@ -86,8 +86,12 @@ const quietIconColorMapping = isWeb
   ? () => ({ color: "currentColor" })
   : (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
+const EMPTY_ARCHIVED_ROWS: ProviderSubagentRow[] = [];
+
 export interface SubagentsTrackProps {
   serverId: string;
+  /** Explicit parent thread ID so archived sub-agents remain reachable even after remounting with zero visible rows. */
+  parentAgentId?: string;
   rows: ProviderSubagentRow[];
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
 }
@@ -175,6 +179,7 @@ function ArchivedSubagentRow({
  */
 export function SubagentsTrack({
   serverId,
+  parentAgentId,
   rows,
   onOpenProviderSubagent,
 }: SubagentsTrackProps): ReactElement | null {
@@ -183,38 +188,46 @@ export function SubagentsTrack({
   const toggleExpanded = useCallback(() => setExpanded((value) => !value), [setExpanded]);
   const [visibleCount, setVisibleCount] = useState(24);
   const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
-  const knownParentsRef = useRef<Set<string>>(new Set());
-  for (const row of rows) knownParentsRef.current.add(row.parentAgentId);
-  const hiddenFromTrack = useProviderSubagentStore((s) => s.hiddenFromTrack);
-  const descriptors = useProviderSubagentStore((s) => s.descriptors);
-  const archivedRows = useMemo<ProviderSubagentRow[]>(() => {
-    const out: ProviderSubagentRow[] = [];
-    for (const parentId of knownParentsRef.current) {
-      for (const descriptor of descriptors.values()) {
-        if (descriptor.parentAgentId !== parentId) continue;
-        const key = providerSubagentKey(serverId, parentId, descriptor.id);
-        if (!hiddenFromTrack.has(key)) continue;
-        out.push({
-          kind: "provider",
-          id: descriptor.id,
-          parentAgentId: descriptor.parentAgentId,
-          provider: descriptor.provider,
-          title: descriptor.title ?? null,
-          description: descriptor.description ?? null,
-          subtitle: descriptor.subtitle ?? null,
-          status: descriptor.status,
-          requiresAttention: false,
-          createdAt: new Date(descriptor.createdAt),
-          updatedAt: descriptor.updatedAt ? new Date(descriptor.updatedAt) : undefined,
-        });
-      }
-    }
-    return out;
-  }, [descriptors, hiddenFromTrack, serverId]);
+  const parentIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    if (parentAgentId) ids.add(parentAgentId);
+    for (const row of rows) ids.add(row.parentAgentId);
+    return Array.from(ids).sort().join("\n");
+  }, [parentAgentId, rows]);
+  const archivedRows = useProviderSubagentStore(
+    useCallback(
+      (state) => {
+        if (!parentIdsKey || state.hiddenFromTrack.size === 0) return EMPTY_ARCHIVED_ROWS;
+        const allowed = new Set(parentIdsKey.split("\n"));
+        const out: ProviderSubagentRow[] = [];
+        for (const descriptor of state.descriptors.values()) {
+          if (!allowed.has(descriptor.parentAgentId)) continue;
+          const key = providerSubagentKey(serverId, descriptor.parentAgentId, descriptor.id);
+          if (!state.hiddenFromTrack.has(key)) continue;
+          out.push({
+            kind: "provider",
+            id: descriptor.id,
+            parentAgentId: descriptor.parentAgentId,
+            provider: descriptor.provider,
+            title: descriptor.title ?? null,
+            description: descriptor.description ?? null,
+            subtitle: descriptor.subtitle ?? null,
+            status: descriptor.status,
+            requiresAttention: false,
+            createdAt: new Date(descriptor.createdAt),
+            updatedAt: descriptor.updatedAt ? new Date(descriptor.updatedAt) : undefined,
+          });
+        }
+        return out.length === 0 ? EMPTY_ARCHIVED_ROWS : out;
+      },
+      [parentIdsKey, serverId],
+    ),
+  );
   const [archivedOpen, setArchivedOpen] = useState(false);
   const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
+  const archivedA11yState = useMemo(() => ({ expanded: archivedOpen }), [archivedOpen]);
   const handleRestore = useCallback(
-    (parentAgentId: string, subagentId: string) => restoreRow(serverId, parentAgentId, subagentId),
+    (ownerAgentId: string, subagentId: string) => restoreRow(serverId, ownerAgentId, subagentId),
     [serverId],
   );
   const enteredAt = useRetainedSubagentEnteredAt(rows);
@@ -285,7 +298,7 @@ export function SubagentsTrack({
               testID="subagents-track-archive-finished"
               leftIcon={Archive}
               accessibilityLabel={`${t("subagents.archiveFinishedAction")} (${finishedRows.length})`}
-              tooltipDescription="Moves finished sub-agents into the collapsed Archived section."
+              tooltipDescription="Moves finished sub-agents into the collapsed Archived section for this session (resets on reload)."
             />
             {failedRows.length > 0 ? (
               <HideHelpersMenu
@@ -331,6 +344,8 @@ export function SubagentsTrack({
                   style={styles.archivedToggle}
                   accessibilityRole="button"
                   accessibilityLabel={`Archived (${archivedRows.length})`}
+                  accessibilityState={archivedA11yState}
+                  aria-expanded={archivedOpen}
                   testID="subagents-archived-fold"
                 >
                   {archivedOpen ? (

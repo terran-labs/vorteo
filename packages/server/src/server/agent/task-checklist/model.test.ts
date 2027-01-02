@@ -703,6 +703,7 @@ describe("thread checklist tool projections", () => {
           checks: { total: 1, done: 1 },
         },
       ],
+      archivedCount: 0,
     });
     expect(JSON.stringify(listed.structuredContent).length).toBeLessThan(1000);
     const detail = await tool.handler({ id: "large" }, {});
@@ -909,9 +910,6 @@ describe("batched checklist updates", () => {
             text: "A",
             source: "vorteo",
             status: "in_progress",
-            createdAt: expect.any(String),
-            startedAt: expect.any(String),
-            updatedAt: expect.any(String),
           },
         ],
         summary: { pending: 1, in_progress: 1, review: 0, blocked: 0, completed: 0 },
@@ -1088,5 +1086,216 @@ describe("checklist lifecycle timestamps and preview validation", () => {
       category: null,
     });
     expect(categorized[0].category).toBeUndefined();
+  });
+
+  it("excludes archived tasks from get_checklist list and active cap while allowing lookup, separate archive cap, and active-only reorder", async () => {
+    let tasks: AgentTaskItem[] = [];
+    tasks = mutateChecklist(tasks, { operation: "create", id: "active-1", text: "Active 1" });
+    tasks = mutateChecklist(tasks, { operation: "create", id: "active-2", text: "Active 2" });
+    tasks = mutateChecklist(tasks, { operation: "create", id: "arch-1", text: "Archived 1" });
+    tasks = mutateChecklist(tasks, { operation: "create", id: "arch-2", text: "Archived 2" });
+    tasks = mutateChecklist(tasks, { operation: "update", id: "arch-1", status: "completed" });
+    tasks = mutateChecklist(tasks, { operation: "update", id: "arch-2", status: "completed" });
+    tasks = mutateChecklist(tasks, { operation: "archive", ids: ["arch-1", "arch-2"] });
+
+    // 2a: get_checklist omits archived tasks from list + reports archivedCount, while id lookup finds them.
+    const manager = {
+      readChecklist: vi.fn(() => tasks),
+      mutateChecklist: vi.fn(async (_agentId: string, input: unknown) => {
+        if (Array.isArray(input)) {
+          for (const mutation of input) tasks = mutateChecklist(tasks, mutation);
+        } else {
+          tasks = mutateChecklist(tasks, input as Parameters<typeof mutateChecklist>[1]);
+        }
+        return tasks;
+      }),
+    };
+    const [readTool, updateTool] = createChecklistTools(manager, "thread");
+    const listed = await readTool.handler({}, {});
+    expect(listed.structuredContent).toEqual({
+      tasks: [
+        expect.objectContaining({ id: "active-1" }),
+        expect.objectContaining({ id: "active-2" }),
+      ],
+      archivedCount: 2,
+    });
+    // List view omits lifecycle timestamps so agents do not pay for six extra fields per row.
+    const listedTasks = (listed.structuredContent as { tasks: Record<string, unknown>[] }).tasks;
+    for (const row of listedTasks) {
+      expect(row).not.toHaveProperty("createdAt");
+      expect(row).not.toHaveProperty("startedAt");
+      expect(row).not.toHaveProperty("updatedAt");
+      expect(row).not.toHaveProperty("completedAt");
+      expect(row).not.toHaveProperty("validatedAt");
+      expect(row).not.toHaveProperty("archivedAt");
+    }
+    const detail = await readTool.handler({ id: "arch-1" }, {});
+    expect(detail.structuredContent).toEqual({
+      task: expect.objectContaining({
+        id: "arch-1",
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+        completedAt: expect.any(String),
+        archivedAt: expect.any(String),
+      }),
+      blocks: [],
+    });
+
+    // 2a + 2c: update_checklist summary excludes archived from completed and reports archived;
+    // reorder accepts exact unarchived IDs and keeps archived tasks in their relative order after them.
+    const reordered = await updateTool.handler(
+      { mutation: { operation: "reorder", ids: ["active-2", "active-1"] } },
+      {},
+    );
+    expect(reordered.structuredContent).toEqual({
+      ids: ["active-2", "active-1"],
+      summary: { pending: 2, in_progress: 0, review: 0, blocked: 0, completed: 0, archived: 2 },
+    });
+    expect(tasks.map((t) => t.id)).toEqual(["active-2", "active-1", "arch-1", "arch-2"]);
+
+    // Batch reorder also returns only visible unarchived IDs and excludes archived from completed count.
+    const batchReordered = await updateTool.handler(
+      { mutations: [{ operation: "reorder", ids: ["active-1", "active-2"] }] },
+      {},
+    );
+    expect(batchReordered.structuredContent).toEqual({
+      tasks: [],
+      ids: ["active-1", "active-2"],
+      summary: { pending: 2, in_progress: 0, review: 0, blocked: 0, completed: 0, archived: 2 },
+    });
+
+    // Full-set reorder still works too, and mixing an archived ID into an active-length list fails.
+    tasks = mutateChecklist(tasks, {
+      operation: "reorder",
+      ids: ["active-2", "active-1", "arch-2", "arch-1"],
+    });
+    expect(tasks.map((t) => t.id)).toEqual(["active-2", "active-1", "arch-2", "arch-1"]);
+    expect(() =>
+      mutateChecklist(tasks, { operation: "reorder", ids: ["active-1", "arch-1"] }),
+    ).toThrow("Unknown Vorteo task arch-1");
+
+    // 2b: Active 500 cap counts ONLY unarchived tasks; archiving frees active slots.
+    const active500: AgentTaskItem[] = Array.from({ length: 500 }, (_, i) => ({
+      id: `a-${i}`,
+      text: `Task ${i}`,
+      source: "vorteo",
+      status: i === 0 ? "completed" : "pending",
+      completed: i === 0,
+    }));
+    expect(() =>
+      mutateChecklist(active500, { operation: "create", id: "a-500", text: "Overflow" }),
+    ).toThrow("at most 500 active tasks");
+
+    const afterArchiveOne = mutateChecklist(active500, { operation: "archive", ids: ["a-0"] });
+    const afterCreate501 = mutateChecklist(afterArchiveOne, {
+      operation: "create",
+      id: "a-500",
+      text: "Fits after archive",
+    });
+    expect(afterCreate501).toHaveLength(501);
+
+    // Restoring when active count is already 500 fails with limit error.
+    expect(() =>
+      mutateChecklist(afterCreate501, { operation: "archive", ids: ["a-0"], archived: false }),
+    ).toThrow("exceed the 500 active task limit");
+
+    // Separate archived cap (2000) fails cleanly without silently deleting anything.
+    const archived2000: AgentTaskItem[] = Array.from({ length: 2000 }, (_, i) => ({
+      id: `old-${i}`,
+      text: `Old ${i}`,
+      source: "vorteo",
+      status: "completed",
+      completed: true,
+      archivedAt: "2027-01-01T00:00:00.000Z",
+    }));
+    const withOneMoreDone: AgentTaskItem[] = [
+      ...archived2000,
+      { id: "extra", text: "Extra", source: "vorteo", status: "completed", completed: true },
+    ];
+    expect(() =>
+      mutateChecklist(withOneMoreDone, { operation: "archive", ids: ["extra"] }),
+    ).toThrow("at most 2000 archived tasks");
+    expect(withOneMoreDone).toHaveLength(2001);
+
+    // 2c: Reorder schema accepts full sets above 500 IDs (up to 2500).
+    const bigIds = Array.from({ length: 600 }, (_, i) => `id-${i}`);
+    expect(ChecklistMutationSchema.parse({ operation: "reorder", ids: bigIds }).operation).toBe(
+      "reorder",
+    );
+  });
+
+  it("allows check, edit, delete, and reorder on tasks known only from a summary snapshot", () => {
+    let full = mutateChecklist([], {
+      operation: "create",
+      id: "s-1",
+      text: "Summary task 1",
+      description: "Detailed acceptance criteria",
+      activeForm: "Building task 1",
+      metadata: { agentId: "worker-42" },
+      wakeCondition: { kind: "deadline", at: "2027-01-02T00:00:00Z" },
+      checks: [{ text: "Passes", done: true }],
+    });
+    full = mutateChecklist(full, {
+      operation: "create",
+      id: "s-2",
+      text: "Summary task 2",
+      description: "Second task criteria",
+    });
+    full = mutateChecklist(full, {
+      operation: "create",
+      id: "s-arch",
+      text: "Archived task",
+    });
+    full = mutateChecklist(full, { operation: "update", id: "s-arch", status: "completed" });
+    full = mutateChecklist(full, { operation: "archive", ids: ["s-arch"] });
+
+    // Simulate the summary task view the app holds before fetchAgent completes.
+    const summaryTask1: AgentTaskItem = {
+      id: full[0].id,
+      text: full[0].text,
+      completed: full[0].completed,
+      status: full[0].status,
+      source: full[0].source,
+      progress: full[0].progress,
+      checks: full[0].checks,
+      createdAt: full[0].createdAt,
+      updatedAt: full[0].updatedAt,
+      checksSummary: { passed: 1, total: 1 },
+      wakeConditionKind: "deadline",
+      linkedAgentId: "worker-42",
+    };
+
+    // Edit on a summary-only task succeeds without false conflict.
+    const edited = mutateChecklist(full, {
+      operation: "update",
+      id: "s-1",
+      text: "Summary task 1 edited",
+      expectedTask: summaryTask1,
+    });
+    expect(edited[0].text).toBe("Summary task 1 edited");
+
+    // Check (complete) on a summary-only task succeeds without false conflict.
+    const checked = mutateChecklist(full, {
+      operation: "update",
+      id: "s-1",
+      status: "completed",
+      expectedTask: summaryTask1,
+    });
+    expect(checked[0].completed).toBe(true);
+
+    // Delete on a summary-only task succeeds without false conflict.
+    const deleted = mutateChecklist(full, {
+      operation: "delete",
+      id: "s-1",
+      expectedTask: summaryTask1,
+    });
+    expect(deleted.map((t) => t.id)).toEqual(["s-2", "s-arch"]);
+
+    // Reorder using only the unarchived IDs present in the summary succeeds.
+    const reordered = mutateChecklist(full, {
+      operation: "reorder",
+      ids: ["s-2", "s-1"],
+    });
+    expect(reordered.map((t) => t.id)).toEqual(["s-2", "s-1", "s-arch"]);
   });
 });

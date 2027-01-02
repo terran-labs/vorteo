@@ -3,12 +3,11 @@ import {
   type AgentQuestion,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
-import { Check, Image as ImageIcon, Maximize2, Sparkles } from "lucide-react-native";
+import { Box, Check, Image as ImageIcon, Maximize2, Sparkles } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { Image, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ClipPlayer } from "@/components/clip-player";
-import { Model3dViewer } from "@/components/model-3d-viewer";
 import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
@@ -18,6 +17,7 @@ import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { optionFrozenMedia, questionMediaSource, questionMediaUrl } from "./media-gallery";
 
+const ThemedBox = withUnistyles(Box);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedSparkles = withUnistyles(Sparkles);
 const ThemedMaximize = withUnistyles(Maximize2);
@@ -95,26 +95,39 @@ function OptionTileVisual({
   onOpen: () => void;
   mediaTestID: string;
 }) {
-  if (primaryModel && httpBase) {
+  if (primaryModel) {
+    const unavailable = !httpBase;
     return (
-      <View style={styles.modelWrap}>
-        <Model3dViewer
-          compact
-          uri={questionMediaUrl(httpBase, primaryModel.id)}
-          label={primaryModel.caption || option.label}
-          testID={mediaTestID}
-        />
-        <PressHighlight
-          onPress={onOpen}
-          style={styles.modelExpandButton}
-          accessibilityRole="button"
-          accessibilityLabel={`Inspect ${option.label} 3D model full screen`}
-          testID={`${mediaTestID}-expand`}
-        >
+      <PressHighlight
+        onPress={onOpen}
+        style={[styles.picture, styles.modelPlaceholder]}
+        accessibilityRole="button"
+        accessibilityLabel={
+          unavailable
+            ? `${option.label} 3D model (direct connection required)`
+            : `Inspect ${option.label} 3D model full screen`
+        }
+        testID={mediaTestID}
+      >
+        <View style={styles.modelPlaceholderInner} pointerEvents="none">
+          <ThemedBox size={32} uniProps={mutedIcon} />
+          <Text style={styles.modelPlaceholderTitle}>
+            {unavailable ? "3D Model" : "Inspect 3D Model"}
+          </Text>
+          {primaryModel.caption ? (
+            <Text style={styles.modelPlaceholderCaption} numberOfLines={1}>
+              {primaryModel.caption}
+            </Text>
+          ) : null}
+          {unavailable ? (
+            <Text style={styles.modelPlaceholderCaption}>Direct connection needed</Text>
+          ) : null}
+        </View>
+        <View style={styles.modelExpandButton} pointerEvents="none">
           {visualCount > 1 ? <Text style={styles.expandCount}>{visualCount}</Text> : null}
           <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
-        </PressHighlight>
-      </View>
+        </View>
+      </PressHighlight>
     );
   }
   if (!picture) return null;
@@ -410,9 +423,23 @@ const styles = StyleSheet.create((theme) => ({
   },
   selectHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   clips: { width: "100%" },
-  modelWrap: {
-    position: "relative",
-    width: "100%",
+  modelPlaceholder: {
+    backgroundColor: theme.colors.surface1,
+  },
+  modelPlaceholderInner: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: theme.spacing[3],
+  },
+  modelPlaceholderTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  modelPlaceholderCaption: {
+    fontSize: 12,
+    color: theme.colors.foregroundMuted,
   },
   modelExpandButton: {
     position: "absolute",
@@ -421,9 +448,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    minWidth: 28,
-    height: 28,
-    paddingHorizontal: 7,
+    minWidth: 44,
+    height: 44,
+    paddingHorizontal: 10,
     borderRadius: theme.borderRadius.full,
     justifyContent: "center",
     backgroundColor: "rgba(0,0,0,0.6)",

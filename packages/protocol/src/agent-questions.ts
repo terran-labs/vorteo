@@ -107,9 +107,7 @@ export const QuestionOptionSchema = z.object({
     .array(QuestionMediaItemSchema)
     .max(12)
     .optional()
-    .describe(
-      "Optional images, audio clips, videos, or 3D models (.glb/.gltf) attached to this choice (pass absolute file paths in path).",
-    ),
+    .describe("Media files (images, audio, video, .glb/.gltf) as absolute paths."),
   // Added December 2026. Older apps ignore it and send the answer without words; the daemon's
   // COMPAT(agentQuestionNeedsNote) shim in questions/model.ts tells the agent.
   needsNote: z

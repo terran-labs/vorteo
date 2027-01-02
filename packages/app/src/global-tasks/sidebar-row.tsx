@@ -13,8 +13,8 @@ const calmIcon = <ThemedTasks uniProps={sidebarNavCalmIconProps} />;
 const selectedIcon = <ThemedTasks uniProps={sidebarNavSelectedIconProps} />;
 
 /**
- * Primary sidebar entry for `/tasks` (Global Tasks Command View). Replaces the default
- * Graphs slot while `daemon.graphRuns` is disabled, leaving v3 Graphs untouched if enabled.
+ * Primary sidebar entry for `/tasks` (Global Tasks Command View). Sits beside `Graphs`
+ * in the sidebar navigation grid; graph runs stay on and both rows show together.
  */
 export function SidebarTasksPageRow({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const selected = usePathname() === "/tasks";

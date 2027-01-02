@@ -8,9 +8,10 @@ import {
   ListChecks,
   Search,
 } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
-import { Text, View, useWindowDimensions } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -18,7 +19,6 @@ import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/s
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { collectGlobalOpenQuestions, collectThreadQuestions } from "@/open-questions/global-model";
-import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { CATEGORY_ALL_KEY, type TaskStageKind } from "@/task-checklist/monitor-model";
 import { QuotaNodeStrip } from "@/task-checklist/quota-node-strip";
@@ -30,6 +30,7 @@ import {
   GLOBAL_ALL_KEY,
   filterGlobalTaskRows,
   type GlobalProjectSummary,
+  type GlobalTaskRow,
   type GlobalTaskSourceScope,
   type GlobalTaskViewMode,
 } from "./model";
@@ -86,11 +87,14 @@ function ProjectPill({
   onSelect: (key: string) => void;
 }) {
   const press = useCallback(() => onSelect(projectKey), [onSelect, projectKey]);
+  const a11yState = useMemo(() => ({ selected }), [selected]);
   return (
     <PressHighlight
       onPress={press}
       style={[styles.projectPill, selected && styles.projectPillSelected]}
       accessibilityRole="button"
+      accessibilityLabel={`${label} (${count})`}
+      accessibilityState={a11yState}
       testID={`global-tasks-project-${projectKey}`}
     >
       <Text style={[styles.projectText, selected && styles.projectTextSelected]} numberOfLines={1}>
@@ -116,8 +120,9 @@ function GlobalTasksTopBar({
   onToggleNeedsEyes,
   showQuotaStrip,
   onToggleQuotaStrip,
-  readyCount,
-  onArchiveValidated,
+  archivableReadyCount,
+  bulkArchiving,
+  onRequestArchiveValidated,
   searchQuery,
   onSearchChange,
   compact,
@@ -135,8 +140,9 @@ function GlobalTasksTopBar({
   onToggleNeedsEyes: () => void;
   showQuotaStrip: boolean;
   onToggleQuotaStrip: () => void;
-  readyCount: number;
-  onArchiveValidated: () => void;
+  archivableReadyCount: number;
+  bulkArchiving: boolean;
+  onRequestArchiveValidated: () => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   compact: boolean;
@@ -160,6 +166,7 @@ function GlobalTasksTopBar({
             variant={needsEyesOnly ? "secondary" : "ghost"}
             leftIcon={Eye}
             onPress={onToggleNeedsEyes}
+            accessibilityLabel={`Needs my eyes (${needsEyesCount})`}
             testID="global-tasks-needs-eyes"
           >
             {compact ? String(needsEyesCount) : `Needs my eyes (${needsEyesCount})`}
@@ -169,6 +176,9 @@ function GlobalTasksTopBar({
             variant={sourceScope === "all" ? "secondary" : "ghost"}
             leftIcon={Layers}
             onPress={onToggleSourceScope}
+            accessibilityLabel={
+              sourceScope === "managed" ? "Task source: Managed" : "Task source: All sources"
+            }
             testID="global-tasks-source-scope"
           >
             {sourceScope === "managed" ? "Managed" : "All sources"}
@@ -178,19 +188,24 @@ function GlobalTasksTopBar({
             variant={showQuotaStrip ? "secondary" : "ghost"}
             leftIcon={Activity}
             onPress={onToggleQuotaStrip}
+            accessibilityLabel={showQuotaStrip ? "Hide quota and nodes" : "Show quota and nodes"}
             testID="global-tasks-quota-toggle"
           >
-            {compact ? "" : "Quota"}
+            {compact ? undefined : "Quota"}
           </Button>
-          {readyCount > 0 ? (
+          {archivableReadyCount > 0 ? (
             <Button
               size="sm"
               variant="secondary"
               leftIcon={Archive}
-              onPress={onArchiveValidated}
+              disabled={bulkArchiving}
+              onPress={onRequestArchiveValidated}
+              accessibilityLabel={`Archive validated tasks (${archivableReadyCount})`}
               testID="global-tasks-header-archive-validated"
             >
-              {compact ? String(readyCount) : `Archive validated (${readyCount})`}
+              {compact
+                ? String(archivableReadyCount)
+                : `Archive validated (${archivableReadyCount})`}
             </Button>
           ) : null}
         </View>
@@ -227,12 +242,212 @@ function GlobalTasksTopBar({
             initialValue={searchQuery}
             onChangeText={onSearchChange}
             placeholder="Filter tasks..."
+            accessibilityLabel="Filter tasks"
             style={styles.searchInput}
             testID="global-tasks-search"
           />
         </View>
       </View>
     </View>
+  );
+}
+
+function resolveEmptyStateMessage(hostsCount: number, isLoading: boolean, rowCount: number) {
+  if (hostsCount === 0) return "No host connected. Connect a Vorteo Host to view live tasks.";
+  if (isLoading && rowCount === 0) return "Loading tasks from connected hosts…";
+  return "No tasks match the current filters.";
+}
+
+function BulkArchiveConfirmModal({
+  count,
+  bulkArchiving,
+  onCancel,
+  onConfirm,
+}: {
+  count: number;
+  bulkArchiving: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const plural = count === 1 ? "" : "s";
+  const header = useMemo(
+    () => ({ title: `Archive ${count} validated task${plural}?` }),
+    [count, plural],
+  );
+  return (
+    <AdaptiveModalSheet
+      visible={count > 0}
+      onClose={onCancel}
+      header={header}
+      desktopMaxWidth={440}
+      testID="global-tasks-archive-confirm-modal"
+    >
+      <View style={styles.confirmBody}>
+        <Text style={styles.confirmCopy}>
+          {`Moves ${count} completed task${plural} into the collapsed Archived section. You can restore them anytime.`}
+        </Text>
+        <View style={styles.confirmActions}>
+          <Button size="sm" variant="ghost" onPress={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            leftIcon={Archive}
+            disabled={bulkArchiving}
+            onPress={onConfirm}
+            testID="global-tasks-archive-confirm-submit"
+          >
+            Archive validated
+          </Button>
+        </View>
+      </View>
+    </AdaptiveModalSheet>
+  );
+}
+
+function GlobalTasksBodyContent({
+  showEmptyShell,
+  hostsCount,
+  isLoading,
+  emptyStateMessage,
+  viewMode,
+  filteredRows,
+  categories,
+  stages,
+  providers,
+  selectedCategory,
+  selectedStage,
+  selectedProvider,
+  onSelectCategory,
+  onSelectStage,
+  onSelectProvider,
+  archivedOpen,
+  filteredArchivedCount,
+  archivedEntries,
+  archivedLoading,
+  archivedLoadingMore,
+  archivedHasMore,
+  archivedError,
+  onToggleArchived,
+  onLoadMoreArchived,
+  onSelectThread,
+  onArchiveOne,
+  onArchiveValidatedAll,
+  bulkArchiving,
+  onRestoreOne,
+  pendingKeys,
+  openQuestions,
+  sessions,
+  nowMs,
+  compact,
+  wide,
+}: {
+  showEmptyShell: boolean;
+  hostsCount: number;
+  isLoading: boolean;
+  emptyStateMessage: string;
+  viewMode: GlobalTaskViewMode;
+  filteredRows: readonly GlobalTaskRow[];
+  categories: ReturnType<typeof useGlobalTasks>["state"]["categories"];
+  stages: ReturnType<typeof useGlobalTasks>["state"]["stages"];
+  providers: ReturnType<typeof useGlobalTasks>["state"]["providers"];
+  selectedCategory: string;
+  selectedStage: TaskStageKind | "all";
+  selectedProvider: string;
+  onSelectCategory: (key: string) => void;
+  onSelectStage: (kind: TaskStageKind | "all") => void;
+  onSelectProvider: (key: string) => void;
+  archivedOpen: boolean;
+  filteredArchivedCount: number;
+  archivedEntries: readonly ArchivedTaskEntry[];
+  archivedLoading: boolean;
+  archivedLoadingMore: boolean;
+  archivedHasMore: boolean;
+  archivedError: string | null;
+  onToggleArchived: (open: boolean) => void;
+  onLoadMoreArchived: () => void;
+  onSelectThread: (serverId: string, agentId: string) => void;
+  onArchiveOne: (row: GlobalTaskRow) => void;
+  onArchiveValidatedAll: (rows: readonly GlobalTaskRow[]) => void;
+  bulkArchiving: boolean;
+  onRestoreOne: (entry: ArchivedTaskEntry) => void;
+  pendingKeys: ReadonlySet<string>;
+  openQuestions: ReturnType<typeof collectGlobalOpenQuestions>;
+  sessions: ReturnType<typeof useGlobalTasks>["sessions"];
+  nowMs: number;
+  compact: boolean;
+  wide: boolean;
+}) {
+  if (showEmptyShell) {
+    return (
+      <View
+        style={styles.fullEmptyState}
+        testID={hostsCount === 0 ? "global-tasks-no-host" : "global-tasks-loading"}
+      >
+        {isLoading && hostsCount > 0 ? <ActivityIndicator size="small" /> : null}
+        <Text style={styles.fullEmptyText}>{emptyStateMessage}</Text>
+      </View>
+    );
+  }
+  if (viewMode === "bridge") {
+    return (
+      <GlobalTasksBridgeView
+        rows={filteredRows}
+        categories={categories}
+        stages={stages}
+        providers={providers}
+        selectedCategory={selectedCategory}
+        selectedStage={selectedStage}
+        selectedProvider={selectedProvider}
+        onSelectCategory={onSelectCategory}
+        onSelectStage={onSelectStage}
+        onSelectProvider={onSelectProvider}
+        archivedOpen={archivedOpen}
+        archivedCount={filteredArchivedCount}
+        archivedEntries={archivedEntries}
+        archivedLoading={archivedLoading}
+        archivedLoadingMore={archivedLoadingMore}
+        archivedHasMore={archivedHasMore}
+        archivedError={archivedError}
+        onToggleArchived={onToggleArchived}
+        onLoadMoreArchived={onLoadMoreArchived}
+        onSelectThread={onSelectThread}
+        onArchiveOne={onArchiveOne}
+        onArchiveValidatedAll={onArchiveValidatedAll}
+        bulkArchiving={bulkArchiving}
+        onRestoreOne={onRestoreOne}
+        pendingKeys={pendingKeys}
+        openQuestions={openQuestions}
+        emptyMessage={emptyStateMessage}
+        compact={compact}
+        wide={wide}
+      />
+    );
+  }
+  if (viewMode === "wallboard") {
+    return (
+      <GlobalTasksWallboardView
+        rows={filteredRows}
+        pendingKeys={pendingKeys}
+        bulkArchiving={bulkArchiving}
+        onSelectThread={onSelectThread}
+        onArchiveOne={onArchiveOne}
+        onArchiveValidatedAll={onArchiveValidatedAll}
+      />
+    );
+  }
+  return (
+    <GlobalTasksGanttView
+      rows={filteredRows}
+      sessions={sessions}
+      categories={categories}
+      selectedCategory={selectedCategory}
+      onSelectCategory={onSelectCategory}
+      nowMs={nowMs}
+      compact={compact}
+      onSelectThread={onSelectThread}
+    />
   );
 }
 
@@ -255,25 +470,62 @@ export function GlobalTasksScreen() {
   const [needsEyesOnly, setNeedsEyesOnly] = useState(false);
   const [showQuotaStrip, setShowQuotaStrip] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [pendingBulkRows, setPendingBulkRows] = useState<readonly GlobalTaskRow[] | null>(null);
 
-  const { state, sessions, nowMs, primaryServerId } = useGlobalTasks(sourceScope);
-  const { pendingKeys, archiveOne, restoreOne, archiveValidatedBatch } = useGlobalTaskActions();
-  const archivedLoader = useArchivedTasksLoader(state.archivedSources);
+  const { state, sessions, nowMs, primaryServerId, hostsCount, isLoading } =
+    useGlobalTasks(sourceScope);
+  const { pendingKeys, bulkArchiving, archiveOne, restoreOne, archiveValidatedBatch } =
+    useGlobalTaskActions();
 
-  const rawSessions = useSessionStore((store) => store.sessions);
+  // Filter archived sources & count by the selected project so Bridge matches active filters.
+  const filteredArchivedSources = useMemo(
+    () =>
+      selectedProject === GLOBAL_ALL_KEY
+        ? state.archivedSources
+        : state.archivedSources.filter((src) => src.projectKey === selectedProject),
+    [selectedProject, state.archivedSources],
+  );
+  const filteredArchivedCount = useMemo(
+    () => filteredArchivedSources.reduce((sum, src) => sum + src.archivedCount, 0),
+    [filteredArchivedSources],
+  );
+  const {
+    entries: archivedEntries,
+    loading: archivedLoading,
+    loadingMore: archivedLoadingMore,
+    hasMore: archivedHasMore,
+    errorSummary: archivedError,
+    sourcesSignature: archivedSignature,
+    loadArchived,
+    loadMoreArchived,
+    removeEntry: removeArchivedEntry,
+  } = useArchivedTasksLoader(filteredArchivedSources);
+
+  // Refresh archived tasks whenever the accordion is open and the underlying counts change.
+  useEffect(() => {
+    if (!archivedOpen) return;
+    void archivedSignature;
+    void loadArchived();
+  }, [archivedOpen, archivedSignature, loadArchived]);
+
+  // Derived from the same reference-stable session slices so streaming text never triggers updates.
   const openQuestions = useMemo(() => {
-    const hostInputs = sessions.map((session) => {
-      const live = rawSessions[session.serverId];
-      return {
-        serverId: session.serverId,
-        hostLabel: session.hostLabel,
-        agents: live?.agents.values() ?? [],
-        workspaces: live?.workspaces ?? new Map(),
-        pendingArchive: EMPTY_PENDING_ARCHIVE,
-      };
-    });
+    const hostInputs = sessions.map((session) => ({
+      serverId: session.serverId,
+      hostLabel: session.hostLabel,
+      agents: session.agents.values(),
+      workspaces: session.workspaces as ReadonlyMap<
+        string,
+        Pick<
+          import("@/stores/session-store").WorkspaceDescriptor,
+          "name" | "title" | "projectDisplayName" | "projectCustomName"
+        >
+      >,
+      pendingArchive: EMPTY_PENDING_ARCHIVE,
+    }));
     return collectGlobalOpenQuestions(collectThreadQuestions(hostInputs));
-  }, [rawSessions, sessions]);
+  }, [sessions]);
 
   const filteredRows = useMemo(
     () =>
@@ -298,6 +550,14 @@ export function GlobalTasksScreen() {
     ],
   );
 
+  const archivableReadyRows = useMemo(
+    () =>
+      filteredRows.filter(
+        (row) => row.readyToValidate && row.supportsArchive && Boolean(row.task.id),
+      ),
+    [filteredRows],
+  );
+
   const handleSelectThread = useCallback((serverId: string, agentId: string) => {
     navigateToAgent({ serverId, agentId });
   }, []);
@@ -307,24 +567,33 @@ export function GlobalTasksScreen() {
   );
   const toggleNeedsEyes = useCallback(() => setNeedsEyesOnly((v) => !v), []);
   const toggleQuotaStrip = useCallback(() => setShowQuotaStrip((v) => !v), []);
-  const handleArchiveFilteredValidated = useCallback(
-    () => archiveValidatedBatch(filteredRows),
-    [archiveValidatedBatch, filteredRows],
+  const handleRequestArchiveRows = useCallback((rowsToArchive: readonly GlobalTaskRow[]) => {
+    const eligible = rowsToArchive.filter(
+      (row) => row.readyToValidate && row.supportsArchive && Boolean(row.task.id),
+    );
+    if (eligible.length > 0) setPendingBulkRows(eligible);
+  }, []);
+  const handleRequestHeaderArchive = useCallback(
+    () => handleRequestArchiveRows(archivableReadyRows),
+    [archivableReadyRows, handleRequestArchiveRows],
   );
-  const handleExpandArchived = useCallback(() => {
-    if (!archivedLoader.loadedOnce && !archivedLoader.loading) {
-      void archivedLoader.loadArchived();
+  const handleCancelBulkArchive = useCallback(() => setPendingBulkRows(null), []);
+  const handleConfirmBulkArchive = useCallback(() => {
+    const target = pendingBulkRows;
+    setPendingBulkRows(null);
+    if (target && target.length > 0) {
+      void archiveValidatedBatch(target);
     }
-  }, [archivedLoader]);
+  }, [archiveValidatedBatch, pendingBulkRows]);
   const handleRestoreOne = useCallback(
-    (entry: ArchivedTaskEntry) => restoreOne(entry, archivedLoader.removeEntry),
-    [archivedLoader.removeEntry, restoreOne],
+    (entry: ArchivedTaskEntry) => restoreOne(entry, removeArchivedEntry),
+    [removeArchivedEntry, restoreOne],
   );
 
-  const filteredReadyCount = useMemo(
-    () => filteredRows.filter((row) => row.readyToValidate).length,
-    [filteredRows],
-  );
+  const emptyStateMessage = resolveEmptyStateMessage(hostsCount, isLoading, state.rows.length);
+  const showEmptyShell = hostsCount === 0 || (isLoading && state.rows.length === 0);
+  const showTopWire = viewMode !== "wallboard" && state.wireEvents.length > 0;
+  const showBottomWire = viewMode === "wallboard" && state.wireEvents.length > 0;
 
   return (
     <View style={styles.page} testID="global-tasks-screen">
@@ -342,8 +611,9 @@ export function GlobalTasksScreen() {
         onToggleNeedsEyes={toggleNeedsEyes}
         showQuotaStrip={showQuotaStrip}
         onToggleQuotaStrip={toggleQuotaStrip}
-        readyCount={filteredReadyCount}
-        onArchiveValidated={handleArchiveFilteredValidated}
+        archivableReadyCount={archivableReadyRows.length}
+        bulkArchiving={bulkArchiving}
+        onRequestArchiveValidated={handleRequestHeaderArchive}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         compact={compact}
@@ -351,7 +621,7 @@ export function GlobalTasksScreen() {
 
       {showQuotaStrip && primaryServerId ? <QuotaNodeStrip serverId={primaryServerId} /> : null}
 
-      {viewMode !== "wallboard" ? (
+      {showTopWire ? (
         <FactoryWireTicker
           events={state.wireEvents}
           onSelectThread={handleSelectThread}
@@ -360,64 +630,59 @@ export function GlobalTasksScreen() {
       ) : null}
 
       <View style={styles.body}>
-        {viewMode === "bridge" ? (
-          <GlobalTasksBridgeView
-            rows={filteredRows}
-            categories={state.categories}
-            stages={state.stages}
-            providers={state.providers}
-            selectedCategory={selectedCategory}
-            selectedStage={selectedStage}
-            selectedProvider={selectedProvider}
-            onSelectCategory={setSelectedCategory}
-            onSelectStage={setSelectedStage}
-            onSelectProvider={setSelectedProvider}
-            archivedCount={state.archivedCount}
-            archivedEntries={archivedLoader.entries}
-            archivedLoading={archivedLoader.loading}
-            onExpandArchived={handleExpandArchived}
-            onSelectThread={handleSelectThread}
-            onArchiveOne={archiveOne}
-            onArchiveValidatedAll={archiveValidatedBatch}
-            onRestoreOne={handleRestoreOne}
-            pendingKeys={pendingKeys}
-            openQuestions={openQuestions}
-            compact={compact}
-            wide={wide}
-          />
-        ) : null}
-
-        {viewMode === "wallboard" ? (
-          <GlobalTasksWallboardView
-            rows={filteredRows}
-            pendingKeys={pendingKeys}
-            onSelectThread={handleSelectThread}
-            onArchiveOne={archiveOne}
-            onArchiveValidatedAll={archiveValidatedBatch}
-          />
-        ) : null}
-
-        {viewMode === "gantt" ? (
-          <GlobalTasksGanttView
-            rows={filteredRows}
-            sessions={sessions}
-            categories={state.categories}
-            selectedCategory={selectedCategory}
-            onSelectCategory={setSelectedCategory}
-            nowMs={nowMs}
-            compact={compact}
-            onSelectThread={handleSelectThread}
-          />
-        ) : null}
+        <GlobalTasksBodyContent
+          showEmptyShell={showEmptyShell}
+          hostsCount={hostsCount}
+          isLoading={isLoading}
+          emptyStateMessage={emptyStateMessage}
+          viewMode={viewMode}
+          filteredRows={filteredRows}
+          categories={state.categories}
+          stages={state.stages}
+          providers={state.providers}
+          selectedCategory={selectedCategory}
+          selectedStage={selectedStage}
+          selectedProvider={selectedProvider}
+          onSelectCategory={setSelectedCategory}
+          onSelectStage={setSelectedStage}
+          onSelectProvider={setSelectedProvider}
+          archivedOpen={archivedOpen}
+          filteredArchivedCount={filteredArchivedCount}
+          archivedEntries={archivedEntries}
+          archivedLoading={archivedLoading}
+          archivedLoadingMore={archivedLoadingMore}
+          archivedHasMore={archivedHasMore}
+          archivedError={archivedError}
+          onToggleArchived={setArchivedOpen}
+          onLoadMoreArchived={loadMoreArchived}
+          onSelectThread={handleSelectThread}
+          onArchiveOne={archiveOne}
+          onArchiveValidatedAll={handleRequestArchiveRows}
+          bulkArchiving={bulkArchiving}
+          onRestoreOne={handleRestoreOne}
+          pendingKeys={pendingKeys}
+          openQuestions={openQuestions}
+          sessions={sessions}
+          nowMs={nowMs}
+          compact={compact}
+          wide={wide}
+        />
       </View>
 
-      {viewMode === "wallboard" ? (
+      {showBottomWire ? (
         <FactoryWireTicker
           events={state.wireEvents}
           onSelectThread={handleSelectThread}
           position="bottom"
         />
       ) : null}
+
+      <BulkArchiveConfirmModal
+        count={pendingBulkRows?.length ?? 0}
+        bulkArchiving={bulkArchiving}
+        onCancel={handleCancelBulkArchive}
+        onConfirm={handleConfirmBulkArchive}
+      />
     </View>
   );
 }
@@ -425,11 +690,12 @@ export function GlobalTasksScreen() {
 const styles = StyleSheet.create((theme) => ({
   page: {
     flex: 1,
+    minHeight: 0,
     backgroundColor: theme.colors.surface0,
   },
   header: {
     paddingHorizontal: theme.spacing[3],
-    paddingTop: theme.spacing[2],
+    paddingTop: theme.spacing[3],
     paddingBottom: theme.spacing[2],
     gap: theme.spacing[2],
     borderBottomWidth: theme.borderWidth[1],
@@ -438,40 +704,39 @@ const styles = StyleSheet.create((theme) => ({
   },
   headerRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
     gap: theme.spacing[2],
   },
   title: {
     fontSize: theme.fontSize.lg,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.bold,
     color: theme.colors.foreground,
   },
   headerActions: {
     flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
+    flexWrap: "wrap",
     gap: theme.spacing[1.5],
   },
   filterBar: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
     flexWrap: "wrap",
+    gap: theme.spacing[2],
   },
   projectStrip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1.5],
+    gap: 6,
   },
   projectPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface2,
   },
@@ -479,42 +744,71 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.accentSubtle,
   },
   projectText: {
-    fontSize: theme.fontSize.sm,
+    fontSize: 12,
     color: theme.colors.foregroundMuted,
+    maxWidth: 160,
   },
   projectTextSelected: {
     color: theme.colors.accent,
     fontWeight: theme.fontWeight.semibold,
-  },
-  systemBadge: {
-    fontSize: 9,
-    fontWeight: theme.fontWeight.bold,
-    color: theme.colors.accent,
-    letterSpacing: 0.4,
   },
   projectCount: {
     fontSize: 11,
     color: theme.colors.foregroundExtraMuted,
     fontVariant: ["tabular-nums"],
   },
+  systemBadge: {
+    fontSize: 9,
+    fontWeight: theme.fontWeight.bold,
+    color: theme.colors.accent,
+  },
   searchWrap: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    paddingHorizontal: theme.spacing[2],
-    height: 30,
-    minWidth: 180,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
+    minWidth: 160,
+    flexShrink: 1,
+    maxWidth: "100%",
   },
   searchInput: {
     flex: 1,
-    fontSize: theme.fontSize.sm,
+    minWidth: 0,
+    fontSize: 12,
     color: theme.colors.foreground,
     paddingVertical: 0,
   },
   body: {
     flex: 1,
     minHeight: 0,
+  },
+  fullEmptyState: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[2],
+    padding: theme.spacing[6],
+  },
+  fullEmptyText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    textAlign: "center",
+  },
+  confirmBody: {
+    padding: theme.spacing[4],
+    gap: theme.spacing[4],
+  },
+  confirmCopy: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    lineHeight: 20,
+  },
+  confirmActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
   },
 }));

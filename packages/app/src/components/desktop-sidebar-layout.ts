@@ -17,6 +17,7 @@ const APP_CHROME_PAGES: ReadonlySet<string> = new Set([
   "/sessions",
   "/schedules",
   "/questions",
+  "/tasks",
   "/build-queue",
   "/dashboard",
   "/usage",

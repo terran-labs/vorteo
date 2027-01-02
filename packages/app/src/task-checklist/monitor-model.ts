@@ -9,6 +9,7 @@ export const DRIFT_IDLE_GRACE_MS = 2 * 60_000;
 export type IdleSeverity = "normal" | "amber" | "red";
 
 export type TaskStageKind =
+  | "queued"
   | "coding"
   | "nexus_queued"
   | "nexus_running"
@@ -122,6 +123,7 @@ export interface PipelineColumn {
 }
 
 const STAGE_DESCRIPTORS: Record<TaskStageKind, TaskStageDescriptor> = {
+  queued: { kind: "queued", label: "Queued", variant: "muted" },
   coding: { kind: "coding", label: "Coding", variant: "muted" },
   nexus_queued: { kind: "nexus_queued", label: "Nexus Queued", variant: "warning" },
   nexus_running: { kind: "nexus_running", label: "Nexus Running", variant: "muted" },
