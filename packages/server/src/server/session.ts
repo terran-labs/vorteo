@@ -9647,10 +9647,25 @@ export class Session {
         : "agent.checklist.mutate.response";
     try {
       if (msg.type === "agent.checklist.get.request") {
-        const tasks = await this.readControlChecklist(msg.agentId);
+        const allTasks = await this.readControlChecklist(msg.agentId);
+        const filtered = filterChecklistForGet(allTasks, msg.filter);
+        const total = filtered.length;
+        const offset = msg.offset ?? 0;
+        const limit = msg.limit;
+        const tasks =
+          limit !== undefined ? filtered.slice(offset, offset + limit) : filtered.slice(offset);
+        const hasMore = offset + tasks.length < total;
         this.emit({
           type,
-          payload: { agentId: msg.agentId, requestId: msg.requestId, tasks, error: null },
+          payload: {
+            agentId: msg.agentId,
+            requestId: msg.requestId,
+            tasks,
+            ...(msg.filter !== undefined || msg.offset !== undefined || msg.limit !== undefined
+              ? { total, hasMore }
+              : {}),
+            error: null,
+          },
         });
         return;
       }
@@ -9734,6 +9749,32 @@ export class Session {
     };
   }
 
+  private projectPreviewsGalleryForClient(
+    gallery: Awaited<ReturnType<NonNullable<AgentManager["previews"]>["galleryFor"]>>,
+    source?: object,
+  ) {
+    // COMPAT(previewModels): older clients reject kind "model" in strict PreviewKindSchema.
+    const supportsModels = source
+      ? this.supportsForSource(CLIENT_CAPS.previewModels, source)
+      : this.supports(CLIENT_CAPS.previewModels);
+    if (supportsModels || !gallery.versions.some((version) => version.kind === "model")) {
+      return gallery;
+    }
+    const versions = gallery.versions.filter((version) => version.kind !== "model");
+    const visible = new Set(versions.map((version) => version.id));
+    return {
+      revision: gallery.revision,
+      versions,
+      variantSets: gallery.variantSets
+        .filter((set) => set.versionIds.some((id) => visible.has(id)))
+        .map((set) =>
+          Object.assign({}, set, {
+            versionIds: set.versionIds.filter((id) => visible.has(id)),
+          }),
+        ),
+    };
+  }
+
   private async handlePreviewsRequest(
     msg: Extract<
       SessionInboundMessage,
@@ -9759,7 +9800,7 @@ export class Session {
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
-            gallery,
+            gallery: this.projectPreviewsGalleryForClient(gallery, source),
             ...brokerSnapshot,
             error: null,
           },
@@ -9780,7 +9821,11 @@ export class Session {
         const { gallery } = await previews.actGlobal(msg.action);
         this.emit({
           type: "previews.action.response",
-          payload: { requestId: msg.requestId, gallery, error: null },
+          payload: {
+            requestId: msg.requestId,
+            gallery: this.projectPreviewsGalleryForClient(gallery, source),
+            error: null,
+          },
         });
         return;
       }
@@ -9790,7 +9835,12 @@ export class Session {
       });
       this.emit({
         type: "previews.action.response",
-        payload: { requestId: msg.requestId, gallery, ...(ticket ? { ticket } : {}), error: null },
+        payload: {
+          requestId: msg.requestId,
+          gallery: this.projectPreviewsGalleryForClient(gallery, source),
+          ...(ticket ? { ticket } : {}),
+          error: null,
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "The preview request failed.";
@@ -15650,6 +15700,20 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
     hasAny = true;
   }
   return hasAny ? out : null;
+}
+
+function filterChecklistForGet(
+  tasks: import("@getpaseo/protocol/agent-types").AgentTaskItem[],
+  filter: import("@getpaseo/protocol/task-checklist").ChecklistGetFilter | undefined,
+): import("@getpaseo/protocol/agent-types").AgentTaskItem[] {
+  if (!filter || filter === "all") return tasks;
+  if (filter === "archived") return tasks.filter((task) => Boolean(task.archivedAt));
+  if (filter === "completed") {
+    return tasks.filter(
+      (task) => !task.archivedAt && (task.completed || task.status === "completed"),
+    );
+  }
+  return tasks.filter((task) => !task.archivedAt && !task.completed && task.status !== "completed");
 }
 
 export { resolveThreadExecutionNodeBinding };

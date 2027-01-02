@@ -25,12 +25,24 @@ function partialCredit(task: TodoEntry): number {
   return Math.min(1, Math.max(0, progress / 100));
 }
 
-export function checklistProgress(tasks: readonly TodoEntry[]): ChecklistProgress {
-  let completed = 0;
+export interface TaskHistoryCounts {
+  completed: number;
+  archived: number;
+}
+
+export function checklistProgress(
+  tasks: readonly TodoEntry[],
+  historyCounts?: TaskHistoryCounts,
+): ChecklistProgress {
+  let completed = historyCounts?.completed ?? 0;
   let active = 0;
   let blocked = 0;
   let partial = 0;
+  let total = completed;
   for (const task of tasks) {
+    // Non-destructively archived tasks stay out of active progress counts and sidebar flowers.
+    if (task.archivedAt) continue;
+    total++;
     if (isCompleted(task)) {
       completed++;
       continue;
@@ -39,7 +51,7 @@ export function checklistProgress(tasks: readonly TodoEntry[]): ChecklistProgres
     else if (task.status === "blocked") blocked++;
     partial += partialCredit(task);
   }
-  return { completed, active, blocked, total: tasks.length, credit: completed + partial };
+  return { completed, active, blocked, total, credit: completed + partial };
 }
 
 /** Whole-number percentage of the checklist's credit. */
@@ -49,7 +61,9 @@ export function checklistPercent({ credit, total }: ChecklistProgress): number {
 
 /** Sum items, not thread percentages. Task IDs belong to their own thread. */
 export function workspaceChecklistProgress(
-  agents: Iterable<Pick<Agent, "id" | "workspaceId" | "archivedAt" | "tasks">>,
+  agents: Iterable<
+    Pick<Agent, "id" | "workspaceId" | "archivedAt" | "tasks" | "taskHistoryCounts">
+  >,
   workspaceId: string,
   pendingArchive: ReadonlySet<string>,
 ): ChecklistProgress {
@@ -58,7 +72,7 @@ export function workspaceChecklistProgress(
     if (agent.workspaceId !== workspaceId || agent.archivedAt || pendingArchive.has(agent.id)) {
       continue;
     }
-    const thread = checklistProgress(agent.tasks ?? []);
+    const thread = checklistProgress(agent.tasks ?? [], agent.taskHistoryCounts);
     progress.completed += thread.completed;
     progress.total += thread.total;
     progress.active += thread.active;

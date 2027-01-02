@@ -3801,6 +3801,10 @@ export class VoiceAssistantWebSocketServer {
         scheduleEvents: true,
         checklistReviewStatus: true,
         checklistProgress: true,
+        // COMPAT(checklistValidation): added 2027-01-01; retain until the client floor includes it.
+        checklistValidation: true,
+        // COMPAT(globalTasksProjection): added 2027-01-01; lean summary tasks and paginated history RPC.
+        globalTasksProjection: true,
         agentJournal: true,
         // COMPAT(agentReplyModel): added in Vorteo 2026-12; retain until the client floor includes it,
         // revisit after 2027-06-05.
@@ -3841,6 +3845,10 @@ export class VoiceAssistantWebSocketServer {
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(artifactsArchive): added 2027-01-01; retain until the client floor includes it.
+        artifactsArchive: this.agentManager.previews !== null,
+        // COMPAT(previewModels): added 2027-01-01; retain until the client floor includes it.
+        previewModels: this.agentManager.previews !== null,
         // COMPAT(previewsChangedEvents): added December 2026; retain until the client floor includes it.
         previewsChangedEvents: this.agentManager.previews !== null,
         // COMPAT(providerUsageChangedEvents): added 2026-12-24; retain until the client floor includes it.

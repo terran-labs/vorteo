@@ -40,6 +40,12 @@ export function useArtifactsV2Supported(serverId: string): boolean {
   );
 }
 
+export function useArtifactsArchiveSupported(serverId: string): boolean {
+  return useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.artifactsArchive === true,
+  );
+}
+
 /**
  * The daemon's HTTP origin for thumbnails, snapshots and pairing. Only a direct TCP connection
  * has one; relay and local socket connections return null and the card shows placeholders.

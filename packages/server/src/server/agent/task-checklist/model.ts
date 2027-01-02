@@ -74,7 +74,12 @@ export function batchChecklistError(
   // Creates may carry an ID the agent never chose, so name them by their text.
   let target = "";
   if (mutation.operation === "create") target = ` "${mutation.text}"`;
-  else if (mutation.operation !== "reorder") target = ` ${mutation.id}`;
+  else if (
+    mutation.operation !== "reorder" &&
+    mutation.operation !== "validate" &&
+    mutation.operation !== "archive"
+  )
+    target = ` ${mutation.id}`;
   return new ChecklistError(
     error.code,
     `Mutation ${index + 1} of ${batch.length} (${mutation.operation}${target}) failed, so none were applied: ${error.message}`,

@@ -11,7 +11,14 @@ import { useReportActionError } from "@/hooks/use-action-error";
 import { formatTimeAgo } from "@/utils/time";
 import { canFullscreen, enterFullscreen } from "./fullscreen";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
-import { annotationLocation, thumbnailUrl, snapshotUrl, type PreviewLineage } from "./model";
+import { Model3dViewer } from "@/components/model-3d-viewer";
+import {
+  annotationLocation,
+  modelSnapshotUrl,
+  thumbnailUrl,
+  snapshotUrl,
+  type PreviewLineage,
+} from "./model";
 import { LivePreviewStatus, useLivePreview } from "./live-preview";
 import { kindLabel, PreviewThumb, StarRating } from "./parts";
 import { SNAPSHOT_FRAME_AVAILABLE, SnapshotFrame } from "./snapshot-frame";
@@ -393,6 +400,17 @@ function PreviewStage({
   httpBase: string | null;
   edgeToEdge?: boolean;
 }) {
+  if (version.kind === "model" && httpBase) {
+    return (
+      <View style={edgeToEdge ? styles.page : styles.stage}>
+        <Model3dViewer
+          uri={modelSnapshotUrl(httpBase, version)}
+          label={`${version.title}, version ${version.number}`}
+          testID={`preview-model-${version.id}`}
+        />
+      </View>
+    );
+  }
   if (version.kind !== "url" && SNAPSHOT_FRAME_AVAILABLE && httpBase) {
     return (
       <View style={edgeToEdge ? styles.page : styles.stage}>

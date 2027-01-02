@@ -1,4 +1,5 @@
 import { SidebarBuildQueuePageRow } from "@/build-queue/sidebar-row";
+import { SidebarTasksPageRow } from "@/global-tasks/sidebar-row";
 import { SidebarGraphsPageRow } from "@/graph-flows/sidebar-row";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
@@ -129,11 +130,15 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
   const hasSchedules = pages.includes("schedules");
   const hasHistory = pages.includes("history");
   const links = docked ? (
-    pageLinks
+    <>
+      {pageLinks}
+      <SidebarTasksPageRow onBeforeNavigate={onBeforeNavigate} />
+    </>
   ) : (
     <SidebarPageGrid>
       {hasDashboard ? <DashboardSidebarRow onBeforeNavigate={onBeforeNavigate} /> : null}
       <CollapsedGridCards kinds={QUESTIONS_GRID_KINDS} />
+      <SidebarTasksPageRow onBeforeNavigate={onBeforeNavigate} />
       <SidebarGraphsPageRow onBeforeNavigate={onBeforeNavigate} />
       {hasSchedules ? <SchedulesPageRow onBeforeNavigate={onBeforeNavigate} /> : null}
       {hasHistory ? <HistoryPageRow onBeforeNavigate={onBeforeNavigate} /> : null}

@@ -46,6 +46,8 @@ export const AgentTaskItemSchema = z.object({
   activeForm: z.string().optional(),
   description: z.string().optional(),
   owner: z.string().optional(),
+  // COMPAT(checklistMonitorTimestamps): added 2027-01-01; older apps ignore optional fields.
+  category: z.string().optional(),
   blockedBy: z.array(z.string()).optional(),
   metadata: z.record(z.string(), JsonWireValueSchema).optional(),
   source: z.enum(["vorteo", "provider"]).optional(),
@@ -53,6 +55,22 @@ export const AgentTaskItemSchema = z.object({
   // COMPAT(checklistProgress): added October 2026; older apps ignore both fields.
   progress: z.number().optional(),
   checks: z.array(AgentTaskCheckSchema).optional(),
+  // COMPAT(checklistMonitorTimestamps): added 2027-01-01; older apps ignore these optional fields.
+  createdAt: z.string().optional(),
+  startedAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  validatedAt: z.string().optional(),
+  archivedAt: z.string().optional(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; compact directory summary fields; older apps ignore them.
+  checksSummary: z
+    .object({
+      passed: z.number().int().nonnegative(),
+      total: z.number().int().nonnegative(),
+    })
+    .optional(),
+  wakeConditionKind: z.string().max(64).optional(),
+  linkedAgentId: z.string().max(128).optional(),
 });
 
 const TaskFields = {
@@ -61,6 +79,7 @@ const TaskFields = {
   description: z.string().max(20000).optional(),
   activeForm: z.string().max(1000).optional(),
   owner: z.string().max(200).optional(),
+  category: z.string().max(120).nullable().optional(),
   blockedBy: z.array(z.string().min(1)).max(500).optional(),
   metadata: z.record(z.string(), JsonWireValueSchema).optional(),
   /** An estimate from 0 to 100, or null to stop tracking progress. Ignored when checks exist. */
@@ -98,15 +117,36 @@ export const ChecklistMutationSchema = z.discriminatedUnion("operation", [
       expectedTask: AgentTaskItemSchema.optional(),
     })
     .strict(),
-  z.object({ operation: z.literal("reorder"), ids: z.array(z.string()).max(500) }).strict(),
+  z.object({ operation: z.literal("reorder"), ids: z.array(z.string()).max(2500) }).strict(),
+  z
+    .object({
+      operation: z.literal("validate"),
+      ids: z.array(z.string().min(1)).min(1).max(500),
+      validated: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("archive"),
+      ids: z.array(z.string().min(1)).min(1).max(500),
+      archived: z.boolean().optional(),
+    })
+    .strict(),
 ]);
 
 export type ChecklistMutation = z.infer<typeof ChecklistMutationSchema>;
+
+export const ChecklistGetFilterSchema = z.enum(["all", "active", "completed", "archived"]);
+export type ChecklistGetFilter = z.infer<typeof ChecklistGetFilterSchema>;
 
 export const ChecklistGetRequestSchema = z.object({
   type: z.literal("agent.checklist.get.request"),
   agentId: z.string(),
   requestId: z.string(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; optional pagination and filtering for archived/historical tasks.
+  filter: ChecklistGetFilterSchema.optional(),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(500).optional(),
 });
 export const ChecklistMutateRequestSchema = z.object({
   type: z.literal("agent.checklist.mutate.request"),
@@ -118,6 +158,9 @@ const ChecklistResultSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   tasks: z.array(AgentTaskItemSchema).nullable(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; present when paginated get requests filter tasks.
+  total: z.number().int().nonnegative().optional(),
+  hasMore: z.boolean().optional(),
   error: z.string().nullable(),
 });
 export const ChecklistGetResponseSchema = z.object({

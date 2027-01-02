@@ -207,9 +207,13 @@ for (const width of [1400, 390]) {
         "Unread journal entry",
       );
 
-      await card.getByTestId("journal-clear").click();
-      await expect(card).toContainText("Journal cleared on this device");
+      await card.getByTestId("journal-archive").click();
+      await expect(card).toContainText("All journal entries are archived below.");
       await expect(card.getByLabel("0 journal entries", { exact: true })).toHaveCount(0);
+      const archivedFold = card.getByTestId("journal-archived-fold");
+      await expect(archivedFold).toContainText("Archived (13)");
+      await archivedFold.click();
+      await expect(card.getByTestId(`journal-entry-${appended}`)).toBeVisible();
       await card.getByTestId("journal-show-history").click();
       await expect(status(11)).toHaveAttribute("aria-label", "Seen journal entry");
       await expect(status(5)).toHaveAttribute("aria-label", "Unread journal entry");
@@ -491,25 +495,29 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     for (const width of [1400, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await revealSupportingCards(page, width);
-      await stack.getByTestId("journal-clear").click();
+      await stack.getByTestId("journal-archive").click();
       await expect(entries).toHaveCount(0);
       await expect(
-        stack.getByText("Journal cleared on this device. New entries will appear here."),
+        stack.getByText("All journal entries are archived below. New entries will appear here."),
       ).toBeVisible();
       await page.reload();
       await revealSupportingCards(page, width);
-      // A cold phone reload can render the card before its stored clear marker is loaded.
+      // A cold phone reload can render the card before its stored archive marker is loaded.
       await expect(
         stack.getByTestId("agent-journal-card-header").getByRole("button", {
-          name: /^(Clear journal|Show history)$/,
+          name: /^(Archive journal|Restore archived journal)$/,
         }),
       ).toBeEnabled({ timeout: 30_000 });
-      await expect(stack.getByTestId("journal-show-history")).toBeVisible();
+      const archivedFold = stack.getByTestId("journal-archived-fold");
+      await expect(archivedFold).toContainText("Archived (2)");
       await expect(entries).toHaveCount(0);
+      await archivedFold.click();
+      await expect(entries).toHaveCount(2);
       await stack.getByTestId("journal-show-history").click();
+      await expect(archivedFold).toHaveCount(0);
       await expect(entries).toHaveCount(2);
     }
-    await stack.getByTestId("journal-clear").click();
+    await stack.getByTestId("journal-archive").click();
     await expect(entries).toHaveCount(0);
     expect(
       (
@@ -517,13 +525,14 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
           name: "append_journal",
           arguments: {
             entryId: "33333333-3333-4333-8333-333333333333",
-            text: "New entry after clearing the card.",
+            text: "New entry after archiving the card.",
           },
         })
       ).isError,
     ).not.toBe(true);
     await expect(entries).toHaveCount(1);
-    await expect(entries.first()).toContainText("New entry after clearing the card.");
+    await expect(entries.first()).toContainText("New entry after archiving the card.");
+    await stack.getByTestId("journal-archived-fold").click();
     await stack.getByTestId("journal-show-history").click();
     await expect(entries).toHaveCount(3);
     await page.setViewportSize({ width: 1400, height: 900 });
@@ -858,12 +867,20 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
     await firstRow.getByRole("checkbox", { name: "Complete First agent-created task" }).click();
     await expect(spinner).not.toBeAttached();
     await expect(page.getByTestId("checklist-count")).toHaveText("1 / 1");
-    // Clearing deletes for good, so it asks first.
-    // The browser's confirmation holds the press open until it is answered, so answer it first.
-    const ask = page.waitForEvent("dialog", { timeout: 10_000 });
-    const pressed = page.getByTestId("checklist-clear-completed").click();
-    await (await ask).accept();
-    await pressed;
+    // Archiving moves completed tasks into the collapsed Archived section without deleting them.
+    await page.getByTestId("checklist-archive-completed").click();
+    await expect(page.getByTestId("checklist-count")).not.toBeAttached();
+    const archivedFold = page.getByTestId("checklist-archived-fold");
+    await expect(archivedFold).toContainText("Archived (1)");
+    await archivedFold.click();
+    await expect(page.getByTestId("checklist-row-first")).toBeVisible();
+    await page.getByTestId("checklist-restore-first").click();
+    await expect(page.getByTestId("checklist-count")).toHaveText("1 / 1");
+    await expect(page.getByTestId("checklist-archived-fold")).not.toBeAttached();
+    await client.mutateAgentChecklist(agent.agentId, {
+      operation: "delete",
+      id: "first",
+    });
     await expect(page.getByTestId("agent-task-progress-card")).not.toBeAttached();
     await client.mutateAgentChecklist(agent.agentId, {
       operation: "create",
@@ -1013,7 +1030,7 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
     expect((await client.getAgentChecklist(agent.agentId)).map((task) => task.id)).toEqual([
       api!.id!,
     ]);
-    await expect(page.getByTestId("checklist-clear-completed")).not.toBeAttached();
+    await expect(page.getByTestId("checklist-archive-completed")).not.toBeAttached();
     for (const id of ["finished-a", "finished-b", "active"]) {
       await client.mutateAgentChecklist(agent.agentId, {
         operation: "create",
@@ -1032,29 +1049,27 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
       id: api!.id!,
       blockedBy: ["finished-b"],
     });
-    const clear = page.getByTestId("checklist-clear-completed");
-    await expect(clear).toBeVisible();
-    // Clearing deletes for good, so it asks first; declining keeps every task.
-    const declined = page.waitForEvent("dialog", { timeout: 10_000 });
-    const firstPress = clear.click();
-    const firstAsk = await declined;
-    expect(firstAsk.message()).toContain("Delete 2 completed tasks?");
-    await firstAsk.dismiss();
-    await firstPress;
+    const archiveBtn = page.getByTestId("checklist-archive-completed");
+    await expect(archiveBtn).toBeVisible();
     await expect(page.getByTestId("checklist-count")).toHaveText("2 / 4");
-    const accepted = page.waitForEvent("dialog", { timeout: 10_000 });
-    const secondPress = clear.click();
-    await (await accepted).accept();
-    await secondPress;
+    await archiveBtn.click();
     await expect(page.getByTestId("checklist-count")).toHaveText("0 / 2");
-    await expect(clear).not.toBeAttached();
+    await expect(archiveBtn).not.toBeAttached();
+    const batchArchivedFold = page.getByTestId("checklist-archived-fold");
+    await expect(batchArchivedFold).toContainText("Archived (2)");
+    await batchArchivedFold.click();
+    await expect(page.getByTestId("checklist-row-finished-a")).toBeVisible();
+    await expect(page.getByTestId("checklist-row-finished-b")).toBeVisible();
     const remaining = await client.getAgentChecklist(agent.agentId);
-    expect(remaining.map((task) => task.id)).toEqual([api!.id!, "active"]);
-    expect(remaining[0].blockedBy).toEqual([]);
-    expect(remaining[1].status).toBe("in_progress");
+    const activeRemaining = remaining.filter((task) => !task.archivedAt);
+    const archivedRemaining = remaining.filter((task) => Boolean(task.archivedAt));
+    expect(activeRemaining.map((task) => task.id)).toEqual([api!.id!, "active"]);
+    expect(activeRemaining[1].status).toBe("in_progress");
+    expect(archivedRemaining.map((task) => task.id)).toEqual(["finished-a", "finished-b"]);
     await page.reload();
     await revealSupportingCards(page, 1400);
     await expect(page.getByTestId("checklist-count")).toHaveText("0 / 2");
+    await expect(page.getByTestId("checklist-archived-fold")).toContainText("Archived (2)");
     await client.mutateAgentChecklist(agent.agentId, {
       operation: "delete",
       id: "active",
@@ -1578,5 +1593,80 @@ test("build queue card appears for real queued jobs and opens the thread that st
     await Promise.all(jobs.map((job) => job.stop()));
     await viewer.cleanup();
     await builder.cleanup();
+  }
+});
+
+test("older Host keeps destructive Clear completed tasks with confirmation", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = browser.connectToServer();
+    browser.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (typeof message !== "string") {
+        browser.send(message);
+        return;
+      }
+      const envelope = JSON.parse(message) as {
+        message?: {
+          type?: string;
+          payload?: { status?: string; features?: Record<string, unknown> };
+        };
+      };
+      if (
+        envelope.message?.type === "status" &&
+        envelope.message.payload?.status === "server_info" &&
+        envelope.message.payload.features
+      ) {
+        envelope.message.payload.features = {
+          ...envelope.message.payload.features,
+          checklistValidation: false,
+        };
+      }
+      browser.send(JSON.stringify(envelope));
+    });
+  });
+
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "older-host-clear-",
+    title: "Older host clear checklist",
+  });
+  const client = await connectDaemonClient<DaemonClient>({
+    clientIdPrefix: "older-host-clear",
+  });
+  try {
+    await client.mutateAgentChecklist(agent.agentId, {
+      operation: "create",
+      id: "legacy-done",
+      text: "Completed legacy task",
+    });
+    await client.mutateAgentChecklist(agent.agentId, {
+      operation: "update",
+      id: "legacy-done",
+      status: "completed",
+    });
+    await openAgentRoute(page, agent);
+    await revealSupportingCards(page, 1400);
+    await expect(page.getByTestId("checklist-count")).toHaveText("1 / 1");
+    const clearButton = page.getByTestId("checklist-clear-completed");
+    await expect(clearButton).toBeVisible();
+    await expect(clearButton).toHaveAccessibleName("Clear completed tasks");
+    await expect(page.getByTestId("checklist-archive-completed")).toHaveCount(0);
+    const declined = page.waitForEvent("dialog", { timeout: 10_000 });
+    const firstPress = clearButton.click();
+    const firstAsk = await declined;
+    expect(firstAsk.message()).toContain("Delete 1 completed task?");
+    await firstAsk.dismiss();
+    await firstPress;
+    await expect(page.getByTestId("checklist-count")).toHaveText("1 / 1");
+    const accepted = page.waitForEvent("dialog", { timeout: 10_000 });
+    const secondPress = clearButton.click();
+    await (await accepted).accept();
+    await secondPress;
+    await expect(page.getByTestId("agent-task-progress-card")).not.toBeAttached();
+  } finally {
+    await client.close();
+    await agent.cleanup();
   }
 });

@@ -12,12 +12,12 @@ import type { PreviewsService } from "./service.js";
 // undecorated validation schemas and use the same handlers.
 const publishFields = PublishPreviewSchema.shape;
 const PublishArtifactToolSchema = PublishPreviewSchema.extend({
-  title: publishFields.title.describe("Title Case name describing what the owner will see."),
+  title: publishFields.title.describe("Title Case display name."),
   lineage: publishFields.lineage.describe("Reuse this key for new versions."),
-  path: publishFields.path.describe("Absolute file or directory path. Required except for url."),
-  entry: publishFields.entry.describe("Directory entry file. Defaults to index.html."),
-  url: publishFields.url.describe("Verified HTTPS preview link. Required for url."),
-  thumbnailPath: publishFields.thumbnailPath.describe("Absolute thumbnail image path for url."),
+  path: publishFields.path.describe("Absolute file/dir path (not needed for url)."),
+  entry: publishFields.entry.describe("Directory entry file (default index.html)."),
+  url: publishFields.url.describe("Verified HTTPS preview link (required for url)."),
+  thumbnailPath: publishFields.thumbnailPath.describe("Absolute thumbnail path for url."),
   variantSet: publishFields.variantSet.describe("Shared key for gallery variants."),
 });
 
@@ -54,7 +54,7 @@ export function createPreviewTools(
       name: "publish_artifact",
       title: "Publish an artifact or live preview for the owner",
       description:
-        "Publish a snapshot for owner review or register a verified Tailscale preview in Artifacts. Result includes a markdown link to include when referring to it. Publishing grants no delivery authority.",
+        "Publish a snapshot or verified Tailscale preview to Artifacts. Returns a markdown link. Grants no delivery authority.",
       inputSchema: PublishArtifactToolSchema,
       handler: publishHandler,
     },

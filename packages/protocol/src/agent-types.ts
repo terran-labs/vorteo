@@ -467,12 +467,29 @@ export interface AgentTaskItem {
   activeForm?: string;
   description?: string;
   owner?: string;
+  /** Optional agent-curated workstream category (e.g. "Releases & Trains"). */
+  category?: string;
   blockedBy?: string[];
   metadata?: Record<string, JsonValue>;
   source?: "vorteo" | "provider";
   /** 0 to 100. Derived from checks when present; otherwise a capped estimate. */
   progress?: number;
   checks?: { text: string; done: boolean }[];
+  /** ISO-8601 lifecycle timestamps stamped by the checklist store. */
+  createdAt?: string;
+  startedAt?: string;
+  updatedAt?: string;
+  completedAt?: string;
+  /** ISO-8601 timestamp recorded when the owner validates/clears a completed task into history. */
+  validatedAt?: string;
+  /** ISO-8601 timestamp recorded when the owner non-destructively archives a completed task. */
+  archivedAt?: string;
+  /** Compact check counts carried on lean directory summaries instead of raw checks[] prose. */
+  checksSummary?: { passed: number; total: number };
+  /** Wake condition kind projected on lean directory summaries without full wake payloads. */
+  wakeConditionKind?: string;
+  /** Linked child/worker thread UUID projected from metadata on lean directory summaries. */
+  linkedAgentId?: string;
 }
 
 export type AgentTimelineItem =

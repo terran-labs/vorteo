@@ -1,5 +1,9 @@
-import type { AgentQuestion, QuestionOption } from "@getpaseo/protocol/agent-questions";
-import { Check, Image as ImageIcon, Maximize2, Sparkles } from "lucide-react-native";
+import {
+  isModel3dMime,
+  type AgentQuestion,
+  type QuestionOption,
+} from "@getpaseo/protocol/agent-questions";
+import { Box, Check, Image as ImageIcon, Maximize2, Sparkles } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { Image, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -13,6 +17,7 @@ import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { optionFrozenMedia, questionMediaSource, questionMediaUrl } from "./media-gallery";
 
+const ThemedBox = withUnistyles(Box);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedSparkles = withUnistyles(Sparkles);
 const ThemedMaximize = withUnistyles(Maximize2);
@@ -71,6 +76,93 @@ function SelectionCheck({ multi, selected }: { multi: boolean; selected: boolean
   );
 }
 
+function OptionTileVisual({
+  option,
+  primaryModel,
+  picture,
+  source,
+  visualCount,
+  httpBase,
+  onOpen,
+  mediaTestID,
+}: {
+  option: QuestionOption;
+  primaryModel: ReturnType<typeof optionFrozenMedia>[number] | null;
+  picture: ReturnType<typeof optionFrozenMedia>[number] | undefined;
+  source: { uri: string } | null;
+  visualCount: number;
+  httpBase: string | null;
+  onOpen: () => void;
+  mediaTestID: string;
+}) {
+  if (primaryModel) {
+    const unavailable = !httpBase;
+    return (
+      <PressHighlight
+        onPress={onOpen}
+        style={[styles.picture, styles.modelPlaceholder]}
+        accessibilityRole="button"
+        accessibilityLabel={
+          unavailable
+            ? `${option.label} 3D model (direct connection required)`
+            : `Inspect ${option.label} 3D model full screen`
+        }
+        testID={mediaTestID}
+      >
+        <View style={styles.modelPlaceholderInner} pointerEvents="none">
+          <ThemedBox size={32} uniProps={mutedIcon} />
+          <Text style={styles.modelPlaceholderTitle}>
+            {unavailable ? "3D Model" : "Inspect 3D Model"}
+          </Text>
+          {primaryModel.caption ? (
+            <Text style={styles.modelPlaceholderCaption} numberOfLines={1}>
+              {primaryModel.caption}
+            </Text>
+          ) : null}
+          {unavailable ? (
+            <Text style={styles.modelPlaceholderCaption}>Direct connection needed</Text>
+          ) : null}
+        </View>
+        <View style={styles.modelExpandButton} pointerEvents="none">
+          {visualCount > 1 ? <Text style={styles.expandCount}>{visualCount}</Text> : null}
+          <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
+        </View>
+      </PressHighlight>
+    );
+  }
+  if (!picture) return null;
+  return (
+    <PressHighlight
+      onPress={onOpen}
+      style={[styles.picture, !source && styles.pictureFallback]}
+      accessibilityRole="button"
+      accessibilityLabel={
+        visualCount > 1
+          ? `View ${option.label} full size (${visualCount} items)`
+          : `View ${option.label} full size`
+      }
+      testID={mediaTestID}
+    >
+      {source ? (
+        <Image
+          source={source}
+          style={styles.pictureImage}
+          resizeMode="cover"
+          accessibilityIgnoresInvertColors
+        />
+      ) : (
+        <ThemedImageIcon size={28} uniProps={mutedIcon} />
+      )}
+      <View style={styles.expandOverlay} pointerEvents="none">
+        <View style={styles.expandChip}>
+          {visualCount > 1 ? <Text style={styles.expandCount}>{visualCount}</Text> : null}
+          <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
+        </View>
+      </View>
+    </PressHighlight>
+  );
+}
+
 function OptionTile({
   option,
   multi,
@@ -101,8 +193,13 @@ function OptionTile({
 }) {
   const media = useMemo(() => optionFrozenMedia(option), [option]);
   const clips = useMemo(() => media.filter((item) => isClip(item.mimeType)), [media]);
-  const picture = useMemo(() => media.find((item) => !isClip(item.mimeType)), [media]);
-  const pictureCount = media.length - clips.length;
+  const models = useMemo(() => media.filter((item) => isModel3dMime(item.mimeType)), [media]);
+  const picture = useMemo(
+    () => media.find((item) => !isClip(item.mimeType) && !isModel3dMime(item.mimeType)),
+    [media],
+  );
+  const visualCount = media.length - clips.length;
+  const primaryModel = models[0] ?? null;
   const source = useMemo(
     () => (picture ? questionMediaSource(httpBase, picture.id) : null),
     [httpBase, picture],
@@ -129,36 +226,16 @@ function OptionTile({
           ))}
         </View>
       ) : null}
-      {picture ? (
-        <PressHighlight
-          onPress={open}
-          style={[styles.picture, !source && styles.pictureFallback]}
-          accessibilityRole="button"
-          accessibilityLabel={
-            pictureCount > 1
-              ? `View ${option.label} full size (${pictureCount} images)`
-              : `View ${option.label} full size`
-          }
-          testID={mediaTestID}
-        >
-          {source ? (
-            <Image
-              source={source}
-              style={styles.pictureImage}
-              resizeMode="cover"
-              accessibilityIgnoresInvertColors
-            />
-          ) : (
-            <ThemedImageIcon size={28} uniProps={mutedIcon} />
-          )}
-          <View style={styles.expandOverlay} pointerEvents="none">
-            <View style={styles.expandChip}>
-              {pictureCount > 1 ? <Text style={styles.expandCount}>{pictureCount}</Text> : null}
-              <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
-            </View>
-          </View>
-        </PressHighlight>
-      ) : null}
+      <OptionTileVisual
+        option={option}
+        primaryModel={primaryModel}
+        picture={picture}
+        source={source}
+        visualCount={visualCount}
+        httpBase={httpBase}
+        onOpen={open}
+        mediaTestID={mediaTestID}
+      />
       <PressHighlight
         accessibilityRole={multi ? "checkbox" : "radio"}
         accessibilityLabel={recommended ? `${option.label}, recommended` : option.label}
@@ -346,6 +423,38 @@ const styles = StyleSheet.create((theme) => ({
   },
   selectHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   clips: { width: "100%" },
+  modelPlaceholder: {
+    backgroundColor: theme.colors.surface1,
+  },
+  modelPlaceholderInner: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: theme.spacing[3],
+  },
+  modelPlaceholderTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  modelPlaceholderCaption: {
+    fontSize: 12,
+    color: theme.colors.foregroundMuted,
+  },
+  modelExpandButton: {
+    position: "absolute",
+    top: theme.spacing[2],
+    right: theme.spacing[2],
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    minWidth: 44,
+    height: 44,
+    paddingHorizontal: 10,
+    borderRadius: theme.borderRadius.full,
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
   // Flush top media tile with no shaded letterbox border below; full image opens on press.
   picture: {
     width: "100%",

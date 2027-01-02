@@ -1461,6 +1461,14 @@ const agentSnapshotPayloadShape = {
   // supervisor review (kept out of `questions` so older clients never leak them into Global Open Questions).
   triageQuestions: z.array(AgentQuestionSchema).optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; counts of completed/archived tasks omitted
+  // from lean directory summary projections so sidebar progress and /tasks stay exact without bloating syncs.
+  taskHistoryCounts: z
+    .object({
+      completed: z.number().int().nonnegative(),
+      archived: z.number().int().nonnegative(),
+    })
+    .optional(),
   goalState: AgentGoalStateSchema.optional(),
   // True when the agent's provider session runs in the durable session host, so its turn survives
   // a daemon restart. Optional on a non-strict schema: older daemons omit it, older clients ignore it.
@@ -5933,6 +5941,10 @@ export const ServerInfoStatusPayloadSchema = z
         checklistReviewStatus: z.boolean().optional(),
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
+        // COMPAT(checklistValidation): added 2027-01-01; gate validate mutations and server-stamped timestamps until the daemon floor includes them.
+        checklistValidation: z.boolean().optional(),
+        // COMPAT(globalTasksProjection): added 2027-01-01; lean task summaries and paginated checklist history RPC.
+        globalTasksProjection: z.boolean().optional(),
         agentJournal: z.boolean().optional(),
         // COMPAT(agentReplyModel): added in Vorteo 2026-12; show reply models only when advertised.
         // Remove the gate after 2027-06-05 once the daemon floor includes it.
@@ -5993,6 +6005,10 @@ export const ServerInfoStatusPayloadSchema = z
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
         artifactsV2: z.boolean().optional(),
+        // COMPAT(artifactsArchive): added 2027-01-01; gates non-destructive artifact archive and restore actions.
+        artifactsArchive: z.boolean().optional(),
+        // COMPAT(previewModels): added 2027-01-01; daemon accepts kind "model" (.glb/.gltf) and 3D question media.
+        previewModels: z.boolean().optional(),
         // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
         previewsChangedEvents: z.boolean().optional(),
         // COMPAT(providerUsageChangedEvents): added 2026-12-24; gates the provider.usage.changed event subscription.

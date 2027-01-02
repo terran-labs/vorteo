@@ -76,6 +76,8 @@ export interface Agent {
   rewind?: import("@getpaseo/protocol/messages").AgentSnapshotPayload["rewind"];
   rewindNotice?: import("@getpaseo/protocol/messages").AgentSnapshotPayload["rewindNotice"];
   tasks?: TodoEntry[];
+  /** Counts of validated/legacy completed and archived tasks omitted from lean directory summaries. */
+  taskHistoryCounts?: { completed: number; archived: number };
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   /** Open questions currently under quiet supervisor review, kept out of Global Open Questions. */

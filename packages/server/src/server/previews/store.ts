@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { createReadStream, constants as fsConstants, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -19,6 +19,8 @@ import { mediaIdentity } from "../file-download/media.js";
 import {
   clipMime,
   isAllowedQuestionAnswerImageMime,
+  isModel3dMime,
+  model3dMime,
   QuestionMediaIdSchema,
 } from "@getpaseo/protocol/agent-questions";
 import { z } from "zod";
@@ -32,7 +34,10 @@ const COPY_DEADLINE_MS = 60_000;
 export const KEEP_UNRATED_PER_LINEAGE = 8;
 const MAX_REVIEW_KEYS = 20;
 const QUESTION_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+const QUESTION_MODEL_MAX_BYTES = 50 * 1024 * 1024;
+const MAX_GLTF_JSON_BYTES = 50 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"]);
+const MODEL_3D_EXTENSIONS = new Set([".glb", ".gltf"]);
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -42,6 +47,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".avif": "image/avif",
   ".svg": "image/svg+xml",
 };
+const GLB_MAGIC = Buffer.from("glTF", "ascii");
 
 const IndexSchema = z.object({
   version: z.literal(1),
@@ -189,6 +195,43 @@ export function detectRasterImageMime(bytes: Buffer): string | null {
   return isAvifSignature(bytes) ? "image/avif" : null;
 }
 
+/** Validates .glb binary header (magic "glTF" + version 2) or .gltf JSON with an asset version. */
+export function detectModel3dMime(
+  bytes: Buffer,
+  extension: string,
+): "model/gltf-binary" | "model/gltf+json" | null {
+  const ext = extension.toLowerCase();
+  if (ext === ".glb") {
+    if (
+      bytes.length >= 12 &&
+      bytes.subarray(0, 4).equals(GLB_MAGIC) &&
+      bytes.readUInt32LE(4) === 2
+    ) {
+      return "model/gltf-binary";
+    }
+    return null;
+  }
+  if (ext === ".gltf") {
+    try {
+      const parsed = JSON.parse(bytes.toString("utf8")) as { asset?: { version?: unknown } };
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        parsed.asset &&
+        typeof parsed.asset === "object" &&
+        typeof parsed.asset.version === "string" &&
+        parsed.asset.version.trim().length > 0
+      ) {
+        return "model/gltf+json";
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function safeAnswerFileEntry(fileName: string): string {
   const rawExt = path.extname(fileName);
   const safeExt = /^[.][A-Za-z0-9]{1,16}$/.test(rawExt) ? rawExt.toLowerCase() : "";
@@ -246,6 +289,110 @@ export class PreviewStore {
     return path.join(this.root, "question-media", mediaId);
   }
 
+  private async freezeQuestionClipMedia(
+    source: string,
+    mediaDir: string,
+    mime: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string }> {
+    const parent = await statSourceOrInvalid(path.dirname(source));
+    const stat = await statSourceOrInvalid(source);
+    if (!parent.isDirectory() || !stat.isFile() || stat.nlink !== 1) {
+      throw new PreviewError("invalid", "Choose a regular audio or video file.");
+    }
+    const identity = mediaIdentity(stat);
+    const sha256 = createHash("sha256")
+      .update(JSON.stringify([source, identity]))
+      .digest("hex");
+    await fs.writeFile(
+      path.join(mediaDir, "meta.json"),
+      JSON.stringify({ source, identity, sha256 }),
+      { mode: 0o600 },
+    );
+    return { id: path.basename(mediaDir), mimeType: mime, sha256 };
+  }
+
+  private async freezeQuestionModelMedia(
+    source: string,
+    mediaDir: string,
+    destination: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string }> {
+    const srcStat = await statSourceOrInvalid(source);
+    if (!srcStat.isFile()) {
+      throw new PreviewError(
+        "invalid",
+        "Question media path must point to a single .glb or .gltf model file.",
+      );
+    }
+    if (srcStat.size > QUESTION_MODEL_MAX_BYTES) {
+      throw new PreviewError("too_large", "Question 3D models must be 50 MB or smaller.");
+    }
+    const copied = await copySnapshot(source, destination);
+    if (!copied.entry) {
+      throw new PreviewError(
+        "invalid",
+        "Question media path must point to a single .glb or .gltf model file.",
+      );
+    }
+    const frozenFile = resolveSnapshotPath(destination, copied.entry);
+    if (!frozenFile) {
+      throw new PreviewError("invalid", "Could not resolve copied 3D model file.");
+    }
+    const frozenStat = await fs.stat(frozenFile);
+    if (frozenStat.size > QUESTION_MODEL_MAX_BYTES) {
+      throw new PreviewError("too_large", "Question 3D models must be 50 MB or smaller.");
+    }
+    const detected = await validateModel3dFile(frozenFile, path.extname(copied.entry));
+    if (!detected) {
+      throw new PreviewError(
+        "invalid",
+        "Attached 3D model must be a valid binary glTF 2.0 (.glb) or .gltf JSON file.",
+      );
+    }
+    const sha256 = await hashFileSha256(frozenFile);
+    await fs.writeFile(
+      path.join(mediaDir, "meta.json"),
+      JSON.stringify({ entry: copied.entry, mimeType: detected, sha256, inlineSafe: true }),
+      { mode: 0o600 },
+    );
+    return { id: path.basename(mediaDir), mimeType: detected, sha256 };
+  }
+
+  private async freezeQuestionImageMedia(
+    source: string,
+    mediaDir: string,
+    destination: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string }> {
+    const srcStat = await statSourceOrInvalid(source);
+    if (srcStat.isFile() && srcStat.size > QUESTION_MEDIA_MAX_BYTES) {
+      throw new PreviewError("too_large", "Question media images must be 25 MB or smaller.");
+    }
+    const copied = await copySnapshot(source, destination);
+    if (!copied.entry) {
+      throw new PreviewError(
+        "invalid",
+        "Question media path must point to a single image file, not a directory.",
+      );
+    }
+    assertKindMatches("image", copied.entry);
+    const frozenFile = resolveSnapshotPath(destination, copied.entry);
+    if (!frozenFile) {
+      throw new PreviewError("invalid", "Could not resolve copied question media file.");
+    }
+    const frozenStat = await fs.stat(frozenFile);
+    if (frozenStat.size > QUESTION_MEDIA_MAX_BYTES) {
+      throw new PreviewError("too_large", "Question media images must be 25 MB or smaller.");
+    }
+    const sha256 = await hashFileSha256(frozenFile);
+    const mimeType =
+      IMAGE_MIME_BY_EXT[path.extname(copied.entry).toLowerCase()] ?? "application/octet-stream";
+    await fs.writeFile(
+      path.join(mediaDir, "meta.json"),
+      JSON.stringify({ entry: copied.entry, mimeType, sha256 }),
+      { mode: 0o600 },
+    );
+    return { id: path.basename(mediaDir), mimeType, sha256 };
+  }
+
   /**
    * Freeze one image file privately for a question option. Stored outside the Artifacts
    * gallery index so decision comparisons never clutter the Artifacts card.
@@ -262,44 +409,10 @@ export class PreviewStore {
     await fs.mkdir(destination, { recursive: true, mode: 0o700 });
     try {
       const mime = clipMime(source);
-      if (mime) {
-        const parent = await fs.lstat(path.dirname(source));
-        const stat = await fs.lstat(source);
-        if (!parent.isDirectory() || !stat.isFile() || stat.nlink !== 1)
-          throw new PreviewError("invalid", "Choose a regular audio or video file.");
-        const identity = mediaIdentity(stat);
-        const sha256 = createHash("sha256")
-          .update(JSON.stringify([source, identity]))
-          .digest("hex");
-        await fs.writeFile(
-          path.join(mediaDir, "meta.json"),
-          JSON.stringify({ source, identity, sha256 }),
-          { mode: 0o600 },
-        );
-        return { id, mimeType: mime, sha256 };
-      }
-      const copied = await copySnapshot(source, destination);
-      if (!copied.entry)
-        throw new PreviewError(
-          "invalid",
-          "Question media path must point to a single image file, not a directory.",
-        );
-      if (copied.bytes > QUESTION_MEDIA_MAX_BYTES)
-        throw new PreviewError("too_large", "Question media images must be 25 MB or smaller.");
-      assertKindMatches("image", copied.entry);
-      const frozenFile = resolveSnapshotPath(destination, copied.entry);
-      if (!frozenFile)
-        throw new PreviewError("invalid", "Could not resolve copied question media file.");
-      const bytes = await fs.readFile(frozenFile);
-      const sha256 = createHash("sha256").update(bytes).digest("hex");
-      const mimeType =
-        IMAGE_MIME_BY_EXT[path.extname(copied.entry).toLowerCase()] ?? "application/octet-stream";
-      await fs.writeFile(
-        path.join(mediaDir, "meta.json"),
-        JSON.stringify({ entry: copied.entry, mimeType, sha256 }),
-        { mode: 0o600 },
-      );
-      return { id, mimeType, sha256 };
+      if (mime) return await this.freezeQuestionClipMedia(source, mediaDir, mime);
+      if (model3dMime(source))
+        return await this.freezeQuestionModelMedia(source, mediaDir, destination);
+      return await this.freezeQuestionImageMedia(source, mediaDir, destination);
     } catch (error) {
       await fs.rm(mediaDir, { recursive: true, force: true });
       throw error;
@@ -450,7 +563,7 @@ export class PreviewStore {
       const inlineSafe =
         typeof meta.inlineSafe === "boolean"
           ? meta.inlineSafe
-          : isAllowedQuestionAnswerImageMime(mimeType);
+          : isAllowedQuestionAnswerImageMime(mimeType) || isModel3dMime(mimeType);
       return { file, mimeType, sha256, inlineSafe };
     } catch {
       return null;
@@ -683,6 +796,9 @@ export class PreviewStore {
           throw new PreviewError("invalid", `Entry file ${entry} was not found in ${source}.`);
       }
       assertKindMatches(input.kind, entry);
+      if (input.kind === "model") {
+        await assertModelEntryValid(destination, entry);
+      }
       return { entry, sizeBytes, hasThumbnail: false };
     } catch (error) {
       await fs.rm(this.versionDir(id), { recursive: true, force: true });
@@ -901,6 +1017,43 @@ export class PreviewStore {
     });
   }
 
+  /** Non-destructively archive or restore artifact versions within a scope. */
+  archiveVersions(
+    scope: string,
+    options: {
+      target: "thread" | "workspace" | "lineage" | "version";
+      agentId?: string;
+      lineage?: string;
+      versionId?: string;
+      archived: boolean;
+      includeLiveUrls?: boolean;
+    },
+  ): Promise<number> {
+    return this.mutate((index) => {
+      const now = new Date().toISOString();
+      let updated = 0;
+      for (const version of index.versions) {
+        if (previewScope(version) !== scope) continue;
+        if (!options.includeLiveUrls && version.kind === "url") continue;
+        if (options.target === "thread" && options.agentId && version.agentId !== options.agentId) {
+          continue;
+        }
+        if (options.target === "lineage" && version.lineage !== options.lineage) continue;
+        if (options.target === "version" && version.id !== options.versionId) continue;
+        if (options.archived) {
+          if (!version.archivedAt) {
+            version.archivedAt = now;
+            updated += 1;
+          }
+        } else if (version.archivedAt) {
+          delete version.archivedAt;
+          updated += 1;
+        }
+      }
+      return updated;
+    });
+  }
+
   markThumbnail(versionId: string): Promise<void> {
     return this.mutate((index) => {
       const version = index.versions.find((candidate) => candidate.id === versionId);
@@ -986,12 +1139,84 @@ export class PreviewStore {
   }
 }
 
+async function statSourceOrInvalid(filePath: string) {
+  try {
+    return await fs.lstat(filePath);
+  } catch {
+    throw new PreviewError("invalid", `Nothing to freeze at ${filePath}.`);
+  }
+}
+
+function hashFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.once("error", reject);
+    stream.once("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+/**
+ * Validates a 3D model file without loading large binaries into memory:
+ * - `.glb`: reads only the 12-byte glTF 2.0 binary header.
+ * - `.gltf`: refuses files larger than `maxGltfBytes` from stat before reading and parsing JSON.
+ */
+export async function validateModel3dFile(
+  filePath: string,
+  extension: string,
+  maxGltfBytes = MAX_GLTF_JSON_BYTES,
+): Promise<"model/gltf-binary" | "model/gltf+json" | null> {
+  const ext = extension.toLowerCase();
+  const handle = await fs.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) return null;
+    if (ext === ".glb") {
+      if (stat.size < 12) return null;
+      const header = Buffer.alloc(12);
+      const { bytesRead } = await handle.read(header, 0, 12, 0);
+      if (bytesRead < 12) return null;
+      return detectModel3dMime(header, ".glb");
+    }
+    if (ext === ".gltf") {
+      if (stat.size > maxGltfBytes) {
+        throw new PreviewError(
+          "too_large",
+          `glTF JSON files must be ${Math.round(maxGltfBytes / (1024 * 1024))} MB or smaller.`,
+        );
+      }
+      const bytes = await handle.readFile();
+      return detectModel3dMime(bytes, ".gltf");
+    }
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function assertModelEntryValid(destination: string, entry: string): Promise<void> {
+  const frozenEntry = resolveSnapshotPath(destination, entry);
+  if (!frozenEntry) {
+    throw new PreviewError("invalid", "Could not resolve published 3D model entry file.");
+  }
+  const detected = await validateModel3dFile(frozenEntry, path.extname(entry));
+  if (!detected) {
+    throw new PreviewError(
+      "invalid",
+      "kind model needs a valid binary glTF 2.0 (.glb) or .gltf JSON file.",
+    );
+  }
+}
+
 function assertKindMatches(kind: PreviewKind, entry: string): void {
   const extension = path.extname(entry).toLowerCase();
   if (kind === "image" && !IMAGE_EXTENSIONS.has(extension))
     throw new PreviewError("invalid", "kind image needs a png, jpg, gif, webp, avif or svg file.");
   if (kind === "pdf" && extension !== ".pdf")
     throw new PreviewError("invalid", "kind pdf needs a .pdf file.");
+  if (kind === "model" && !MODEL_3D_EXTENSIONS.has(extension))
+    throw new PreviewError("invalid", "kind model needs a .glb or .gltf file.");
   if ((kind === "web" || kind === "deck") && extension !== ".html" && extension !== ".htm")
     throw new PreviewError("invalid", "kind web and deck need an .html entry file.");
 }
