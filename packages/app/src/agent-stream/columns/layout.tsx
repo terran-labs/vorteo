@@ -9,7 +9,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { StreamColumnWidthContext, StreamContentLeftContext } from "./column-width";
+import {
+  OWN_WHEEL_DATASET,
+  StreamColumnWidthContext,
+  StreamContentLeftContext,
+  StreamRegionContext,
+} from "./column-width";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING } from "@/styles/theme";
@@ -230,7 +235,9 @@ export function StreamColumns({
             testID="thread-transcript-region"
           >
             <View style={textStyle} testID="thread-text-column">
-              {children[0]}
+              <StreamRegionContext.Provider value={rootRef}>
+                {children[0]}
+              </StreamRegionContext.Provider>
               {sizedText ? (
                 <ColumnResizeHandle column="text" {...layout} hasComposer={Boolean(composer)} />
               ) : null}
@@ -240,11 +247,15 @@ export function StreamColumns({
             </StreamContentLeftContext.Provider>
             {split && isNative ? <ColumnFade /> : null}
           </View>
-          {composer ? <View style={composerSlotStyle}>{composer}</View> : null}
+          {composer ? (
+            <View style={composerSlotStyle} dataSet={OWN_WHEEL_DATASET}>
+              {composer}
+            </View>
+          ) : null}
         </StreamColumnWidthContext.Provider>
       </View>
       {split ? (
-        <View style={cardsStyle} testID="thread-cards-column">
+        <View style={cardsStyle} dataSet={OWN_WHEEL_DATASET} testID="thread-cards-column">
           <CardColumn>{children[1]}</CardColumn>
           <ColumnResizeHandle column="cards" {...layout} />
         </View>

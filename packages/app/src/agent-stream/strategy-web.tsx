@@ -26,6 +26,7 @@ import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { COLUMN_FADE_HEIGHT } from "./columns/geometry";
+import { useMarginWheelScroll } from "./columns/margin-wheel.web";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
@@ -334,6 +335,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     range: selectionRef,
     clearSelection,
   } = useSelectionWindow(scrollContainerRef, isActive);
+  useMarginWheelScroll(scrollContainerRef, isActive && scrollEnabled);
   const contentRef = useRef<HTMLElement | null>(null);
   const handleScrollContainerRef = useCallback((node: HTMLElement | null) => {
     scrollContainerRef.current = node;
