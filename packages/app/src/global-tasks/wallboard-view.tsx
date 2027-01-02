@@ -1,4 +1,4 @@
-import { Archive, CheckCheck, Columns2, ExternalLink } from "lucide-react-native";
+import { Archive, Box, CheckCheck, Columns2, ExternalLink } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { Image, Linking, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -17,11 +17,14 @@ import {
   type GlobalWallboardColumn,
 } from "./model";
 
+const ThemedBox = withUnistyles(Box);
 const ThemedCheckCheck = withUnistyles(CheckCheck);
 const ThemedExternal = withUnistyles(ExternalLink);
 const ThemedColumns = withUnistyles(Columns2);
 const successIcon = (theme: Theme) => ({ color: theme.colors.statusSuccess });
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+const INITIAL_COLUMN_ROWS = 24;
 
 function SpotlightCard({
   row,
@@ -29,12 +32,14 @@ function SpotlightCard({
   onSelectThread,
   onArchiveOne,
   onOpenWipe,
+  onOpenModel,
 }: {
   row: GlobalTaskRow;
   pending: boolean;
   onSelectThread: (serverId: string, agentId: string) => void;
   onArchiveOne: (row: GlobalTaskRow) => void;
   onOpenWipe: (row: GlobalTaskRow) => void;
+  onOpenModel: (row: GlobalTaskRow) => void;
 }) {
   const openThread = useCallback(
     () => onSelectThread(row.serverId, row.agentId),
@@ -42,6 +47,7 @@ function SpotlightCard({
   );
   const archive = useCallback(() => onArchiveOne(row), [onArchiveOne, row]);
   const openWipe = useCallback(() => onOpenWipe(row), [onOpenWipe, row]);
+  const openModel = useCallback(() => onOpenModel(row), [onOpenModel, row]);
   const openPreview = useCallback(() => {
     if (row.links.previewUrl) void Linking.openURL(row.links.previewUrl);
   }, [row.links.previewUrl]);
@@ -57,12 +63,26 @@ function SpotlightCard({
   return (
     <View style={styles.spotlightCard} testID={`wallboard-spotlight-${row.key}`}>
       {isModel && mediaUrl ? (
-        <View style={styles.spotlightMedia}>
-          <Model3dViewer compact height={140} uri={mediaUrl} label={row.task.text} />
-        </View>
+        <PressHighlight
+          onPress={openModel}
+          style={[styles.spotlightMedia, styles.modelThumb]}
+          accessibilityRole="button"
+          accessibilityLabel={`Inspect 3D model for ${row.task.text}`}
+          testID={`wallboard-spotlight-model-${row.key}`}
+        >
+          <ThemedBox size={28} uniProps={mutedIcon} />
+          <Text style={styles.modelThumbLabel}>Inspect 3D Model</Text>
+        </PressHighlight>
       ) : null}
       {!isModel && mediaSource ? (
-        <PressHighlight onPress={hasWipe ? openWipe : openThread} style={styles.spotlightMedia}>
+        <PressHighlight
+          onPress={hasWipe ? openWipe : openThread}
+          style={styles.spotlightMedia}
+          accessibilityRole="button"
+          accessibilityLabel={
+            hasWipe ? `Compare before and after for ${row.task.text}` : `Open ${row.task.text}`
+          }
+        >
           <Image source={mediaSource} style={styles.spotlightImage} resizeMode="cover" />
           {hasWipe ? (
             <View style={styles.wipeBadge}>
@@ -188,6 +208,11 @@ function WallboardColumn({
   column: GlobalWallboardColumn;
   onSelectThread: (serverId: string, agentId: string) => void;
 }) {
+  const [limit, setLimit] = useState(INITIAL_COLUMN_ROWS);
+  const visibleRows = useMemo(() => column.rows.slice(0, limit), [column.rows, limit]);
+  const remaining = Math.max(0, column.rows.length - visibleRows.length);
+  const showMore = useCallback(() => setLimit((prev) => prev + INITIAL_COLUMN_ROWS), []);
+
   return (
     <View style={styles.column} testID={`wallboard-col-${column.key}`}>
       <View style={styles.colHeader}>
@@ -198,9 +223,16 @@ function WallboardColumn({
         {column.rows.length === 0 ? (
           <Text style={styles.emptyCol}>Clear</Text>
         ) : (
-          column.rows
-            .slice(0, 24)
-            .map((row) => <WallboardTile key={row.key} row={row} onSelectThread={onSelectThread} />)
+          <>
+            {visibleRows.map((row) => (
+              <WallboardTile key={row.key} row={row} onSelectThread={onSelectThread} />
+            ))}
+            {remaining > 0 ? (
+              <Button size="sm" variant="ghost" onPress={showMore}>
+                {`+${remaining} more`}
+              </Button>
+            ) : null}
+          </>
         )}
       </View>
     </View>
@@ -209,32 +241,44 @@ function WallboardColumn({
 
 /**
  * Dedicated-monitor Wallboard mode: Top Ready-to-Validate Preview Spotlight
- * (with live previews, 3D models, and Before/After wipe) + 4 balanced ship-stage columns.
+ * (with live previews, tap-to-inspect 3D models, and Before/After wipe) + 4 balanced ship-stage columns.
  */
 export function GlobalTasksWallboardView({
   rows,
   pendingKeys,
+  bulkArchiving,
   onSelectThread,
   onArchiveOne,
   onArchiveValidatedAll,
 }: {
   rows: readonly GlobalTaskRow[];
   pendingKeys: ReadonlySet<string>;
+  bulkArchiving: boolean;
   onSelectThread: (serverId: string, agentId: string) => void;
   onArchiveOne: (row: GlobalTaskRow) => void;
   onArchiveValidatedAll: (rows: readonly GlobalTaskRow[]) => void;
 }) {
   const [wipeRow, setWipeRow] = useState<GlobalTaskRow | null>(null);
+  const [modelRow, setModelRow] = useState<GlobalTaskRow | null>(null);
   const readyRows = useMemo(() => rows.filter((row) => row.readyToValidate), [rows]);
+  const archivableReadyRows = useMemo(
+    () => readyRows.filter((row) => row.supportsArchive && Boolean(row.task.id)),
+    [readyRows],
+  );
   const columns = useMemo(() => buildWallboardColumns(rows), [rows]);
   const handleArchiveAll = useCallback(
-    () => onArchiveValidatedAll(readyRows),
-    [onArchiveValidatedAll, readyRows],
+    () => onArchiveValidatedAll(archivableReadyRows),
+    [archivableReadyRows, onArchiveValidatedAll],
   );
   const closeWipe = useCallback(() => setWipeRow(null), []);
+  const closeModel = useCallback(() => setModelRow(null), []);
   const wipeHeader = useMemo(
     () => ({ title: wipeRow?.task.text ?? "Before / After comparison" }),
     [wipeRow?.task.text],
+  );
+  const modelHeader = useMemo(
+    () => ({ title: modelRow?.task.text ?? "3D model preview" }),
+    [modelRow?.task.text],
   );
 
   return (
@@ -247,17 +291,20 @@ export function GlobalTasksWallboardView({
         <View style={styles.spotlightSection}>
           <View style={styles.spotlightHeader}>
             <Text style={styles.spotlightTitle}>
-              {`READY TO VALIDATE — PREVIEW SPOTLIGHT (${readyRows.length})`}
+              {`READY TO VALIDATE: PREVIEW SPOTLIGHT (${readyRows.length})`}
             </Text>
-            <Button
-              size="sm"
-              variant="secondary"
-              leftIcon={Archive}
-              onPress={handleArchiveAll}
-              testID="wallboard-archive-validated"
-            >
-              {`Archive validated (${readyRows.length})`}
-            </Button>
+            {archivableReadyRows.length > 0 ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                leftIcon={Archive}
+                disabled={bulkArchiving}
+                onPress={handleArchiveAll}
+                testID="wallboard-archive-validated"
+              >
+                {`Archive validated (${archivableReadyRows.length})`}
+              </Button>
+            ) : null}
           </View>
           <ScrollView
             horizontal
@@ -272,6 +319,7 @@ export function GlobalTasksWallboardView({
                 onSelectThread={onSelectThread}
                 onArchiveOne={onArchiveOne}
                 onOpenWipe={setWipeRow}
+                onOpenModel={setModelRow}
               />
             ))}
           </ScrollView>
@@ -301,6 +349,24 @@ export function GlobalTasksWallboardView({
           </View>
         </AdaptiveModalSheet>
       ) : null}
+
+      {modelRow && modelRow.links.latestMedia?.url ? (
+        <AdaptiveModalSheet
+          visible
+          onClose={closeModel}
+          header={modelHeader}
+          snapPoints={FULL_SHEET_SNAP_POINTS}
+          desktopMaxWidth={960}
+        >
+          <View style={styles.wipeModalBody}>
+            <Model3dViewer
+              height={460}
+              uri={modelRow.links.latestMedia.url}
+              label={modelRow.task.text}
+            />
+          </View>
+        </AdaptiveModalSheet>
+      ) : null}
     </ScrollView>
   );
 }
@@ -313,6 +379,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
     gap: theme.spacing[2],
   },
   spotlightTitle: {
@@ -320,10 +387,12 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.bold,
     color: theme.colors.statusSuccess,
     letterSpacing: 0.5,
+    flexShrink: 1,
   },
   spotlightStrip: { flexDirection: "row", gap: theme.spacing[3], paddingBottom: 4 },
   spotlightCard: {
     width: 320,
+    maxWidth: "100%",
     borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
@@ -335,6 +404,16 @@ const styles = StyleSheet.create((theme) => ({
     height: 140,
     position: "relative",
     backgroundColor: theme.colors.surface2,
+  },
+  modelThumb: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  modelThumbLabel: {
+    fontSize: 12,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foregroundMuted,
   },
   spotlightImage: { width: "100%", height: "100%" },
   wipeBadge: {

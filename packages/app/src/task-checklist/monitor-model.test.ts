@@ -208,14 +208,46 @@ describe("waterfall-model", () => {
     const model = buildWaterfallModel(tasks, new Map(), new Set(), NOW);
     expect(model.rows).toHaveLength(4);
     expect(model.edges).toHaveLength(2);
-    expect(model.criticalIds.has("prep")).toBe(true);
-    expect(model.criticalIds.has("build")).toBe(true);
-    expect(model.criticalIds.has("verify")).toBe(true);
-    expect(model.criticalIds.has("side")).toBe(false);
-    expect(model.rows[1].etaSource).toBe("heuristic");
+    expect(model.criticalIds.has("vorteo:prep")).toBe(true);
+    expect(model.criticalIds.has("vorteo:build")).toBe(true);
+    expect(model.criticalIds.has("vorteo:verify")).toBe(true);
+    expect(model.criticalIds.has("vorteo:side")).toBe(false);
+    expect(model.rows[1].etaSource).toBe("progress");
+    expect(model.rows[1].etaLabel).toMatch(/^est\. /);
     expect(model.rows[2].etaSource).toBe("explicit");
+    expect(model.rows[2].etaLabel).toMatch(/^ETA /);
     expect(model.nowFrac).toBeGreaterThan(0);
     expect(model.nowFrac).toBeLessThan(1);
+  });
+
+  it("never invents stage-constant ETAs or fake start times and separates same-ID vorteo vs provider rows", () => {
+    const tasks: AgentTaskItem[] = [
+      makeTask({ id: "1", text: "Undated active task", status: "in_progress" }),
+      makeTask({
+        id: "2",
+        text: "Pending with no ETA",
+        status: "pending",
+        createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+      }),
+      {
+        id: "1",
+        text: "Provider task sharing ID 1",
+        source: "provider",
+        status: "in_progress",
+        completed: false,
+      },
+    ];
+    const model = buildWaterfallModel(tasks, new Map(), new Set(), NOW);
+    expect(model.rows.map((r) => r.id)).toEqual(["vorteo:1", "vorteo:2", "provider:1"]);
+    // Undated task has no fabricated start bar and no invented ETA.
+    expect(model.rows[0].hasRealStart).toBe(false);
+    expect(model.rows[0].startMs).toBeNull();
+    expect(model.rows[0].etaMs).toBeNull();
+    expect(model.rows[0].etaLabel).toBeNull();
+    // Pending task with createdAt has a real start, but no invented stage-constant ETA.
+    expect(model.rows[1].hasRealStart).toBe(true);
+    expect(model.rows[1].etaMs).toBeNull();
+    expect(model.rows[1].etaLabel).toBeNull();
   });
 });
 

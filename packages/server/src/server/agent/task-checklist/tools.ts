@@ -85,28 +85,24 @@ const ChecklistMutationToolSchema = z
     description: z.string().optional().describe("Criteria or blocker."),
     activeForm: z.string().optional(),
     owner: z.string().optional().describe("Owner ('' clears)."),
-    category: z
-      .string()
-      .nullable()
-      .optional()
-      .describe("Agent-curated workstream category ('' or null clears)."),
+    category: z.string().nullable().optional().describe("Category (''/null clears)."),
     blockedBy: z.array(z.string()).optional().describe("Replace prerequisites."),
     addBlocks: z.array(z.string()).optional().describe("Add dependents."),
     addBlockedBy: z.array(z.string()).optional().describe("Add prerequisites."),
     metadata: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe("Merge by key. Null deletes. Limit 8 KiB."),
+      .describe("Merge by key; null deletes (8 KiB max)."),
     progress: z.number().nullable().optional().describe("0-100 or null."),
     checks: z.array(ChecklistCheckToolSchema).optional().describe("Up to 20 checks."),
     wakeCondition: ChecklistWakeConditionToolSchema.nullable()
       .optional()
-      .describe("Null clears the wake condition."),
+      .describe("Null clears wake condition."),
     expectedTask: z
       .record(z.string(), z.unknown())
       .optional()
       .describe("Concurrency guard snapshot."),
-    ids: z.array(z.string()).optional().describe("All Vorteo IDs (reorder)."),
+    ids: z.array(z.string()).optional().describe("Active or all Vorteo IDs."),
   })
   .strict();
 
@@ -121,7 +117,7 @@ const UpdateChecklistToolSchema = z
         z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_CHECKLIST_BATCH).optional(),
       )
       .optional()
-      .describe("Atomic batch of 1-20 items shaped like mutation."),
+      .describe("Atomic batch of 1-20 mutations."),
   })
   .strict();
 
@@ -170,23 +166,10 @@ function result(value: unknown): PaseoToolResult {
 }
 
 // Keep routine tool results bounded even when legacy tasks contain large metadata.
+// Omit per-task lifecycle timestamps from list responses so agents do not pay for six extra
+// fields per row on every checklist read; lookup by ID still returns the full task record.
 function compactTask(task: AgentTaskItem) {
-  const {
-    id,
-    text,
-    owner,
-    category,
-    blockedBy,
-    progress,
-    source,
-    wakeCondition,
-    createdAt,
-    startedAt,
-    updatedAt,
-    completedAt,
-    validatedAt,
-    archivedAt,
-  } = task;
+  const { id, text, owner, category, blockedBy, progress, source, wakeCondition } = task;
   const status = task.status ?? (task.completed ? "completed" : "pending");
   const description = task.description?.slice(0, 200);
   const checks = task.checks
@@ -204,12 +187,6 @@ function compactTask(task: AgentTaskItem) {
     checks,
     description,
     wakeCondition,
-    ...(createdAt ? { createdAt } : {}),
-    ...(startedAt ? { startedAt } : {}),
-    ...(updatedAt ? { updatedAt } : {}),
-    ...(completedAt ? { completedAt } : {}),
-    ...(validatedAt ? { validatedAt } : {}),
-    ...(archivedAt ? { archivedAt } : {}),
   };
 }
 
@@ -249,18 +226,26 @@ async function applyBatch(
       for (const id of mutation.addBlocks ?? []) affected.add(id);
   }
   const reordered = mutations.some((mutation) => mutation.operation === "reorder");
+  const visibleManaged = managed.filter((task) => !task.archivedAt);
   return {
     tasks: managed.filter((task) => affected.has(task.id ?? "")).map(compactTask),
     ...(deleted.length > 0 ? { deleted } : {}),
-    ...(reordered ? { ids: managed.map((task) => task.id) } : {}),
+    ...(reordered ? { ids: visibleManaged.map((task) => task.id) } : {}),
     summary: summarize(tasks),
   };
 }
 
 function summarize(tasks: AgentTaskItem[]) {
   const counts = { pending: 0, in_progress: 0, review: 0, blocked: 0, completed: 0 };
-  for (const task of tasks) counts[task.status ?? (task.completed ? "completed" : "pending")]++;
-  return counts;
+  let archived = 0;
+  for (const task of tasks) {
+    if (task.archivedAt) {
+      archived += 1;
+      continue;
+    }
+    counts[task.status ?? (task.completed ? "completed" : "pending")]++;
+  }
+  return archived > 0 ? { ...counts, archived } : counts;
 }
 
 export function createChecklistTools(
@@ -272,7 +257,7 @@ export function createChecklistTools(
       name: "get_checklist",
       title: "Read your thread checklist",
       description:
-        "List this thread's tasks or get one by ID. Vorteo IDs take precedence unless source=provider.",
+        "List active tasks (archived omitted; archivedCount returned) or fetch by ID. Vorteo IDs win unless source=provider.",
       inputSchema: ReadChecklistSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
@@ -282,7 +267,14 @@ export function createChecklistTools(
         const tasks = manager
           .readChecklist(callerAgentId)
           .filter((item) => source === undefined || (item.source ?? "provider") === source);
-        if (id === undefined) return result({ tasks: tasks.map(compactTask) });
+        if (id === undefined) {
+          const visible = tasks.filter((item) => !item.archivedAt);
+          const archivedCount = tasks.length - visible.length;
+          return result({
+            tasks: visible.map(compactTask),
+            archivedCount,
+          });
+        }
         const task =
           tasks.find((item) => item.id === id && item.source === "vorteo") ??
           tasks.find((item) => item.id === id);
@@ -300,8 +292,7 @@ export function createChecklistTools(
     {
       name: "update_checklist",
       title: "Update your thread checklist",
-      description:
-        "Edit or reorder Vorteo tasks in this thread. Use native tools for provider tasks. Give new tasks IDs to reference them later in a batch.",
+      description: "Edit or reorder Vorteo tasks. Supply IDs to reference new tasks in a batch.",
       inputSchema: UpdateChecklistToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

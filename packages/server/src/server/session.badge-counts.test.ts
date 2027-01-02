@@ -585,4 +585,146 @@ describe("agent snapshot badge counts", () => {
     session.cleanup();
     queue.close();
   });
+
+  test("summary directory fetch and live agent_update keep unarchived completed tasks and checks while omitting archived tasks", async () => {
+    const assertSummaryTasks = (agent: { tasks?: unknown[]; taskHistoryCounts?: unknown }) => {
+      const tasks = agent.tasks as
+        | Array<{ id?: string; checks?: unknown[]; completedAt?: string; validatedAt?: string }>
+        | undefined;
+      expect(tasks?.map((t) => t.id)).toEqual(["t-active", "t-done"]);
+      expect(tasks?.[0]?.checks).toEqual([{ text: "Passes", done: true }]);
+      expect(tasks?.[1]?.completedAt).toBe("2027-01-01T09:10:00.000Z");
+      expect(tasks?.[1]?.validatedAt).toBe("2027-01-01T09:15:00.000Z");
+      expect(agent.taskHistoryCounts).toEqual({ completed: 0, archived: 1 });
+    };
+    const findUpsertAgent = (messages: SessionOutboundMessage[], agentId: string) => {
+      const update = filterByType(messages, "agent_update").find(
+        (msg) => msg.payload.kind === "upsert" && msg.payload.agent.id === agentId,
+      );
+      expect(update?.payload.kind).toBe("upsert");
+      if (!update || update.payload.kind !== "upsert") throw new Error("missing upsert");
+      return update.payload.agent;
+    };
+
+    const home = createTempDir("paseo-compact-tasks-summary-");
+    const repoCwd = path.join(home, "repo");
+    const logger = createTestLogger();
+    const projectRegistry = new FileBackedProjectRegistry(path.join(home, "projects.json"), logger);
+    const project = createPersistedProjectRecord({
+      projectId: "proj-cap",
+      rootPath: repoCwd,
+      kind: "non_git",
+      displayName: "Cap Repo",
+      createdAt: "2027-01-01T09:00:00.000Z",
+      updatedAt: "2027-01-01T09:00:00.000Z",
+    });
+    await projectRegistry.upsert(project);
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(home, "workspaces.json"),
+      logger,
+    );
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-cap",
+      projectId: project.projectId,
+      cwd: repoCwd,
+      kind: "directory",
+      displayName: "Cap Repo",
+      createdAt: "2027-01-01T09:00:00.000Z",
+      updatedAt: "2027-01-01T09:00:00.000Z",
+    });
+    await workspaceRegistry.upsert(workspace);
+
+    const liveAgent = createLiveAgent({
+      id: "agent-cap-live",
+      cwd: repoCwd,
+      workspaceId: workspace.workspaceId,
+    });
+    liveAgent.tasks = [
+      {
+        id: "t-active",
+        text: "Active task",
+        completed: false,
+        status: "in_progress",
+        source: "vorteo",
+        checks: [{ text: "Passes", done: true }],
+      },
+      {
+        id: "t-done",
+        text: "Historical done",
+        completed: true,
+        status: "completed",
+        source: "vorteo",
+        completedAt: "2027-01-01T09:10:00.000Z",
+        validatedAt: "2027-01-01T09:15:00.000Z",
+      },
+      {
+        id: "t-arch",
+        text: "Archived done",
+        completed: true,
+        status: "completed",
+        source: "vorteo",
+        completedAt: "2027-01-01T09:05:00.000Z",
+        validatedAt: "2027-01-01T09:06:00.000Z",
+        archivedAt: "2027-01-01T09:07:00.000Z",
+      },
+    ];
+
+    let listener: ((event: AgentManagerEvent) => void) | null = null;
+    const emitted: SessionOutboundMessage[] = [];
+    const session = new Session({
+      logger: asSessionLogger(createTestLogger()),
+      sessionId: "sess-summary-tasks",
+      paseoHome: home,
+      worktreesRoot: path.join(home, "worktrees"),
+      onMessage: (message) => emitted.push(message),
+      agentManager: asAgentManager({
+        subscribe: (cb: (event: AgentManagerEvent) => void) => {
+          listener = cb;
+          return () => {};
+        },
+        onAgentMoved: () => () => {},
+        listAgents: () => [liveAgent],
+        getAgent: (agentId: string) => (agentId === liveAgent.id ? liveAgent : null),
+        projectStoredAgent: buildStoredAgentPayload,
+        countActiveProviderSubagents: () => 0,
+      }),
+      agentStorage: asAgentStorage({
+        get: async () => null,
+        list: async () => [],
+      }),
+      providerSnapshotManager: createProviderSnapshotManagerStub({
+        listRegisteredProviderIds: () => ["claude"],
+      }).manager,
+      projectRegistry,
+      workspaceRegistry,
+      workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+      checkoutDiffManager: asCheckoutDiffManager({}),
+      daemonConfigStore: asDaemonConfigStore({}),
+      terminalManager: asTerminalManager({}),
+      scheduleService: asScheduleService({}),
+      pushNotifications: asPushNotifications({}),
+      downloadTokens: asDownloadTokenStore({}),
+      agentMessageDelivery: createAgentMessageDeliveryStub(),
+      messageReceipts: createMessageReceiptsStub(),
+      permissions: OWNER_PERMISSIONS,
+    });
+
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "req-summary",
+      projection: "summary",
+      subscribe: { subscriptionId: "sub-summary" },
+    });
+
+    assertSummaryTasks(findByType(emitted, "fetch_agents_response")!.payload.entries[0]!.agent);
+
+    emitted.length = 0;
+    listener?.({ type: "agent_state", agent: liveAgent });
+    await vi.waitFor(() => {
+      expect(filterByType(emitted, "agent_update").length).toBeGreaterThan(0);
+    });
+    assertSummaryTasks(findUpsertAgent(emitted, liveAgent.id));
+
+    session.cleanup();
+  });
 });

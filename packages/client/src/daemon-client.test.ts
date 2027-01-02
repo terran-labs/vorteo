@@ -1371,6 +1371,7 @@ test("advertises client capabilities in hello", async () => {
       workspace_setup_blocked: true,
       workspace_setup_observation: true,
       waiting_question_answers: true,
+      preview_models: true,
       hello_rejection: true,
       browser_host: {
         supportedCommands: ["list_tabs"],

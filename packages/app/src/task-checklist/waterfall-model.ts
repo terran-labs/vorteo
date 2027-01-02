@@ -11,33 +11,25 @@ import {
 } from "./monitor-model";
 
 const MINUTE_MS = 60_000;
-const MIN_HEURISTIC_ETA_MS = 5 * MINUTE_MS;
-const MAX_HEURISTIC_ETA_MS = 12 * 60 * MINUTE_MS;
-const DEFAULT_PENDING_DURATION_MS = 20 * MINUTE_MS;
+const MIN_PROGRESS_ETA_MS = 5 * MINUTE_MS;
+const MAX_PROGRESS_ETA_MS = 12 * 60 * MINUTE_MS;
 const MIN_WINDOW_SPAN_MS = 30 * MINUTE_MS;
 
-const STAGE_DEFAULT_REMAINING_MS: Record<string, number> = {
-  coding: 30 * MINUTE_MS,
-  nexus_running: 15 * MINUTE_MS,
-  nexus_queued: 25 * MINUTE_MS,
-  in_review: 15 * MINUTE_MS,
-  needs_owner: 20 * MINUTE_MS,
-  blocked: 45 * MINUTE_MS,
-};
-
-export type WaterfallEtaSource = "explicit" | "wake" | "heuristic" | null;
+export type WaterfallEtaSource = "explicit" | "wake" | "progress" | null;
 
 export interface WaterfallTaskRow {
   task: AgentTaskItem;
+  /** Composite key `${source}:${id}` so provider and Vorteo tasks with matching IDs never collide. */
   id: string;
   rowIndex: number;
-  startMs: number;
-  endMs: number;
+  hasRealStart: boolean;
+  startMs: number | null;
+  endMs: number | null;
   etaMs: number | null;
   etaSource: WaterfallEtaSource;
   etaLabel: string | null;
-  startFrac: number;
-  endFrac: number;
+  startFrac: number | null;
+  endFrac: number | null;
   etaFrac: number | null;
   isCritical: boolean;
   stage: TaskStageDescriptor | null;
@@ -71,11 +63,15 @@ export interface WaterfallModel {
   criticalIds: ReadonlySet<string>;
 }
 
+/**
+ * Only returns a real ETA: explicit `metadata.etaAt`, a `wakeCondition` deadline, or a
+ * progress-based extrapolation when a real start time and >=10% progress exist. Never invents
+ * fixed stage-constant ETAs.
+ */
 function estimateTaskEta(
   task: AgentTaskItem,
-  startMs: number,
+  startMs: number | null,
   nowMs: number,
-  stage: TaskStageDescriptor | null,
   explicitEtaMs: number | null,
 ): { etaMs: number | null; etaSource: WaterfallEtaSource } {
   if (isDoneTask(task)) return { etaMs: null, etaSource: null };
@@ -88,31 +84,31 @@ function estimateTaskEta(
     return { etaMs: explicitEtaMs, etaSource: source };
   }
   const progress = task.progress;
-  const elapsedMs = Math.max(0, nowMs - startMs);
   if (
+    startMs !== null &&
     task.status === "in_progress" &&
     typeof progress === "number" &&
     progress >= 10 &&
-    progress < 100 &&
-    elapsedMs >= MINUTE_MS
+    progress < 100
   ) {
-    const remainingMs = Math.min(
-      MAX_HEURISTIC_ETA_MS,
-      Math.max(MIN_HEURISTIC_ETA_MS, elapsedMs * ((100 - progress) / progress)),
-    );
-    return { etaMs: nowMs + remainingMs, etaSource: "heuristic" };
+    const elapsedMs = Math.max(0, nowMs - startMs);
+    if (elapsedMs >= MINUTE_MS) {
+      const remainingMs = Math.min(
+        MAX_PROGRESS_ETA_MS,
+        Math.max(MIN_PROGRESS_ETA_MS, elapsedMs * ((100 - progress) / progress)),
+      );
+      return { etaMs: nowMs + remainingMs, etaSource: "progress" };
+    }
   }
-  if (stage && STAGE_DEFAULT_REMAINING_MS[stage.kind]) {
-    return { etaMs: nowMs + STAGE_DEFAULT_REMAINING_MS[stage.kind], etaSource: "heuristic" };
-  }
-  return { etaMs: nowMs + DEFAULT_PENDING_DURATION_MS, etaSource: "heuristic" };
+  return { etaMs: null, etaSource: null };
 }
 
 interface RawSpan {
   task: AgentTaskItem;
   id: string;
-  startMs: number;
-  endMs: number;
+  hasRealStart: boolean;
+  startMs: number | null;
+  endMs: number | null;
   etaMs: number | null;
   etaSource: WaterfallEtaSource;
   weightMs: number;
@@ -120,62 +116,74 @@ interface RawSpan {
   linkedAgentId: string | null;
 }
 
+function vorteoSpanKey(taskId: string): string {
+  return `vorteo:${taskId}`;
+}
+
 function computeCriticalPath(spans: readonly RawSpan[]): Set<string> {
   const byId = new Map<string, RawSpan>();
+  const hasDependent = new Set<string>();
   for (const span of spans) byId.set(span.id, span);
+  for (const span of spans) {
+    if (span.task.source !== "vorteo") continue;
+    for (const depId of span.task.blockedBy ?? []) {
+      const depKey = vorteoSpanKey(depId);
+      if (byId.has(depKey)) hasDependent.add(depKey);
+    }
+  }
+  if (hasDependent.size === 0) return new Set();
 
   const memoDist = new Map<string, number>();
   const memoPrev = new Map<string, string | null>();
   const visiting = new Set<string>();
 
-  function longestTo(id: string): number {
-    const cached = memoDist.get(id);
+  function longestTo(key: string): number {
+    const cached = memoDist.get(key);
     if (cached !== undefined) return cached;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const span = byId.get(id);
+    if (visiting.has(key)) return 0;
+    visiting.add(key);
+    const span = byId.get(key);
     if (!span) {
-      visiting.delete(id);
+      visiting.delete(key);
       return 0;
     }
     let bestPrevDist = 0;
-    let bestPrevId: string | null = null;
-    for (const depId of span.task.blockedBy ?? []) {
-      if (!byId.has(depId)) continue;
-      const dist = longestTo(depId);
-      if (dist > bestPrevDist) {
-        bestPrevDist = dist;
-        bestPrevId = depId;
+    let bestPrevKey: string | null = null;
+    if (span.task.source === "vorteo") {
+      for (const depId of span.task.blockedBy ?? []) {
+        const depKey = vorteoSpanKey(depId);
+        if (!byId.has(depKey)) continue;
+        const dist = longestTo(depKey);
+        if (dist > bestPrevDist) {
+          bestPrevDist = dist;
+          bestPrevKey = depKey;
+        }
       }
     }
-    visiting.delete(id);
+    visiting.delete(key);
     const total = bestPrevDist + span.weightMs;
-    memoDist.set(id, total);
-    memoPrev.set(id, bestPrevId);
+    memoDist.set(key, total);
+    memoPrev.set(key, bestPrevKey);
     return total;
   }
 
-  const hasDependencies = spans.some((span) =>
-    (span.task.blockedBy ?? []).some((depId) => byId.has(depId)),
-  );
-  if (!hasDependencies) return new Set();
-
-  let bestEndId: string | null = null;
+  let bestEndKey: string | null = null;
   let bestScore = -1;
   for (const span of spans) {
-    const score = longestTo(span.id);
+    if (span.task.source !== "vorteo") continue;
     const participates =
-      (span.task.blockedBy ?? []).some((depId) => byId.has(depId)) ||
-      spans.some((other) => other.task.blockedBy?.includes(span.id));
+      hasDependent.has(span.id) ||
+      (span.task.blockedBy ?? []).some((depId) => byId.has(vorteoSpanKey(depId)));
     if (!participates) continue;
+    const score = longestTo(span.id);
     if (score > bestScore) {
       bestScore = score;
-      bestEndId = span.id;
+      bestEndKey = span.id;
     }
   }
 
   const critical = new Set<string>();
-  let cursor = bestEndId;
+  let cursor = bestEndKey;
   while (cursor && !critical.has(cursor)) {
     critical.add(cursor);
     cursor = memoPrev.get(cursor) ?? null;
@@ -197,27 +205,33 @@ function clampFrac(value: number): number {
 function resolveSpanBounds(
   task: AgentTaskItem,
   stamps: ReturnType<typeof resolveTaskTimestamps>,
-  preliminaryEnds: ReadonlyMap<string, number>,
   nowMs: number,
-): { startMs: number; endMs: number } {
+): { hasRealStart: boolean; startMs: number | null; endMs: number | null } {
+  const realStart = stamps.startedAtMs ?? stamps.createdAtMs;
+  if (realStart === null) {
+    return { hasRealStart: false, startMs: null, endMs: null };
+  }
   if (isDoneTask(task)) {
-    const endMs = stamps.completedAtMs ?? stamps.updatedAtMs ?? nowMs;
-    const rawStart =
-      stamps.startedAtMs ?? stamps.createdAtMs ?? endMs - DEFAULT_PENDING_DURATION_MS;
-    return { startMs: rawStart > endMs ? endMs - MINUTE_MS : rawStart, endMs };
+    const endMs = stamps.completedAtMs ?? stamps.updatedAtMs ?? realStart + MINUTE_MS;
+    const safeStart = realStart > endMs ? endMs - MINUTE_MS : realStart;
+    return {
+      hasRealStart: true,
+      startMs: safeStart,
+      endMs: Math.max(safeStart + MINUTE_MS, endMs),
+    };
   }
   if (task.status === "in_progress") {
-    const startMs = stamps.startedAtMs ?? stamps.createdAtMs ?? nowMs - 10 * MINUTE_MS;
-    return { startMs, endMs: Math.max(startMs + MINUTE_MS, nowMs) };
+    return {
+      hasRealStart: true,
+      startMs: realStart,
+      endMs: Math.max(realStart + MINUTE_MS, nowMs),
+    };
   }
-  const depEnds: number[] = [];
-  for (const depId of task.blockedBy ?? []) {
-    const depEnd = preliminaryEnds.get(depId);
-    if (depEnd !== undefined) depEnds.push(depEnd);
-  }
-  const latestDepEnd = depEnds.length > 0 ? Math.max(...depEnds) : nowMs;
-  const startMs = stamps.startedAtMs ?? Math.max(stamps.createdAtMs ?? nowMs, latestDepEnd);
-  return { startMs, endMs: Math.max(startMs + MINUTE_MS, nowMs) };
+  const endMs =
+    stamps.updatedAtMs !== null
+      ? Math.max(realStart + MINUTE_MS, stamps.updatedAtMs)
+      : Math.max(realStart + MINUTE_MS, nowMs);
+  return { hasRealStart: true, startMs: realStart, endMs };
 }
 
 function buildRawSpans(
@@ -226,11 +240,10 @@ function buildRawSpans(
   awaitingAnswer: ReadonlySet<string>,
   nowMs: number,
 ): RawSpan[] {
-  const preliminaryEnds = new Map<string, number>();
   const rawSpans: RawSpan[] = [];
   for (let index = 0; index < tasks.length; index++) {
     const task = tasks[index];
-    const id = task.id ?? `row-${index}`;
+    const id = `${task.source ?? "provider"}:${task.id ?? `row-${index}`}`;
     const linkedAgentId = extractLinkedAgentId(task);
     const linkedAgent = linkedAgentId ? linkedAgents.get(linkedAgentId) : undefined;
     const stamps = resolveTaskTimestamps(task, linkedAgent);
@@ -240,18 +253,21 @@ function buildRawSpans(
       ),
       isReadyToValidate: isReadyToValidateTask(task),
     });
-    const { startMs, endMs } = resolveSpanBounds(task, stamps, preliminaryEnds, nowMs);
-    const { etaMs, etaSource } = estimateTaskEta(task, startMs, nowMs, stage, stamps.etaAtMs);
-    const effectiveEnd = etaMs ?? endMs;
-    preliminaryEnds.set(id, effectiveEnd);
+    const { hasRealStart, startMs, endMs } = resolveSpanBounds(task, stamps, nowMs);
+    const { etaMs, etaSource } = estimateTaskEta(task, startMs, nowMs, stamps.etaAtMs);
+    const weightMs =
+      startMs !== null && (etaMs ?? endMs) !== null
+        ? Math.max(MINUTE_MS, (etaMs ?? endMs)! - startMs)
+        : MINUTE_MS;
     rawSpans.push({
       task,
       id,
+      hasRealStart,
       startMs,
       endMs,
       etaMs,
       etaSource,
-      weightMs: Math.max(MINUTE_MS, effectiveEnd - startMs),
+      weightMs,
       stage,
       linkedAgentId,
     });
@@ -263,13 +279,24 @@ function computeWindowBounds(rawSpans: readonly RawSpan[], nowMs: number) {
   let minMs = nowMs - 15 * MINUTE_MS;
   let maxMs = nowMs + 15 * MINUTE_MS;
   for (const span of rawSpans) {
-    if (span.startMs < minMs) minMs = span.startMs;
-    if (span.endMs > maxMs) maxMs = span.endMs;
+    if (span.startMs !== null && span.startMs < minMs) minMs = span.startMs;
+    if (span.endMs !== null && span.endMs > maxMs) maxMs = span.endMs;
     if (span.etaMs !== null && span.etaMs > maxMs) maxMs = span.etaMs;
   }
   const rawSpan = Math.max(MIN_WINDOW_SPAN_MS, maxMs - minMs);
   const padMs = Math.round(rawSpan * 0.05);
   return { windowStartMs: minMs - padMs, windowEndMs: maxMs + padMs };
+}
+
+function formatEtaLabel(
+  etaMs: number | null,
+  etaSource: WaterfallEtaSource,
+  nowMs: number,
+): string | null {
+  if (etaMs === null || etaSource === null || etaMs <= nowMs) return null;
+  const duration = formatCompactDuration(etaMs - nowMs);
+  if (etaSource === "progress") return `est. ${duration}`;
+  return `ETA ${duration}`;
 }
 
 export function buildWaterfallModel(
@@ -287,21 +314,19 @@ export function buildWaterfallModel(
   const nowFrac = toFrac(nowMs);
 
   const rows: WaterfallTaskRow[] = rawSpans.map((span, rowIndex) => {
-    const etaLabel =
-      span.etaMs !== null && span.etaMs > nowMs
-        ? `ETA ${formatCompactDuration(span.etaMs - nowMs)}`
-        : null;
+    const etaLabel = formatEtaLabel(span.etaMs, span.etaSource, nowMs);
     return {
       task: span.task,
       id: span.id,
       rowIndex,
+      hasRealStart: span.hasRealStart,
       startMs: span.startMs,
       endMs: span.endMs,
       etaMs: span.etaMs,
       etaSource: span.etaSource,
       etaLabel,
-      startFrac: toFrac(span.startMs),
-      endFrac: toFrac(span.endMs),
+      startFrac: span.startMs !== null ? toFrac(span.startMs) : null,
+      endFrac: span.endMs !== null ? toFrac(span.endMs) : null,
       etaFrac: span.etaMs !== null ? toFrac(span.etaMs) : null,
       isCritical: criticalIds.has(span.id),
       stage: span.stage,
@@ -314,8 +339,9 @@ export function buildWaterfallModel(
 
   const edges: WaterfallEdge[] = [];
   for (const row of rows) {
+    if (row.task.source !== "vorteo") continue;
     for (const depId of row.task.blockedBy ?? []) {
-      const from = rowById.get(depId);
+      const from = rowById.get(vorteoSpanKey(depId));
       if (!from) continue;
       edges.push({
         id: `${from.id}->${row.id}`,
@@ -323,18 +349,32 @@ export function buildWaterfallModel(
         toId: row.id,
         fromRowIndex: from.rowIndex,
         toRowIndex: row.rowIndex,
-        fromFrac: from.etaFrac ?? from.endFrac,
-        toFrac: row.startFrac,
+        fromFrac: from.etaFrac ?? from.endFrac ?? nowFrac,
+        toFrac: row.startFrac ?? nowFrac,
         isCritical: criticalIds.has(from.id) && criticalIds.has(row.id),
       });
     }
   }
 
-  const ticks: WaterfallTick[] = [0, 0.25, 0.5, 0.75, 1].map((frac, idx) => ({
-    key: `tick-${idx}`,
-    frac,
-    label: formatTickLabel(windowStartMs + totalSpanMs * frac, nowMs),
-  }));
+  const tickCount = 5;
+  const ticks: WaterfallTick[] = [];
+  for (let i = 0; i < tickCount; i++) {
+    const frac = i / (tickCount - 1);
+    const tickMs = windowStartMs + frac * totalSpanMs;
+    ticks.push({
+      key: `tick-${i}`,
+      frac,
+      label: formatTickLabel(tickMs, nowMs),
+    });
+  }
 
-  return { rows, edges, ticks, windowStartMs, windowEndMs, nowFrac, criticalIds };
+  return {
+    rows,
+    edges,
+    ticks,
+    windowStartMs,
+    windowEndMs,
+    nowFrac,
+    criticalIds,
+  };
 }

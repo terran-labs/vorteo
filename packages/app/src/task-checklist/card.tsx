@@ -335,6 +335,7 @@ function ChecklistExpandedShell({
   serverId,
   agentId,
   tasks,
+  archivedHistoryCount,
   editing,
   compact,
   canMutate,
@@ -365,6 +366,7 @@ function ChecklistExpandedShell({
   serverId: string;
   agentId: string;
   tasks: AgentTaskItem[];
+  archivedHistoryCount: number;
   editing: boolean;
   compact: boolean;
   canMutate: boolean;
@@ -439,6 +441,7 @@ function ChecklistExpandedShell({
             serverId={serverId}
             coordinatorAgentId={agentId}
             tasks={tasks}
+            archivedHistoryCount={archivedHistoryCount}
             viewMode={editing ? "list" : viewMode}
             selectedCategory={activeCategoryKey}
             groupCategoriesInAll={groupCategoriesInAll && showInnerGroupToggle}
@@ -518,6 +521,18 @@ function ChecklistHeaderActions({
   );
 }
 
+function selectChecklistFeatures(
+  session: ReturnType<typeof useSessionStore.getState>["sessions"][string] | undefined,
+) {
+  const features = session?.serverInfo?.features;
+  return {
+    supported: features?.agentChecklistMutations === true,
+    supportsBlocked: features?.checklistBlockedStatus === true,
+    supportsReview: features?.checklistReviewStatus === true,
+    supportsArchive: features?.checklistValidation === true,
+  };
+}
+
 export function ChecklistCard({
   serverId,
   agentId,
@@ -546,21 +561,26 @@ export function ChecklistCard({
     if (width > 0) setBodyWidth(width);
   }, []);
 
-  const { supported, supportsBlocked, supportsReview, supportsArchive, readOnly, questions } =
-    useSessionStore(
-      useShallow((state) => {
-        const session = state.sessions[serverId];
-        const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-        return {
-          supported: session?.serverInfo?.features?.agentChecklistMutations === true,
-          supportsBlocked: session?.serverInfo?.features?.checklistBlockedStatus === true,
-          supportsReview: session?.serverInfo?.features?.checklistReviewStatus === true,
-          supportsArchive: session?.serverInfo?.features?.checklistValidation === true,
-          readOnly: !agent || agent.archivedAt != null,
-          questions: agent?.questions,
-        };
-      }),
-    );
+  const {
+    supported,
+    supportsBlocked,
+    supportsReview,
+    supportsArchive,
+    readOnly,
+    questions,
+    archivedHistoryCount,
+  } = useSessionStore(
+    useShallow((state) => {
+      const session = state.sessions[serverId];
+      const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+      return {
+        ...selectChecklistFeatures(session),
+        readOnly: !agent || agent.archivedAt != null,
+        questions: agent?.questions,
+        archivedHistoryCount: agent?.taskHistoryCounts?.archived ?? 0,
+      };
+    }),
+  );
 
   const { mutation, tasks, canMutate, pending, sendMutation, archiveOrClearCompleted } =
     useChecklistMutations({
@@ -642,7 +662,7 @@ export function ChecklistCard({
   const close = useCallback(() => setEditor({ open: false }), []);
   const add = useCallback(() => open(null), [open]);
 
-  if (tasks.length === 0) return null;
+  if (tasks.length === 0 && archivedHistoryCount === 0) return null;
   if (!supported) return <AgentTaskList inline tasks={tasks} />;
 
   const horizontalRail = compact || (bodyWidth > 0 && bodyWidth < CATEGORY_RAIL_MIN_CARD_WIDTH);
@@ -682,6 +702,7 @@ export function ChecklistCard({
             serverId={serverId}
             agentId={agentId}
             tasks={tasks}
+            archivedHistoryCount={archivedHistoryCount}
             editing={editing}
             compact={compact}
             canMutate={canMutate}
@@ -813,6 +834,8 @@ function ChecklistHistorySections({
   yesterday,
   earlier,
   archived,
+  archivedCount,
+  archivedLoading,
   todayOpen,
   yesterdayOpen,
   earlierOpen,
@@ -827,6 +850,8 @@ function ChecklistHistorySections({
   yesterday: AgentTaskItem[];
   earlier: AgentTaskItem[];
   archived: AgentTaskItem[];
+  archivedCount: number;
+  archivedLoading: boolean;
   todayOpen: boolean;
   yesterdayOpen: boolean;
   earlierOpen: boolean;
@@ -840,7 +865,8 @@ function ChecklistHistorySections({
   const hasToday = today.length > 0;
   const hasYesterday = yesterday.length > 0;
   const hasEarlier = earlier.length > 0;
-  const hasArchived = archived.length > 0;
+  const effectiveArchivedCount = Math.max(archived.length, archivedCount);
+  const hasArchived = effectiveArchivedCount > 0;
   const todayTestId =
     !hasEarlier && !hasYesterday ? "checklist-done-fold" : "checklist-history-today";
   const yesterdayTestId = !hasEarlier ? "checklist-done-fold" : "checklist-history-yesterday";
@@ -913,12 +939,17 @@ function ChecklistHistorySections({
       {hasArchived ? (
         <View style={styles.archivedSection} testID="checklist-archived-section">
           <HistoryFoldRow
-            label={`Archived (${archived.length})`}
+            label={`Archived (${effectiveArchivedCount})`}
             expanded={archivedOpen}
             onPress={toggleArchived}
             testID="checklist-archived-fold"
           />
-          {archivedOpen ? (
+          {archivedOpen && archivedLoading && archived.length === 0 ? (
+            <View style={styles.emptyInbox}>
+              <Text style={styles.emptyInboxText}>Loading archived tasks…</Text>
+            </View>
+          ) : null}
+          {archivedOpen && archived.length > 0 ? (
             <DraggableList
               data={archived}
               keyExtractor={taskKey}
@@ -1011,10 +1042,134 @@ function selectVisibleChecklistTasks({
   });
 }
 
+function useArchivedChecklistTasks({
+  client,
+  coordinatorAgentId,
+  archivedTasks,
+  archivedHistoryCount,
+  canMutate,
+  supportsArchive,
+  reorder,
+}: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  coordinatorAgentId: string;
+  archivedTasks: AgentTaskItem[];
+  archivedHistoryCount: number;
+  canMutate: boolean;
+  supportsArchive: boolean;
+  reorder: (input: ChecklistMutation) => Promise<unknown>;
+}) {
+  const [remoteArchived, setRemoteArchived] = useState<AgentTaskItem[]>([]);
+  const [archivedLoading, setArchivedLoading] = useState(false);
+  const [archiveRefreshEpoch, setArchiveRefreshEpoch] = useState(0);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
+
+  const archiveIds = useCallback(
+    (ids: string[], archived = true) => {
+      if (ids.length === 0 || !canMutate || !supportsArchive) return;
+      void reorder({ operation: "archive", ids, archived })
+        .then(() => {
+          setArchiveRefreshEpoch((n) => n + 1);
+          return undefined;
+        })
+        .catch(() => undefined);
+    },
+    [canMutate, supportsArchive, reorder],
+  );
+
+  // Clear cached archived tasks and collapse the accordion once nothing remains archived.
+  useEffect(() => {
+    if (archivedHistoryCount === 0 && archivedTasks.length === 0) {
+      setRemoteArchived([]);
+      setArchivedOpen(false);
+    }
+  }, [archivedHistoryCount, archivedTasks.length]);
+
+  // Load archived tasks on demand when the collapsed Archived section is expanded, and refresh
+  // after archive/restore actions or archived-count updates from the Host.
+  useEffect(() => {
+    if (!archivedOpen || !client || typeof client.getAgentChecklistPage !== "function") return;
+    if (archivedHistoryCount === 0 && archivedTasks.length === 0) {
+      setRemoteArchived([]);
+      return;
+    }
+    let cancelled = false;
+    setArchivedLoading(true);
+    void client
+      .getAgentChecklistPage(coordinatorAgentId, {
+        filter: "archived",
+        offset: 0,
+        limit: 100,
+      })
+      .then((page) => {
+        if (!cancelled) setRemoteArchived(page.tasks.filter(isArchivedTask));
+        return undefined;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setArchivedLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    archivedOpen,
+    archivedHistoryCount,
+    archivedTasks.length,
+    archiveRefreshEpoch,
+    client,
+    coordinatorAgentId,
+  ]);
+
+  const combinedArchived = useMemo(() => {
+    if (remoteArchived.length === 0) return archivedTasks;
+    const byId = new Map<string, AgentTaskItem>();
+    for (const item of remoteArchived) {
+      if (item.id) byId.set(item.id, item);
+    }
+    for (const item of archivedTasks) {
+      if (item.id) byId.set(item.id, item);
+    }
+    return Array.from(byId.values());
+  }, [archivedTasks, remoteArchived]);
+
+  return {
+    combinedArchived,
+    archivedLoading,
+    archivedOpen,
+    toggleArchived,
+    archiveIds,
+  };
+}
+
+const EMPTY_HISTORY_GROUPS = {
+  today: EMPTY_TASKS,
+  yesterday: EMPTY_TASKS,
+  earlier: EMPTY_TASKS,
+};
+
+function resolveArchivedView(
+  editing: boolean,
+  combinedArchived: AgentTaskItem[],
+  selectedCategory: string,
+  archivedHistoryCount: number,
+) {
+  const filteredArchived = editing
+    ? combinedArchived
+    : filterTasksByCategory(combinedArchived, selectedCategory);
+  const totalArchivedBadgeCount =
+    editing || selectedCategory === CATEGORY_ALL_KEY
+      ? Math.max(filteredArchived.length, archivedHistoryCount)
+      : filteredArchived.length;
+  return { filteredArchived, totalArchivedBadgeCount };
+}
+
 function ChecklistBody({
   serverId,
   coordinatorAgentId,
   tasks,
+  archivedHistoryCount,
   viewMode,
   selectedCategory,
   groupCategoriesInAll,
@@ -1033,6 +1188,7 @@ function ChecklistBody({
   serverId: string;
   coordinatorAgentId: string;
   tasks: AgentTaskItem[];
+  archivedHistoryCount: number;
   viewMode: MonitorViewMode;
   selectedCategory: string;
   groupCategoriesInAll: boolean;
@@ -1048,8 +1204,9 @@ function ChecklistBody({
   sendMutation: (input: ChecklistMutation) => void;
   reorder: (input: ChecklistMutation) => Promise<unknown>;
 }) {
+  const client = useHostRuntimeClient(serverId);
   const managed = useMemo(
-    () => tasks.filter((task) => task.source === "vorteo" && task.id),
+    () => tasks.filter((task) => task.source === "vorteo" && task.id && !isArchivedTask(task)),
     [tasks],
   );
   const onDragActive = useContext(QueueDragScrollContext);
@@ -1081,10 +1238,7 @@ function ChecklistBody({
   );
 
   const archivedTasks = useMemo(() => tasks.filter((task) => isArchivedTask(task)), [tasks]);
-  const nonArchivedTasks = useMemo(
-    () => (editing ? tasks : tasks.filter((task) => !isArchivedTask(task))),
-    [editing, tasks],
-  );
+  const nonArchivedTasks = useMemo(() => tasks.filter((task) => !isArchivedTask(task)), [tasks]);
 
   const visibleTasks = useMemo(
     () =>
@@ -1125,8 +1279,8 @@ function ChecklistBody({
     [historyDone, nowMs],
   );
   const activeRows = useMemo(
-    () => (editing ? tasks : [...arranged.needsYou, ...arranged.ahead]),
-    [editing, tasks, arranged.needsYou, arranged.ahead],
+    () => (editing ? nonArchivedTasks : [...arranged.needsYou, ...arranged.ahead]),
+    [editing, nonArchivedTasks, arranged.needsYou, arranged.ahead],
   );
   const activeCategoryGroups = useMemo(
     () =>
@@ -1139,7 +1293,6 @@ function ChecklistBody({
   const [todayOpen, setTodayOpen] = useState(true);
   const [yesterdayOpen, setYesterdayOpen] = useState(false);
   const [earlierOpen, setEarlierOpen] = useState(false);
-  const [archivedOpen, setArchivedOpen] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -1148,7 +1301,6 @@ function ChecklistBody({
   const toggleToday = useCallback(() => setTodayOpen((v) => !v), []);
   const toggleYesterday = useCallback(() => setYesterdayOpen((v) => !v), []);
   const toggleEarlier = useCallback(() => setEarlierOpen((v) => !v), []);
-  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
   const toggleWaterfallEarlier = useCallback(() => setWaterfallIncludeEarlier((v) => !v), []);
   const toggleCategoryGroup = useCallback((key: string) => {
     setCollapsedCategories((prev) => {
@@ -1159,13 +1311,16 @@ function ChecklistBody({
     });
   }, []);
 
-  const archiveIds = useCallback(
-    (ids: string[], archived = true) => {
-      if (ids.length === 0 || !canMutate || !supportsArchive) return;
-      sendMutation({ operation: "archive", ids, archived });
-    },
-    [canMutate, supportsArchive, sendMutation],
-  );
+  const { combinedArchived, archivedLoading, archivedOpen, toggleArchived, archiveIds } =
+    useArchivedChecklistTasks({
+      client,
+      coordinatorAgentId,
+      archivedTasks,
+      archivedHistoryCount,
+      canMutate,
+      supportsArchive,
+      reorder,
+    });
 
   const archiveAllValidated = useCallback(() => {
     const ids = readyToValidate.flatMap((task) => (task.id ? [task.id] : []));
@@ -1178,6 +1333,7 @@ function ChecklistBody({
         serverId={serverId}
         coordinatorAgentId={coordinatorAgentId}
         info={info}
+        compact={compact}
         canMutate={canMutate}
         canReorder={editing && canMutate && managed.length > 1}
         editing={editing}
@@ -1187,12 +1343,14 @@ function ChecklistBody({
         nowMs={nowMs}
         open={open}
         mutate={sendMutation}
+        mutateAsync={reorder}
         onArchive={archiveIds}
       />
     ),
     [
       serverId,
       coordinatorAgentId,
+      compact,
       canMutate,
       editing,
       managed.length,
@@ -1202,6 +1360,7 @@ function ChecklistBody({
       nowMs,
       open,
       sendMutation,
+      reorder,
       archiveIds,
     ],
   );
@@ -1275,9 +1434,15 @@ function ChecklistBody({
 
   const showGroupedActive = !editing && groupCategoriesInAll && activeCategoryGroups.length > 0;
   const showFlatActive = !showGroupedActive && activeRows.length > 0;
-  const filteredArchived = editing ? [] : filterTasksByCategory(archivedTasks, selectedCategory);
+  const { filteredArchived, totalArchivedBadgeCount } = resolveArchivedView(
+    editing,
+    combinedArchived,
+    selectedCategory,
+    archivedHistoryCount,
+  );
+  const historyToShow = editing ? EMPTY_HISTORY_GROUPS : historyGroups;
 
-  if (!editing && visibleTasks.length === 0 && filteredArchived.length === 0) {
+  if (!editing && visibleTasks.length === 0 && totalArchivedBadgeCount === 0) {
     return (
       <View style={styles.emptyInbox} testID="checklist-empty-filter">
         <Text style={styles.emptyInboxText}>
@@ -1327,23 +1492,23 @@ function ChecklistBody({
         />
       ) : null}
 
-      {!editing ? (
-        <ChecklistHistorySections
-          today={historyGroups.today}
-          yesterday={historyGroups.yesterday}
-          earlier={historyGroups.earlier}
-          archived={filteredArchived}
-          todayOpen={todayOpen}
-          yesterdayOpen={yesterdayOpen}
-          earlierOpen={earlierOpen}
-          archivedOpen={archivedOpen}
-          toggleToday={toggleToday}
-          toggleYesterday={toggleYesterday}
-          toggleEarlier={toggleEarlier}
-          toggleArchived={toggleArchived}
-          renderRow={renderRow}
-        />
-      ) : null}
+      <ChecklistHistorySections
+        today={historyToShow.today}
+        yesterday={historyToShow.yesterday}
+        earlier={historyToShow.earlier}
+        archived={filteredArchived}
+        archivedCount={totalArchivedBadgeCount}
+        archivedLoading={archivedLoading}
+        todayOpen={todayOpen}
+        yesterdayOpen={yesterdayOpen}
+        earlierOpen={earlierOpen}
+        archivedOpen={archivedOpen}
+        toggleToday={toggleToday}
+        toggleYesterday={toggleYesterday}
+        toggleEarlier={toggleEarlier}
+        toggleArchived={toggleArchived}
+        renderRow={renderRow}
+      />
     </>
   );
 }
@@ -1481,6 +1646,7 @@ function ChecklistRowActionButtons({
   linkedId,
   hasLinks,
   mutate,
+  mutateAsync,
   onArchiveOne,
   onRestoreOne,
   onDetails,
@@ -1498,6 +1664,7 @@ function ChecklistRowActionButtons({
   linkedId: string | null;
   hasLinks: boolean;
   mutate: (input: ChecklistMutation) => void;
+  mutateAsync?: (input: ChecklistMutation) => Promise<unknown>;
   onArchiveOne: () => void;
   onRestoreOne: () => void;
   onDetails: () => void;
@@ -1540,6 +1707,7 @@ function ChecklistRowActionButtons({
           linkedAgentId={linkedId}
           canMutate={canMutate}
           mutate={mutate}
+          mutateAsync={mutateAsync}
         />
       ) : null}
       {editing ? (
@@ -1571,6 +1739,7 @@ function ChecklistRowExtras({
   awaitingOwnerAnswer,
   nowMs,
   mutate,
+  mutateAsync,
   onArchiveOne,
   onRestoreOne,
   onDetails,
@@ -1592,6 +1761,7 @@ function ChecklistRowExtras({
   awaitingOwnerAnswer: boolean;
   nowMs: number;
   mutate: (input: ChecklistMutation) => void;
+  mutateAsync?: (input: ChecklistMutation) => Promise<unknown>;
   onArchiveOne: () => void;
   onRestoreOne: () => void;
   onDetails: () => void;
@@ -1626,6 +1796,7 @@ function ChecklistRowExtras({
         linkedId={linkedId}
         hasLinks={hasLinks}
         mutate={mutate}
+        mutateAsync={mutateAsync}
         onArchiveOne={onArchiveOne}
         onRestoreOne={onRestoreOne}
         onDetails={onDetails}
@@ -1647,7 +1818,7 @@ function resolveRowFlags(
   const title = running && task.activeForm ? task.activeForm : task.text;
   const managed = task.source === "vorteo" && Boolean(task.id);
   const readyToValidate = !editing && isReadyToValidateTask(task);
-  const archived = !editing && isArchivedTask(task);
+  const archived = isArchivedTask(task);
   const awaitingOwnerAnswer = Boolean(managed && task.id && awaitingAnswer.has(task.id));
   return {
     completed,
@@ -1666,6 +1837,7 @@ function ChecklistRow({
   serverId,
   coordinatorAgentId,
   info,
+  compact,
   canMutate,
   canReorder,
   editing,
@@ -1675,11 +1847,13 @@ function ChecklistRow({
   nowMs,
   open,
   mutate,
+  mutateAsync,
   onArchive,
 }: {
   serverId: string;
   coordinatorAgentId: string;
   info: DraggableRenderItemInfo<AgentTaskItem>;
+  compact: boolean;
   canMutate: boolean;
   canReorder: boolean;
   editing: boolean;
@@ -1689,6 +1863,7 @@ function ChecklistRow({
   nowMs: number;
   open: (task: AgentTaskItem) => void;
   mutate: (input: ChecklistMutation) => void;
+  mutateAsync?: (input: ChecklistMutation) => Promise<unknown>;
   onArchive: (ids: string[], archived: boolean) => void;
 }) {
   const task = info.item;
@@ -1704,63 +1879,75 @@ function ChecklistRow({
     if (task.id) onArchive([task.id], false);
   }, [task.id, onArchive]);
 
-  const dragDisabled = !flags.managed || !canReorder;
+  const dragDisabled = !flags.managed || !canReorder || flags.archived;
   const holdToDrag = isNative && !dragDisabled ? info.drag : undefined;
+
+  const extras = (
+    <ChecklistRowExtras
+      serverId={serverId}
+      coordinatorAgentId={coordinatorAgentId}
+      task={task}
+      editing={editing}
+      canMutate={canMutate}
+      supportsArchive={supportsArchive}
+      readyToValidate={flags.readyToValidate}
+      archived={flags.archived}
+      blocked={flags.blocked}
+      review={flags.review}
+      running={flags.running}
+      linkedId={linkedId}
+      linkedAgent={linkedAgent}
+      awaitingOwnerAnswer={flags.awaitingOwnerAnswer}
+      nowMs={nowMs}
+      mutate={mutate}
+      mutateAsync={mutateAsync}
+      onArchiveOne={archiveOne}
+      onRestoreOne={restoreOne}
+      onDetails={details}
+      holdToDrag={holdToDrag}
+    />
+  );
 
   return (
     <ListDragRow info={info} disabled={dragDisabled} testID={`checklist-drag-${task.id}`}>
-      <TaskCardRow style={info.isActive && styles.active} testID={`checklist-row-${task.id}`}>
-        <TaskCardRowIcon>
-          {editing ? (
-            <ChecklistCheckbox
-              task={task}
-              completed={flags.completed}
-              running={flags.running}
-              disabled={!flags.managed || !canMutate}
-              mutate={mutate}
-              onLongPress={holdToDrag}
-            />
-          ) : (
-            <ChecklistStatusIcon task={task} completed={flags.completed} running={flags.running} />
-          )}
-        </TaskCardRowIcon>
-        <TruncatedText
-          numberOfLines={1}
-          tooltipLabel={task.text}
-          tooltipDescription={checklistRowTooltip(task, flags.title)}
-          style={[
-            taskCardStyles.rowText,
-            styles.title,
-            flags.running && styles.running,
-            flags.completed && !flags.readyToValidate && styles.completed,
-            flags.readyToValidate && styles.readyTitle,
-          ]}
-        >
-          {flags.title}
-        </TruncatedText>
-        <ChecklistRowExtras
-          serverId={serverId}
-          coordinatorAgentId={coordinatorAgentId}
-          task={task}
-          editing={editing}
-          canMutate={canMutate}
-          supportsArchive={supportsArchive}
-          readyToValidate={flags.readyToValidate}
-          archived={flags.archived}
-          blocked={flags.blocked}
-          review={flags.review}
-          running={flags.running}
-          linkedId={linkedId}
-          linkedAgent={linkedAgent}
-          awaitingOwnerAnswer={flags.awaitingOwnerAnswer}
-          nowMs={nowMs}
-          mutate={mutate}
-          onArchiveOne={archiveOne}
-          onRestoreOne={restoreOne}
-          onDetails={details}
-          holdToDrag={holdToDrag}
-        />
-      </TaskCardRow>
+      <View style={compact ? styles.compactRowWrap : undefined} testID={`checklist-row-${task.id}`}>
+        <TaskCardRow style={info.isActive && styles.active}>
+          <TaskCardRowIcon>
+            {editing ? (
+              <ChecklistCheckbox
+                task={task}
+                completed={flags.completed}
+                running={flags.running}
+                disabled={!flags.managed || !canMutate}
+                mutate={mutate}
+                onLongPress={holdToDrag}
+              />
+            ) : (
+              <ChecklistStatusIcon
+                task={task}
+                completed={flags.completed}
+                running={flags.running}
+              />
+            )}
+          </TaskCardRowIcon>
+          <TruncatedText
+            numberOfLines={compact ? 2 : 1}
+            tooltipLabel={task.text}
+            tooltipDescription={checklistRowTooltip(task, flags.title)}
+            style={[
+              taskCardStyles.rowText,
+              styles.title,
+              flags.running && styles.running,
+              flags.completed && !flags.readyToValidate && styles.completed,
+              flags.readyToValidate && styles.readyTitle,
+            ]}
+          >
+            {flags.title}
+          </TruncatedText>
+          {!compact ? extras : null}
+        </TaskCardRow>
+        {compact ? <View style={styles.compactExtrasRow}>{extras}</View> : null}
+      </View>
     </ListDragRow>
   );
 }
@@ -1915,6 +2102,16 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.statusDotDanger,
   },
   title: { flex: 1, minWidth: 0 },
+  compactRowWrap: { width: "100%" },
+  compactExtrasRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+    paddingLeft: 34,
+    paddingRight: theme.spacing[3],
+    paddingBottom: theme.spacing[1.5],
+  },
   readyTitle: { color: theme.colors.foreground },
   progress: {
     flexShrink: 0,

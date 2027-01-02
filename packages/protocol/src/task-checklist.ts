@@ -117,7 +117,7 @@ export const ChecklistMutationSchema = z.discriminatedUnion("operation", [
       expectedTask: AgentTaskItemSchema.optional(),
     })
     .strict(),
-  z.object({ operation: z.literal("reorder"), ids: z.array(z.string()).max(500) }).strict(),
+  z.object({ operation: z.literal("reorder"), ids: z.array(z.string()).max(2500) }).strict(),
   z
     .object({
       operation: z.literal("validate"),

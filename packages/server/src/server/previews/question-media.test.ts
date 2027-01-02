@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -13,7 +13,7 @@ import type {
   AgentTimelineItem,
 } from "../agent/agent-sdk-types.js";
 import { PreviewsService } from "./service.js";
-import { PreviewStore } from "./store.js";
+import { PreviewError, PreviewStore, validateModel3dFile } from "./store.js";
 
 const logger = pino({ level: "silent" });
 
@@ -511,4 +511,54 @@ test("freezes valid .glb and .gltf 3D models for question options and artifacts,
       agentId,
     ),
   ).rejects.toThrow(/valid binary glTF/i);
+});
+
+test("validateModel3dFile reads only the 12-byte GLB header and rejects oversized glTF and question media from stat before reading", async () => {
+  // 2.2 GiB sparse GLB (exceeds Node's 2 GiB readFile limit) with valid 12-byte glTF 2.0 header.
+  // Fails immediately with ERR_FS_FILE_TOO_LARGE if implementation ever calls readFile on .glb.
+  const hugeGlb = path.join(root, "huge.glb");
+  const header = Buffer.alloc(12);
+  header.write("glTF", 0, "ascii");
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(60 * 1024 * 1024, 8);
+  await writeFile(hugeGlb, header);
+  await truncate(hugeGlb, 2_200_000_000);
+
+  // Validates from the 12-byte header alone without reading the file into memory.
+  expect(await validateModel3dFile(hugeGlb, ".glb")).toBe("model/gltf-binary");
+
+  // 60 MB sparse GLB for question-media stat-before-copy limit check.
+  const largeGlb = path.join(root, "large.glb");
+  await writeFile(largeGlb, header);
+  await truncate(largeGlb, 60 * 1024 * 1024);
+
+  // 51 MB sparse .gltf containing invalid JSON must fail with too_large from stat BEFORE parsing.
+  const largeGltf = path.join(root, "large.gltf");
+  await writeFile(largeGltf, "not valid json");
+  await truncate(largeGltf, 51 * 1024 * 1024);
+  await expect(validateModel3dFile(largeGltf, ".gltf")).rejects.toMatchObject({
+    name: "PreviewError",
+    code: "too_large",
+  });
+
+  // Also check custom threshold refuses invalid JSON with too_large before reading/parsing.
+  const smallInvalidGltf = path.join(root, "invalid-big.gltf");
+  await writeFile(smallInvalidGltf, "not-json".repeat(200));
+  await expect(validateModel3dFile(smallInvalidGltf, ".gltf", 512)).rejects.toMatchObject({
+    name: "PreviewError",
+    code: "too_large",
+  });
+
+  // Question media freezes check stat.size before copying or reading for .glb, .gltf, and images.
+  await expect(store.freezeQuestionMedia(largeGlb)).rejects.toBeInstanceOf(PreviewError);
+  await expect(store.freezeQuestionMedia(largeGlb)).rejects.toMatchObject({ code: "too_large" });
+  await expect(store.freezeQuestionMedia(largeGltf)).rejects.toMatchObject({ code: "too_large" });
+
+  const largePng = path.join(root, "large.png");
+  await writeFile(largePng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  await truncate(largePng, 26 * 1024 * 1024);
+  await expect(store.freezeQuestionMedia(largePng)).rejects.toMatchObject({ code: "too_large" });
+
+  // No orphan directories left behind after stat-rejected uploads.
+  expect(await listQuestionMediaDirs()).toEqual([]);
 });

@@ -507,10 +507,6 @@ function pickTaskTimestamps(
 function compactSummaryTask(
   task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
 ): NonNullable<AgentSnapshotPayload["tasks"]>[number] {
-  const checksSummary =
-    task.checks && task.checks.length > 0
-      ? { passed: task.checks.filter((check) => check.done).length, total: task.checks.length }
-      : task.checksSummary;
   const linkedAgentId = task.linkedAgentId ?? extractSummaryLinkedAgentId(task.metadata);
   const wakeConditionKind = task.wakeConditionKind ?? task.wakeCondition?.kind;
   return {
@@ -520,24 +516,14 @@ function compactSummaryTask(
     ...(task.status !== undefined ? { status: task.status } : {}),
     ...(task.owner !== undefined ? { owner: task.owner } : {}),
     ...(task.progress !== undefined ? { progress: task.progress } : {}),
+    ...(task.checks !== undefined ? { checks: task.checks } : {}),
     ...(task.source !== undefined ? { source: task.source } : {}),
     ...(task.category !== undefined ? { category: task.category } : {}),
     ...(task.blockedBy && task.blockedBy.length > 0 ? { blockedBy: task.blockedBy } : {}),
     ...pickTaskTimestamps(task),
-    ...(checksSummary !== undefined ? { checksSummary } : {}),
     ...(wakeConditionKind !== undefined ? { wakeConditionKind } : {}),
     ...(linkedAgentId !== undefined ? { linkedAgentId } : {}),
   };
-}
-
-function isHistoricalCompletedSummaryTask(
-  task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
-): boolean {
-  const done = task.completed || task.status === "completed";
-  if (!done) return false;
-  // Ready-to-validate tasks (completed with a completedAt timestamp and not yet validated)
-  // stay in the lean summary so /tasks and Ready-to-Validate badges render immediately.
-  return !task.completedAt || Boolean(task.validatedAt);
 }
 
 function compactSummaryPersistence(
@@ -565,12 +551,15 @@ function compactSummaryPersistence(
 /**
  * Lightweight directory projection for sidebar and global-badge consumers.
  * Omits thread journals, closed question history, heavy task prose/metadata,
- * and large prompt strings stored in persistence metadata.
+ * archived task records (reported via taskHistoryCounts.archived), and large
+ * prompt strings stored in persistence metadata.
  */
 export function projectAgentSnapshotSummary(
   snapshot: AgentSnapshotPayload,
-  /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
-  options?: { waitingAnswers?: boolean },
+  options?: {
+    /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
+    waitingAnswers?: boolean;
+  },
 ): AgentSnapshotPayload {
   const { journal: _journal, ...projected } = snapshot;
   projected.persistence = compactSummaryPersistence(snapshot.persistence);
@@ -582,7 +571,6 @@ export function projectAgentSnapshotSummary(
     );
   }
   if (snapshot.tasks !== undefined) {
-    let completedHistory = 0;
     let archivedHistory = 0;
     const summaryTasks: NonNullable<AgentSnapshotPayload["tasks"]> = [];
     for (const task of snapshot.tasks) {
@@ -590,16 +578,12 @@ export function projectAgentSnapshotSummary(
         archivedHistory += 1;
         continue;
       }
-      if (isHistoricalCompletedSummaryTask(task)) {
-        completedHistory += 1;
-        continue;
-      }
       summaryTasks.push(compactSummaryTask(task));
     }
     projected.tasks = summaryTasks;
-    if (completedHistory > 0 || archivedHistory > 0) {
+    if (archivedHistory > 0) {
       projected.taskHistoryCounts = {
-        completed: completedHistory,
+        completed: 0,
         archived: archivedHistory,
       };
     }

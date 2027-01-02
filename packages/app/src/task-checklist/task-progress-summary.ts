@@ -11,15 +11,17 @@ export interface TaskProgressSummary {
 /** Progress worth showing for an unfinished item, or null when it has none to report. */
 export function taskProgressSummary(task: AgentTaskItem): TaskProgressSummary | null {
   if (task.completed || task.status === "completed") return null;
-  const checks = task.checks ?? [];
-  const passed = checks.filter((check) => check.done).length;
+  const checksCount = task.checks ? task.checks.length : (task.checksSummary?.total ?? 0);
+  const passed = task.checks
+    ? task.checks.filter((check) => check.done).length
+    : (task.checksSummary?.passed ?? 0);
   const percent = task.progress ?? 0;
-  if (checks.length === 0 && percent <= 0) return null;
+  if (checksCount === 0 && percent <= 0) return null;
   return {
     percent,
-    source: checks.length > 0 ? "checks" : "estimate",
+    source: checksCount > 0 ? "checks" : "estimate",
     passed,
-    checks: checks.length,
+    checks: checksCount,
   };
 }
 

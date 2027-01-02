@@ -7,6 +7,7 @@ import type { OrbitControls as OrbitControlsType } from "three/examples/jsm/cont
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { isAllowedGltfResourceUrl, MAX_MODEL_3D_CLIENT_BYTES } from "./model-3d-url";
 import type { Model3dLightingPreset, Model3dViewerProps } from "./model-3d-viewer";
 
 export type { Model3dLightingPreset, Model3dViewerProps };
@@ -91,6 +92,7 @@ interface ViewerRig {
   modelRoot: ThreeTypes.Object3D | null;
   defaultCameraPos: ThreeTypes.Vector3;
   defaultTarget: ThreeTypes.Vector3;
+  requestRender: () => void;
 }
 
 const hudIcon = () => ({ color: "#F8FAFC" });
@@ -128,10 +130,17 @@ function applyModelWireframe(root: ThreeTypes.Object3D | null, enabled: boolean)
 function disposeObject3D(root: ThreeTypes.Object3D | null): void {
   if (!root) return;
   root.traverse((node) => {
-    const mesh = node as ThreeTypes.Mesh;
-    if (!mesh.isMesh) return;
-    mesh.geometry?.dispose();
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const candidate = node as ThreeTypes.Object3D & {
+      isMesh?: boolean;
+      isLine?: boolean;
+      isPoints?: boolean;
+      geometry?: ThreeTypes.BufferGeometry;
+      material?: ThreeTypes.Material | ThreeTypes.Material[];
+    };
+    if (!candidate.isMesh && !candidate.isLine && !candidate.isPoints) return;
+    candidate.geometry?.dispose();
+    if (!candidate.material) return;
+    const materials = Array.isArray(candidate.material) ? candidate.material : [candidate.material];
     for (const mat of materials) {
       if (!mat) continue;
       for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
@@ -296,12 +305,60 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
     if (!container) return;
 
     let cancelled = false;
+    let failed = false;
+    let contextLost = false;
     let rafId = 0;
     let observer: ResizeObserver | null = null;
     let renderer: ThreeTypes.WebGLRenderer | null = null;
     let canvas: HTMLCanvasElement | null = null;
     let stopAutoSpinListener: (() => void) | null = null;
+    let controlsChangeListener: (() => void) | null = null;
+    let handleVisibilityChange: (() => void) | null = null;
+    let handleContextLost: ((event: Event) => void) | null = null;
+    let handleContextRestored: (() => void) | null = null;
     const abort = new AbortController();
+
+    const releaseGpu = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      observer?.disconnect();
+      observer = null;
+      if (handleVisibilityChange) {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+        handleVisibilityChange = null;
+      }
+      if (canvas) {
+        if (handleContextLost) canvas.removeEventListener("webglcontextlost", handleContextLost);
+        if (handleContextRestored)
+          canvas.removeEventListener("webglcontextrestored", handleContextRestored);
+      }
+      const rig = rigRef.current;
+      if (rig) {
+        if (stopAutoSpinListener) rig.controls.removeEventListener("start", stopAutoSpinListener);
+        if (controlsChangeListener)
+          rig.controls.removeEventListener("change", controlsChangeListener);
+        rig.controls.dispose();
+        disposeObject3D(rig.modelRoot);
+        if (rig.grid) {
+          rig.grid.geometry.dispose();
+          if (Array.isArray(rig.grid.material)) {
+            for (const m of rig.grid.material) m.dispose();
+          } else {
+            rig.grid.material.dispose();
+          }
+        }
+        rigRef.current = null;
+      }
+      if (renderer) {
+        renderer.forceContextLoss();
+        renderer.dispose();
+        renderer = null;
+      }
+      canvas?.remove();
+      canvas = null;
+    };
 
     setStatus("loading");
     setErrorText(null);
@@ -333,16 +390,40 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
         canvas.style.width = "100%";
         canvas.style.height = "100%";
         canvas.style.display = "block";
-        canvas.style.touchAction = "none";
+        canvas.style.touchAction = compact ? "pan-y" : "none";
         container.replaceChildren(canvas);
 
         const scene = new THREE.Scene();
         const camera = new THREE.PerspectiveCamera(42, width / initialHeight, 0.01, 500);
         const controls = new OrbitControls(camera, canvas);
-        controls.enableDamping = true;
-        controls.dampingFactor = 0.08;
+        controls.enableDamping = false;
+        controls.enableZoom = !compact;
         controls.autoRotate = autoSpinRef.current;
         controls.autoRotateSpeed = 2.0;
+
+        const canRender = () =>
+          !cancelled &&
+          !failed &&
+          !contextLost &&
+          Boolean(renderer) &&
+          document.visibilityState === "visible" &&
+          container.clientWidth > 0 &&
+          container.clientHeight > 0;
+
+        const renderFrame = () => {
+          rafId = 0;
+          if (!canRender() || !renderer) return;
+          controls.update();
+          renderer.render(scene, camera);
+          if (autoSpinRef.current) {
+            rafId = window.requestAnimationFrame(renderFrame);
+          }
+        };
+
+        const requestRender = () => {
+          if (rafId || !canRender()) return;
+          rafId = window.requestAnimationFrame(renderFrame);
+        };
 
         stopAutoSpinListener = () => {
           if (controls.autoRotate) {
@@ -350,7 +431,40 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
             setAutoSpin(false);
           }
         };
+        controlsChangeListener = () => requestRender();
         controls.addEventListener("start", stopAutoSpinListener);
+        controls.addEventListener("change", controlsChangeListener);
+
+        handleVisibilityChange = () => {
+          if (document.visibilityState === "hidden") {
+            if (rafId) {
+              window.cancelAnimationFrame(rafId);
+              rafId = 0;
+            }
+          } else {
+            requestRender();
+          }
+        };
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+
+        handleContextLost = (event: Event) => {
+          event.preventDefault();
+          contextLost = true;
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          setErrorText("3D graphics context was paused by the browser.");
+          setStatus("error");
+        };
+        handleContextRestored = () => {
+          contextLost = false;
+          setErrorText(null);
+          setStatus("ready");
+          requestRender();
+        };
+        canvas.addEventListener("webglcontextlost", handleContextLost);
+        canvas.addEventListener("webglcontextrestored", handleContextRestored);
 
         const hemi = new THREE.HemisphereLight(0xf4f7ff, 0x262c3a, 1.0);
         const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -374,38 +488,53 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
           modelRoot: null,
           defaultCameraPos: new THREE.Vector3(2, 1.5, 2.5),
           defaultTarget: new THREE.Vector3(0, 0, 0),
+          requestRender,
         };
         applyLightingPalette(rig, lightingRef.current);
         rigRef.current = rig;
 
         const resize = () => {
           if (!renderer || !container) return;
-          const nextW = Math.max(container.clientWidth, 1);
-          const nextH = Math.max(container.clientHeight, 1);
+          const nextW = container.clientWidth;
+          const nextH = container.clientHeight;
+          if (nextW <= 0 || nextH <= 0) {
+            if (rafId) {
+              window.cancelAnimationFrame(rafId);
+              rafId = 0;
+            }
+            return;
+          }
           camera.aspect = nextW / nextH;
           camera.updateProjectionMatrix();
           renderer.setSize(nextW, nextH, false);
+          requestRender();
         };
         observer = new ResizeObserver(resize);
         observer.observe(container);
-
-        const animate = () => {
-          if (cancelled || !renderer) return;
-          controls.update();
-          renderer.render(scene, camera);
-          rafId = window.requestAnimationFrame(animate);
-        };
-        rafId = window.requestAnimationFrame(animate);
 
         const response = await fetch(uri, { signal: abort.signal, credentials: "omit" });
         if (!response.ok) {
           throw new Error(`Could not load 3D model (HTTP ${response.status}).`);
         }
+        const declaredSize = Number(response.headers.get("content-length"));
+        if (Number.isFinite(declaredSize) && declaredSize > MAX_MODEL_3D_CLIENT_BYTES) {
+          throw new Error("3D model exceeds the 50 MB inline preview limit.");
+        }
         const buffer = await response.arrayBuffer();
+        if (buffer.byteLength > MAX_MODEL_3D_CLIENT_BYTES) {
+          throw new Error("3D model exceeds the 50 MB inline preview limit.");
+        }
         if (cancelled) return;
 
         const baseUrl = uri.slice(0, uri.lastIndexOf("/") + 1);
-        const loader = new GLTFLoader();
+        const manager = new THREE.LoadingManager();
+        manager.setURLModifier((resourceUrl) => {
+          if (!isAllowedGltfResourceUrl(resourceUrl, baseUrl)) {
+            throw new Error(`Blocked external 3D resource URL: ${resourceUrl}`);
+          }
+          return resourceUrl;
+        });
+        const loader = new GLTFLoader(manager);
         const gltf = await loader.parseAsync(buffer, baseUrl);
         if (cancelled) {
           disposeObject3D(gltf.scene);
@@ -417,8 +546,11 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
         frameLoadedModel(rig, gltf.scene, showGridRef.current);
         applyModelWireframe(gltf.scene, wireframeRef.current);
         setStatus("ready");
+        requestRender();
       } catch (err) {
         if (cancelled || abort.signal.aborted) return;
+        failed = true;
+        releaseGpu();
         setErrorText(err instanceof Error ? err.message : "Could not render this 3D model.");
         setStatus("error");
       }
@@ -427,42 +559,32 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
     return () => {
       cancelled = true;
       abort.abort();
-      if (rafId) window.cancelAnimationFrame(rafId);
-      observer?.disconnect();
-      const rig = rigRef.current;
-      if (rig) {
-        if (stopAutoSpinListener) rig.controls.removeEventListener("start", stopAutoSpinListener);
-        rig.controls.dispose();
-        disposeObject3D(rig.modelRoot);
-        if (rig.grid) {
-          rig.grid.geometry.dispose();
-          if (Array.isArray(rig.grid.material)) {
-            for (const m of rig.grid.material) m.dispose();
-          } else {
-            rig.grid.material.dispose();
-          }
-        }
-        rigRef.current = null;
-      }
-      renderer?.dispose();
-      canvas?.remove();
+      releaseGpu();
     };
   }, [uri, compact]);
 
   useEffect(() => {
-    if (rigRef.current) applyLightingPalette(rigRef.current, lighting);
+    if (!rigRef.current) return;
+    applyLightingPalette(rigRef.current, lighting);
+    rigRef.current.requestRender();
   }, [lighting]);
 
   useEffect(() => {
-    if (rigRef.current) applyModelWireframe(rigRef.current.modelRoot, wireframe);
+    if (!rigRef.current) return;
+    applyModelWireframe(rigRef.current.modelRoot, wireframe);
+    rigRef.current.requestRender();
   }, [wireframe]);
 
   useEffect(() => {
-    if (rigRef.current?.grid) rigRef.current.grid.visible = showGrid;
+    if (!rigRef.current?.grid) return;
+    rigRef.current.grid.visible = showGrid;
+    rigRef.current.requestRender();
   }, [showGrid]);
 
   useEffect(() => {
-    if (rigRef.current) rigRef.current.controls.autoRotate = autoSpin;
+    if (!rigRef.current) return;
+    rigRef.current.controls.autoRotate = autoSpin;
+    rigRef.current.requestRender();
   }, [autoSpin]);
 
   const cycleLighting = useCallback(() => {
@@ -480,6 +602,7 @@ export function Model3dViewer({ uri, label, compact = false, height, testID }: M
     rig.camera.position.copy(rig.defaultCameraPos);
     rig.controls.target.copy(rig.defaultTarget);
     rig.controls.update();
+    rig.requestRender();
   }, []);
 
   const heightStyle = useMemo(() => (height ? inlineUnistylesStyle({ height }) : null), [height]);

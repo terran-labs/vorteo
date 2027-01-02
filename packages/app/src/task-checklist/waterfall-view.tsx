@@ -11,7 +11,8 @@ import { isDoneTask } from "./plan-order";
 import { evaluateTaskTelemetry, type LinkedAgentSnapshot } from "./monitor-model";
 import { buildWaterfallModel, type WaterfallEdge, type WaterfallTaskRow } from "./waterfall-model";
 
-const ROW_HEIGHT = 30;
+const ROW_HEIGHT_DESKTOP = 30;
+const ROW_HEIGHT_COMPACT = 44;
 const BAR_HEIGHT = 12;
 const LABEL_WIDTH_DESKTOP = 168;
 const LABEL_WIDTH_COMPACT = 120;
@@ -60,52 +61,94 @@ function barColorForRow(row: WaterfallTaskRow, colors: WaterfallBarColors): stri
   return colors.surface4;
 }
 
-function WaterfallRowTrack({
+function WaterfallDurationBar({
   row,
-  trackWidth,
+  barStartPx,
+  barWidthPx,
   colors,
 }: {
   row: WaterfallTaskRow;
-  trackWidth: number;
+  barStartPx: number;
+  barWidthPx: number;
   colors: WaterfallBarColors;
 }) {
-  const barStartPx = Math.round(row.startFrac * trackWidth);
-  const barEndPx = Math.max(barStartPx + MIN_BAR_PX, Math.round(row.endFrac * trackWidth));
-  const barWidthPx = Math.max(MIN_BAR_PX, barEndPx - barStartPx);
-  const etaEndPx =
-    row.etaFrac !== null ? Math.max(barEndPx, Math.round(row.etaFrac * trackWidth)) : null;
   const fillColor = barColorForRow(row, colors);
   const progressPct =
     typeof row.task.progress === "number" && !isDoneTask(row.task)
       ? Math.max(0, Math.min(100, row.task.progress))
       : null;
+  return (
+    <View
+      style={[
+        styles.bar,
+        {
+          left: barStartPx,
+          width: barWidthPx,
+          backgroundColor: fillColor,
+          borderColor: row.isCritical ? colors.statusWarning : "transparent",
+          borderWidth: row.isCritical ? 1.5 : 0,
+        },
+      ]}
+      testID={`checklist-waterfall-bar-${row.id}`}
+    >
+      {progressPct !== null && progressPct > 0 ? (
+        <View
+          style={[
+            styles.progressFill,
+            { width: `${progressPct}%`, backgroundColor: colors.accentBright },
+          ]}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function WaterfallRowTrack({
+  row,
+  nowFrac,
+  trackWidth,
+  colors,
+}: {
+  row: WaterfallTaskRow;
+  nowFrac: number;
+  trackWidth: number;
+  colors: WaterfallBarColors;
+}) {
+  const hasBar = row.hasRealStart && row.startFrac !== null && row.endFrac !== null;
+  const barStartPx = hasBar
+    ? Math.round(row.startFrac! * trackWidth)
+    : Math.round(nowFrac * trackWidth);
+  const barEndPx = hasBar
+    ? Math.max(barStartPx + MIN_BAR_PX, Math.round(row.endFrac! * trackWidth))
+    : barStartPx;
+  const barWidthPx = hasBar ? Math.max(MIN_BAR_PX, barEndPx - barStartPx) : 0;
+  const etaEndPx =
+    row.etaFrac !== null ? Math.max(barEndPx, Math.round(row.etaFrac * trackWidth)) : null;
 
   return (
     <View style={styles.trackCell}>
-      <View
-        style={[
-          styles.bar,
-          {
-            left: barStartPx,
-            width: barWidthPx,
-            backgroundColor: fillColor,
-            borderColor: row.isCritical ? colors.statusWarning : "transparent",
-            borderWidth: row.isCritical ? 1.5 : 0,
-          },
-        ]}
-        testID={`checklist-waterfall-bar-${row.id}`}
-      >
-        {progressPct !== null && progressPct > 0 ? (
-          <View
-            style={[
-              styles.progressFill,
-              { width: `${progressPct}%`, backgroundColor: colors.accentBright },
-            ]}
-          />
-        ) : null}
-      </View>
+      {hasBar ? (
+        <WaterfallDurationBar
+          row={row}
+          barStartPx={barStartPx}
+          barWidthPx={barWidthPx}
+          colors={colors}
+        />
+      ) : (
+        <Text
+          pointerEvents="none"
+          style={[
+            styles.noStartText,
+            { left: Math.max(4, Math.min(trackWidth - 74, barStartPx + 4)) },
+          ]}
+          numberOfLines={1}
+          testID={`checklist-waterfall-nostart-${row.id}`}
+        >
+          No start time
+        </Text>
+      )}
 
-      {etaEndPx !== null && etaEndPx > barEndPx + 4 ? (
+      {etaEndPx !== null && hasBar && etaEndPx > barEndPx + 4 ? (
         <View
           pointerEvents="none"
           style={[
@@ -134,6 +177,8 @@ function WaterfallRowTrack({
 
 function WaterfallRowView({
   row,
+  rowHeight,
+  nowFrac,
   labelWidth,
   trackWidth,
   linkedAgents,
@@ -142,6 +187,8 @@ function WaterfallRowView({
   onOpenTask,
 }: {
   row: WaterfallTaskRow;
+  rowHeight: number;
+  nowFrac: number;
   labelWidth: number;
   trackWidth: number;
   linkedAgents: ReadonlyMap<string, LinkedAgentSnapshot>;
@@ -156,6 +203,7 @@ function WaterfallRowView({
     row.stage ? `Stage: ${row.stage.label}` : null,
     row.isCritical ? "On critical dependency path" : null,
     row.etaLabel,
+    !row.hasRealStart ? "No recorded start time" : null,
     telemetry?.driftReason,
   ]
     .filter(Boolean)
@@ -164,7 +212,7 @@ function WaterfallRowView({
   return (
     <PressHighlight
       onPress={handlePress}
-      style={styles.taskRow}
+      style={[styles.taskRow, { height: rowHeight }]}
       testID={`checklist-waterfall-row-${row.id}`}
       accessibilityRole="button"
       accessibilityLabel={`${row.task.text}${row.isCritical ? ", critical path" : ""}${row.etaLabel ? `, ${row.etaLabel}` : ""}`}
@@ -194,7 +242,7 @@ function WaterfallRowView({
         </TruncatedText>
       </View>
 
-      <WaterfallRowTrack row={row} trackWidth={trackWidth} colors={colors} />
+      <WaterfallRowTrack row={row} nowFrac={nowFrac} trackWidth={trackWidth} colors={colors} />
     </PressHighlight>
   );
 }
@@ -202,6 +250,7 @@ function WaterfallRowView({
 function WaterfallOverlaySvg({
   rows,
   edges,
+  rowHeight,
   nowX,
   labelWidth,
   trackWidth,
@@ -210,6 +259,7 @@ function WaterfallOverlaySvg({
 }: {
   rows: readonly WaterfallTaskRow[];
   edges: readonly WaterfallEdge[];
+  rowHeight: number;
   nowX: number;
   labelWidth: number;
   trackWidth: number;
@@ -236,7 +286,7 @@ function WaterfallOverlaySvg({
         {rows.map((row) => {
           if (row.etaFrac === null) return null;
           const cx = Math.round(row.etaFrac * trackWidth);
-          const cy = row.rowIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
+          const cy = row.rowIndex * rowHeight + rowHeight / 2;
           const points = `${cx},${cy - 4} ${cx + 4},${cy} ${cx},${cy + 4} ${cx - 4},${cy}`;
           return (
             <Polygon
@@ -249,9 +299,9 @@ function WaterfallOverlaySvg({
 
         {edges.map((edge) => {
           const x1 = Math.round(edge.fromFrac * trackWidth);
-          const y1 = edge.fromRowIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
+          const y1 = edge.fromRowIndex * rowHeight + rowHeight / 2;
           const x2 = Math.round(edge.toFrac * trackWidth);
-          const y2 = edge.toRowIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
+          const y2 = edge.toRowIndex * rowHeight + rowHeight / 2;
           const midX = x2 > x1 + 8 ? Math.round((x1 + x2) / 2) : Math.max(4, x1 - 6);
           const d = `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
           const color = edge.isCritical ? colors.statusWarning : colors.foregroundExtraMuted;
@@ -301,8 +351,15 @@ function ChecklistWaterfallInner({
     );
   }
 
-  const totalHeight = model.rows.length * ROW_HEIGHT;
+  const rowHeight = compact ? ROW_HEIGHT_COMPACT : ROW_HEIGHT_DESKTOP;
+  const totalHeight = model.rows.length * rowHeight;
   const nowX = Math.round(model.nowFrac * trackWidth);
+  const visibleTicks = compact
+    ? [model.ticks[0], model.ticks[Math.floor(model.ticks.length / 2)], model.ticks.at(-1)].filter(
+        (tick): tick is NonNullable<typeof tick> => Boolean(tick),
+      )
+    : model.ticks;
+  const hasAnyEta = model.rows.some((row) => row.etaFrac !== null);
 
   return (
     <View style={styles.container} testID="checklist-waterfall">
@@ -311,10 +368,10 @@ function ChecklistWaterfallInner({
           <Text style={styles.axisLabel}>Task</Text>
         </View>
         <View style={styles.axisTrack} onLayout={onTrackLayout}>
-          {model.ticks.map((tick) => {
+          {visibleTicks.map((tick) => {
             const left = Math.max(
               0,
-              Math.min(trackWidth - 36, Math.round(tick.frac * trackWidth) - 14),
+              Math.min(trackWidth - 42, Math.round(tick.frac * trackWidth) - 14),
             );
             return (
               <Text key={tick.key} style={[styles.tickLabel, { left }]} numberOfLines={1}>
@@ -330,6 +387,8 @@ function ChecklistWaterfallInner({
           <WaterfallRowView
             key={row.id}
             row={row}
+            rowHeight={rowHeight}
+            nowFrac={model.nowFrac}
             labelWidth={labelWidth}
             trackWidth={trackWidth}
             linkedAgents={linkedAgents}
@@ -341,6 +400,7 @@ function ChecklistWaterfallInner({
         <WaterfallOverlaySvg
           rows={model.rows}
           edges={model.edges}
+          rowHeight={rowHeight}
           nowX={nowX}
           labelWidth={labelWidth}
           trackWidth={trackWidth}
@@ -360,10 +420,12 @@ function ChecklistWaterfallInner({
             <Text style={styles.legendText}>Critical path</Text>
           </View>
         ) : null}
-        <View style={styles.legendItem}>
-          <View style={styles.legendDiamond} />
-          <Text style={styles.legendText}>ETA</Text>
-        </View>
+        {hasAnyEta ? (
+          <View style={styles.legendItem}>
+            <View style={styles.legendDiamond} />
+            <Text style={styles.legendText}>ETA / est.</Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -386,6 +448,11 @@ const styles = StyleSheet.create((theme) => ({
   emptyText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
+  },
+  noStartText: {
+    position: "absolute",
+    fontSize: 10,
+    color: theme.colors.foregroundExtraMuted,
   },
   headerRow: {
     flexDirection: "row",
@@ -418,7 +485,7 @@ const styles = StyleSheet.create((theme) => ({
   taskRow: {
     flexDirection: "row",
     alignItems: "center",
-    height: ROW_HEIGHT,
+    height: ROW_HEIGHT_DESKTOP,
     borderRadius: theme.borderRadius.sm,
     ...hoverStyle({ backgroundColor: theme.colors.hoverFillSubtle }),
   },
@@ -459,7 +526,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   trackCell: {
     flex: 1,
-    height: ROW_HEIGHT,
+    height: "100%",
     position: "relative",
     justifyContent: "center",
   },

@@ -1,5 +1,5 @@
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
-import type { Agent } from "@/stores/session-store";
+import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import {
   CATEGORY_ALL_KEY,
   computeTaskTiming,
@@ -19,7 +19,7 @@ import {
   type TaskStageKind,
   type TaskTimingSummary,
 } from "@/task-checklist/monitor-model";
-import { stepsAwaitingAnswers } from "@/task-checklist/plan-order";
+import { isDoneTask, stepsAwaitingAnswers } from "@/task-checklist/plan-order";
 
 export type GlobalTaskViewMode = "bridge" | "wallboard" | "gantt";
 export type GlobalTaskSourceScope = "managed" | "all";
@@ -35,7 +35,7 @@ export interface GlobalSessionSource {
   agentDetails: ReadonlyMap<string, Agent>;
   workspaces: ReadonlyMap<
     string,
-    {
+    Partial<WorkspaceDescriptor> & {
       id?: string;
       workspaceId?: string;
       name?: string | null;
@@ -83,6 +83,7 @@ export interface GlobalTaskRow {
   isManaged: boolean;
   supportsArchive: boolean;
   supportsPagination: boolean;
+  hasTaskTimestamp: boolean;
   activityMs: number;
   sortRank: number;
 }
@@ -167,6 +168,7 @@ export interface GlobalTaskState {
     serverId: string;
     agentId: string;
     agentTitle: string;
+    projectKey: string;
     projectName: string;
     hostLabel: string;
     trust: GlobalHostTrust;
@@ -177,7 +179,7 @@ export interface GlobalTaskState {
 
 export const GLOBAL_ALL_KEY = "__all__";
 const FALLBACK_STAGE: TaskStageDescriptor = {
-  kind: "coding",
+  kind: "queued",
   label: "Queued",
   variant: "muted",
 };
@@ -334,6 +336,7 @@ function resolveProjectInfo(
 }
 
 function wireEventFromRow(row: GlobalTaskRow): GlobalWireEvent | null {
+  if (!row.hasTaskTimestamp) return null;
   const ts = row.activityMs;
   if (ts <= 0) return null;
   if (row.readyToValidate) {
@@ -377,8 +380,9 @@ function wireEventFromRow(row: GlobalTaskRow): GlobalWireEvent | null {
 
 function mergeSessionAgents(session: GlobalSessionSource): Map<string, Agent> {
   const merged = new Map<string, Agent>();
-  for (const [id, agent] of session.agents) merged.set(id, agent);
+  // Live directory agents win over potentially stale agentDetails entries.
   for (const [id, detail] of session.agentDetails) merged.set(id, detail);
+  for (const [id, agent] of session.agents) merged.set(id, agent);
   return merged;
 }
 
@@ -545,13 +549,14 @@ function buildGlobalTaskRow(params: {
     linkedAgent,
     nowMs,
   });
-  const activityMs = Math.max(
+  const taskActivityMs = Math.max(
     parseIsoMs(task.completedAt),
     parseIsoMs(task.updatedAt),
     parseIsoMs(task.startedAt),
     parseIsoMs(task.createdAt),
-    agent.updatedAt.getTime(),
   );
+  const hasTaskTimestamp = taskActivityMs > 0;
+  const activityMs = hasTaskTimestamp ? taskActivityMs : agent.updatedAt.getTime();
 
   return {
     key: compositeTaskKey(session.serverId, agent.id, task, index),
@@ -581,9 +586,21 @@ function buildGlobalTaskRow(params: {
     isManaged,
     supportsArchive: session.supportsArchive,
     supportsPagination: session.supportsPagination,
+    hasTaskTimestamp,
     activityMs,
     sortRank: rowSortRank({ readyToValidate, needsEyes, timing, stage, task }),
   };
+}
+
+function classifyGlobalTask(
+  task: AgentTaskItem | undefined,
+  sourceScope: GlobalTaskSourceScope,
+): "skip" | "archived" | "completed_history" | "active" {
+  if (!task) return "skip";
+  if (isArchivedTask(task)) return "archived";
+  if (isDoneTask(task) && !isReadyToValidateTask(task)) return "completed_history";
+  if (sourceScope === "managed" && task.source !== "vorteo") return "skip";
+  return "active";
 }
 
 function collectAgentIntoState(params: {
@@ -621,14 +638,19 @@ function collectAgentIntoState(params: {
   const tasks = agent.tasks ?? [];
 
   let inlineArchived = 0;
+  let inlineCompletedHistory = 0;
   for (let index = 0; index < tasks.length; index++) {
     const task = tasks[index];
-    if (!task) continue;
-    if (isArchivedTask(task)) {
+    const kind = classifyGlobalTask(task, sourceScope);
+    if (kind === "archived") {
       inlineArchived += 1;
       continue;
     }
-    if (sourceScope === "managed" && task.source !== "vorteo") continue;
+    if (kind === "completed_history") {
+      inlineCompletedHistory += 1;
+      continue;
+    }
+    if (kind !== "active" || !task) continue;
 
     const row = buildGlobalTaskRow({
       session,
@@ -657,6 +679,7 @@ function collectAgentIntoState(params: {
       serverId: session.serverId,
       agentId: agent.id,
       agentTitle,
+      projectKey,
       projectName,
       hostLabel: session.hostLabel,
       trust,
@@ -664,7 +687,10 @@ function collectAgentIntoState(params: {
       supportsArchive: session.supportsArchive,
     });
   }
-  return { archived: threadArchived, completedHistory: agent.taskHistoryCounts?.completed ?? 0 };
+  return {
+    archived: threadArchived,
+    completedHistory: Math.max(inlineCompletedHistory, agent.taskHistoryCounts?.completed ?? 0),
+  };
 }
 
 /**
@@ -776,7 +802,12 @@ export function buildWallboardColumns(rows: readonly GlobalTaskRow[]): GlobalWal
       queued.push(row);
     } else if (kind === "nexus_running") {
       running.push(row);
-    } else if (kind === "live_in_preview" || kind === "in_review" || kind === "needs_owner") {
+    } else if (
+      kind === "live_in_preview" ||
+      kind === "in_review" ||
+      kind === "needs_owner" ||
+      kind === "blocked"
+    ) {
       releases.push(row);
     } else {
       coding.push(row);
@@ -787,7 +818,7 @@ export function buildWallboardColumns(rows: readonly GlobalTaskRow[]): GlobalWal
     { key: "coding", title: "Coding", rows: coding },
     { key: "nexus_queued", title: "Nexus Queued", rows: queued },
     { key: "nexus_running", title: "Nexus Running", rows: running },
-    { key: "releases_review", title: "Releases & Review", rows: releases },
+    { key: "releases_review", title: "Review & Blocked", rows: releases },
   ];
 }
 
@@ -799,16 +830,24 @@ export function buildGlobalGanttSwimlanes(
   rows: readonly GlobalTaskRow[],
   sessions: readonly GlobalSessionSource[],
 ): GlobalGanttSwimlane[] {
-  const sessionById = new Map(sessions.map((session) => [session.serverId, session]));
+  // Hoist merged agent maps and linked snapshots once per host (O(threads) instead of O(threads^2)).
+  const hostData = new Map<
+    string,
+    { merged: Map<string, Agent>; linked: Map<string, LinkedAgentSnapshot> }
+  >();
+  for (const session of sessions) {
+    const merged = mergeSessionAgents(session);
+    hostData.set(session.serverId, { merged, linked: buildLinkedMap(merged) });
+  }
+  const emptyLinked = new Map<string, LinkedAgentSnapshot>();
   const lanes = new Map<string, GlobalGanttSwimlane>();
 
   for (const row of rows) {
     const laneKey = `${row.serverId}:${row.agentId}`;
     let lane = lanes.get(laneKey);
     if (!lane) {
-      const session = sessionById.get(row.serverId);
-      const merged = session ? mergeSessionAgents(session) : new Map<string, Agent>();
-      const agent = merged.get(row.agentId);
+      const host = hostData.get(row.serverId);
+      const agent = host?.merged.get(row.agentId);
       lane = {
         key: laneKey,
         serverId: row.serverId,
@@ -820,7 +859,7 @@ export function buildGlobalGanttSwimlanes(
         showHostBadge: row.showHostBadge,
         isSystemManaged: row.isSystemManaged,
         tasks: [],
-        linkedAgents: buildLinkedMap(merged),
+        linkedAgents: host?.linked ?? emptyLinked,
         awaitingAnswer: stepsAwaitingAnswers(agent?.questions),
       };
       lanes.set(laneKey, lane);

@@ -1229,6 +1229,7 @@ export function serializeAgent(agent: Agent): StoredAgent {
     pendingPermissions: [],
     goalState: cachedGoalState(agent.goalState),
     tasks: agent.tasks,
+    ...(agent.taskHistoryCounts ? { taskHistoryCounts: agent.taskHistoryCounts } : {}),
     journal: agent.journal,
     questions,
     triageQuestions: presentOrAbsent(triageQuestions),

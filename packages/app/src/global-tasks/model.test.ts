@@ -1,6 +1,8 @@
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
-import type { Agent } from "@/stores/session-store";
+import type { Agent, SessionState } from "@/stores/session-store";
+import { isAppChromePage } from "@/components/desktop-sidebar-layout";
+import { isAllowedGltfResourceUrl } from "@/components/model-3d-url";
 import {
   buildGlobalGanttSwimlanes,
   buildWallboardColumns,
@@ -9,6 +11,7 @@ import {
   inferHostTrust,
   type GlobalSessionSource,
 } from "./model";
+import { createGlobalSessionSlicesSelector, selectPrimaryHostId } from "./use-global-tasks";
 
 const NOW = Date.parse("2027-01-01T21:30:00.000Z");
 
@@ -73,7 +76,7 @@ describe("global tasks model (all 6 day-1 scaling & provenance guards)", () => {
             id: "ws-sys",
             projectId: "proj-vorteo",
             projectDisplayName: "Vorteo System",
-            projectSystem: { role: "system" },
+            projectSystem: { kind: "vorteo" },
           },
         ],
       ]),
@@ -210,5 +213,165 @@ describe("global tasks model (all 6 day-1 scaling & provenance guards)", () => {
     // Switching to "all" sources reveals the provider micro-step
     const allState = collectGlobalTaskState([hostSession, devSession], NOW, "all");
     expect(allState.rows.some((r) => r.task.id === "t-2")).toBe(true);
+  });
+
+  it("excludes validated/legacy completed tasks from active rows, prefers live agents, separates queued/blocked, and skips undated wire events", () => {
+    const staleDetail = makeAgent({
+      id: "coord-1",
+      serverId: "srv-host",
+      title: "Stale detail title",
+      tasks: [
+        {
+          id: "stale-only",
+          text: "Stale task",
+          completed: false,
+          status: "pending",
+          source: "vorteo",
+        },
+      ],
+    });
+    const liveAgent = makeAgent({
+      id: "coord-1",
+      serverId: "srv-host",
+      title: "Live title",
+      tasks: [
+        {
+          id: "validated-done",
+          text: "Already validated",
+          completed: true,
+          status: "completed",
+          source: "vorteo",
+          completedAt: new Date(NOW - 30 * 60_000).toISOString(),
+          validatedAt: new Date(NOW - 10 * 60_000).toISOString(),
+        },
+        {
+          id: "legacy-done",
+          text: "Legacy done without completedAt",
+          completed: true,
+          status: "completed",
+          source: "vorteo",
+        },
+        {
+          id: "queued-1",
+          text: "Pending task",
+          completed: false,
+          status: "pending",
+          source: "vorteo",
+        },
+        {
+          id: "coding-1",
+          text: "Coding task (undated)",
+          completed: false,
+          status: "in_progress",
+          source: "vorteo",
+        },
+        {
+          id: "blocked-1",
+          text: "Blocked task",
+          completed: false,
+          status: "blocked",
+          source: "vorteo",
+          updatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+        },
+      ],
+    });
+
+    const session: GlobalSessionSource = {
+      serverId: "srv-host",
+      hostLabel: "Native Host",
+      hostname: "mac-studio.local",
+      supportsArchive: true,
+      supportsPagination: true,
+      workspaces: new Map(),
+      agents: new Map([["coord-1", liveAgent]]),
+      agentDetails: new Map([["coord-1", staleDetail]]),
+    };
+
+    const state = collectGlobalTaskState([session], NOW, "managed");
+    // Live agent won over stale agentDetails, and validated/legacy completed tasks moved to completedHistoryCount.
+    expect(state.rows.map((r) => r.task.id).sort()).toEqual(["blocked-1", "coding-1", "queued-1"]);
+    expect(state.completedHistoryCount).toBe(2);
+    expect(state.stages.map((s) => s.kind).sort()).toEqual(["blocked", "coding", "queued"]);
+    // Undated coding-1 must NOT emit a fabricated Factory Wire event from agent.updatedAt.
+    expect(state.wireEvents).toEqual([]);
+    // Blocked task is routed out of Coding into Review & Blocked on Wallboard.
+    const cols = buildWallboardColumns(state.rows);
+    expect(cols.find((c) => c.key === "coding")?.rows.map((r) => r.task.id)).not.toContain(
+      "blocked-1",
+    );
+    expect(cols.find((c) => c.key === "releases_review")?.rows.map((r) => r.task.id)).toContain(
+      "blocked-1",
+    );
+  });
+
+  it("keeps /tasks chrome enabled, blocks external .gltf URLs, picks online native host, and ignores streaming text updates", () => {
+    expect(isAppChromePage("/tasks")).toBe(true);
+
+    const baseUrl = "https://host.ts.net/api/previews/versions/v1/files/";
+    expect(isAllowedGltfResourceUrl("data:application/octet-stream;base64,AA==", baseUrl)).toBe(
+      true,
+    );
+    expect(isAllowedGltfResourceUrl("blob:https://host.ts.net/abc", baseUrl)).toBe(true);
+    expect(isAllowedGltfResourceUrl("textures/hull.png", baseUrl)).toBe(true);
+    expect(isAllowedGltfResourceUrl("https://evil.example/steal.png", baseUrl)).toBe(false);
+    expect(isAllowedGltfResourceUrl("../../other/secret.bin", baseUrl)).toBe(false);
+
+    expect(
+      selectPrimaryHostId(
+        [
+          {
+            serverId: "srv-dev",
+            hostLabel: "Vorteo Dev Container",
+            hostname: "dev-docker",
+            supportsArchive: true,
+            supportsPagination: true,
+            agents: new Map(),
+            agentDetails: new Map(),
+            workspaces: new Map(),
+          },
+          {
+            serverId: "srv-native",
+            hostLabel: "Mac Studio Host",
+            hostname: "mac-studio",
+            supportsArchive: true,
+            supportsPagination: true,
+            agents: new Map(),
+            agentDetails: new Map(),
+            workspaces: new Map(),
+          },
+        ],
+        [],
+        () => true,
+      ),
+    ).toBe("srv-native");
+
+    // Streaming text into a session mutates agentStreamTail without changing agents/workspaces:
+    // the slice selector must return the exact same cached array reference (no recomputation).
+    const selector = createGlobalSessionSlicesSelector();
+    const agents = new Map<string, Agent>();
+    const agentDetails = new Map<string, Agent>();
+    const workspaces = new Map();
+    const serverInfo = null;
+    const baseSession = {
+      agents,
+      agentDetails,
+      workspaces,
+      serverInfo,
+      hasHydratedAgents: true,
+      agentStreamTail: new Map([["a1", [{ kind: "assistant_message", text: "chunk 1" }]]]),
+    } as unknown as SessionState;
+
+    const first = selector({ sessions: { "srv-1": baseSession } });
+    const afterStream = selector({
+      sessions: {
+        "srv-1": {
+          ...baseSession,
+          agentStreamTail: new Map([
+            ["a1", [{ kind: "assistant_message", text: "chunk 1 + chunk 2" }]],
+          ]),
+        } as unknown as SessionState,
+      },
+    });
+    expect(afterStream).toBe(first);
   });
 });
