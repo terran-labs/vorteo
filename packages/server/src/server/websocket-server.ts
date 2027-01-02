@@ -3843,6 +3843,8 @@ export class VoiceAssistantWebSocketServer {
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewModels): added 2027-01-01; retain until the client floor includes it.
+        previewModels: this.agentManager.previews !== null,
         // COMPAT(previewsChangedEvents): added December 2026; retain until the client floor includes it.
         previewsChangedEvents: this.agentManager.previews !== null,
         // COMPAT(providerUsageChangedEvents): added 2026-12-24; retain until the client floor includes it.

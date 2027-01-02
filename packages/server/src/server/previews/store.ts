@@ -19,6 +19,8 @@ import { mediaIdentity } from "../file-download/media.js";
 import {
   clipMime,
   isAllowedQuestionAnswerImageMime,
+  isModel3dMime,
+  model3dMime,
   QuestionMediaIdSchema,
 } from "@getpaseo/protocol/agent-questions";
 import { z } from "zod";
@@ -32,7 +34,9 @@ const COPY_DEADLINE_MS = 60_000;
 export const KEEP_UNRATED_PER_LINEAGE = 8;
 const MAX_REVIEW_KEYS = 20;
 const QUESTION_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+const QUESTION_MODEL_MAX_BYTES = 50 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"]);
+const MODEL_3D_EXTENSIONS = new Set([".glb", ".gltf"]);
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -42,6 +46,7 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".avif": "image/avif",
   ".svg": "image/svg+xml",
 };
+const GLB_MAGIC = Buffer.from("glTF", "ascii");
 
 const IndexSchema = z.object({
   version: z.literal(1),
@@ -189,6 +194,43 @@ export function detectRasterImageMime(bytes: Buffer): string | null {
   return isAvifSignature(bytes) ? "image/avif" : null;
 }
 
+/** Validates .glb binary header (magic "glTF" + version 2) or .gltf JSON with an asset version. */
+export function detectModel3dMime(
+  bytes: Buffer,
+  extension: string,
+): "model/gltf-binary" | "model/gltf+json" | null {
+  const ext = extension.toLowerCase();
+  if (ext === ".glb") {
+    if (
+      bytes.length >= 12 &&
+      bytes.subarray(0, 4).equals(GLB_MAGIC) &&
+      bytes.readUInt32LE(4) === 2
+    ) {
+      return "model/gltf-binary";
+    }
+    return null;
+  }
+  if (ext === ".gltf") {
+    try {
+      const parsed = JSON.parse(bytes.toString("utf8")) as { asset?: { version?: unknown } };
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        parsed.asset &&
+        typeof parsed.asset === "object" &&
+        typeof parsed.asset.version === "string" &&
+        parsed.asset.version.trim().length > 0
+      ) {
+        return "model/gltf+json";
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function safeAnswerFileEntry(fileName: string): string {
   const rawExt = path.extname(fileName);
   const safeExt = /^[.][A-Za-z0-9]{1,16}$/.test(rawExt) ? rawExt.toLowerCase() : "";
@@ -277,6 +319,34 @@ export class PreviewStore {
           { mode: 0o600 },
         );
         return { id, mimeType: mime, sha256 };
+      }
+      const modelMime = model3dMime(source);
+      if (modelMime) {
+        const copied = await copySnapshot(source, destination);
+        if (!copied.entry)
+          throw new PreviewError(
+            "invalid",
+            "Question media path must point to a single .glb or .gltf model file.",
+          );
+        if (copied.bytes > QUESTION_MODEL_MAX_BYTES)
+          throw new PreviewError("too_large", "Question 3D models must be 50 MB or smaller.");
+        const frozenFile = resolveSnapshotPath(destination, copied.entry);
+        if (!frozenFile)
+          throw new PreviewError("invalid", "Could not resolve copied 3D model file.");
+        const bytes = await fs.readFile(frozenFile);
+        const detected = detectModel3dMime(bytes, path.extname(copied.entry));
+        if (!detected)
+          throw new PreviewError(
+            "invalid",
+            "Attached 3D model must be a valid binary glTF 2.0 (.glb) or .gltf JSON file.",
+          );
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        await fs.writeFile(
+          path.join(mediaDir, "meta.json"),
+          JSON.stringify({ entry: copied.entry, mimeType: detected, sha256, inlineSafe: true }),
+          { mode: 0o600 },
+        );
+        return { id, mimeType: detected, sha256 };
       }
       const copied = await copySnapshot(source, destination);
       if (!copied.entry)
@@ -450,7 +520,7 @@ export class PreviewStore {
       const inlineSafe =
         typeof meta.inlineSafe === "boolean"
           ? meta.inlineSafe
-          : isAllowedQuestionAnswerImageMime(mimeType);
+          : isAllowedQuestionAnswerImageMime(mimeType) || isModel3dMime(mimeType);
       return { file, mimeType, sha256, inlineSafe };
     } catch {
       return null;
@@ -683,6 +753,9 @@ export class PreviewStore {
           throw new PreviewError("invalid", `Entry file ${entry} was not found in ${source}.`);
       }
       assertKindMatches(input.kind, entry);
+      if (input.kind === "model") {
+        await assertModelEntryValid(destination, entry);
+      }
       return { entry, sizeBytes, hasThumbnail: false };
     } catch (error) {
       await fs.rm(this.versionDir(id), { recursive: true, force: true });
@@ -986,12 +1059,28 @@ export class PreviewStore {
   }
 }
 
+async function assertModelEntryValid(destination: string, entry: string): Promise<void> {
+  const frozenEntry = resolveSnapshotPath(destination, entry);
+  if (!frozenEntry) {
+    throw new PreviewError("invalid", "Could not resolve published 3D model entry file.");
+  }
+  const bytes = await fs.readFile(frozenEntry);
+  if (!detectModel3dMime(bytes, path.extname(entry))) {
+    throw new PreviewError(
+      "invalid",
+      "kind model needs a valid binary glTF 2.0 (.glb) or .gltf JSON file.",
+    );
+  }
+}
+
 function assertKindMatches(kind: PreviewKind, entry: string): void {
   const extension = path.extname(entry).toLowerCase();
   if (kind === "image" && !IMAGE_EXTENSIONS.has(extension))
     throw new PreviewError("invalid", "kind image needs a png, jpg, gif, webp, avif or svg file.");
   if (kind === "pdf" && extension !== ".pdf")
     throw new PreviewError("invalid", "kind pdf needs a .pdf file.");
+  if (kind === "model" && !MODEL_3D_EXTENSIONS.has(extension))
+    throw new PreviewError("invalid", "kind model needs a .glb or .gltf file.");
   if ((kind === "web" || kind === "deck") && extension !== ".html" && extension !== ".htm")
     throw new PreviewError("invalid", "kind web and deck need an .html entry file.");
 }

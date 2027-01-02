@@ -192,6 +192,10 @@ function ThreadArtifactsProvider({
       setImage({ type: "uri", uri, gallery: [{ uri, fileName: version.entry || version.title }] });
       return true;
     }
+    if (version.kind === "model") {
+      enlarge(version);
+      return true;
+    }
     if (!isPage(version)) return false;
     enlarge(version);
     return true;
@@ -201,7 +205,8 @@ function ThreadArtifactsProvider({
     setActivated(true);
     const cached = gallery?.versions.find((version) => version.id === versionId);
     // Live service links are never embedded: they open in the browser like any other link.
-    const embedded = cached && (cached.kind === "image" || isPage(cached));
+    const embedded =
+      cached && (cached.kind === "image" || cached.kind === "model" || isPage(cached));
     if (httpBase && !embedded) {
       actions.openInBrowser(versionId, markVersionSeen, openInPlace);
       return;

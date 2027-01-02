@@ -1,5 +1,6 @@
 import type { PreviewKind, PreviewVersion } from "@getpaseo/protocol/previews";
 import {
+  Box,
   CircleCheck,
   FileText,
   Globe,
@@ -21,6 +22,7 @@ const KIND_ICONS = {
   image: withUnistyles(ImageIcon),
   pdf: withUnistyles(FileText),
   url: withUnistyles(Link2),
+  model: withUnistyles(Box),
 } satisfies Record<PreviewKind, unknown>;
 
 const KIND_LABELS: Record<PreviewKind, string> = {
@@ -29,6 +31,7 @@ const KIND_LABELS: Record<PreviewKind, string> = {
   image: "Image",
   pdf: "PDF",
   url: "Live page",
+  model: "3D model",
 };
 
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });

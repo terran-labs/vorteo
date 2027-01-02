@@ -5995,6 +5995,8 @@ export const ServerInfoStatusPayloadSchema = z
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
         artifactsV2: z.boolean().optional(),
+        // COMPAT(previewModels): added 2027-01-01; daemon accepts kind "model" (.glb/.gltf) and 3D question media.
+        previewModels: z.boolean().optional(),
         // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
         previewsChangedEvents: z.boolean().optional(),
         // COMPAT(providerUsageChangedEvents): added 2026-12-24; gates the provider.usage.changed event subscription.

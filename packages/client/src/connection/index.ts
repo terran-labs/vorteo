@@ -152,6 +152,7 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.conversationImportKeepAlive]: true,
   [CLIENT_CAPS.profileSwitchStopTurn]: true,
   [CLIENT_CAPS.waitingQuestionAnswers]: true,
+  [CLIENT_CAPS.previewModels]: true,
 } satisfies Record<Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost>, true>;
 
 /** Calling releases demand; ready waits for membership, or local attachment on broadcast hosts. */

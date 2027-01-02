@@ -422,3 +422,93 @@ test("dismissQuestion withdraws an open question without answering and removes i
   const retryVisible = await manager.dismissQuestion(agentId, q1Id);
   expect(retryVisible.map((item) => item.id)).toEqual([q2Id]);
 });
+
+test("freezes valid .glb and .gltf 3D models for question options and artifacts, rejecting spoofed payloads", async () => {
+  const validGlb = path.join(root, "vehicle.glb");
+  const validGltf = path.join(root, "vehicle.gltf");
+  const spoofedGlb = path.join(root, "spoofed.glb");
+
+  // Minimal valid GLB v2 header: magic "glTF", version 2, total length 12.
+  const glbHeader = Buffer.alloc(12);
+  glbHeader.write("glTF", 0, "ascii");
+  glbHeader.writeUInt32LE(2, 4);
+  glbHeader.writeUInt32LE(12, 8);
+  await writeFile(validGlb, glbHeader);
+  await writeFile(validGltf, JSON.stringify({ asset: { version: "2.0" }, scenes: [] }));
+  await writeFile(spoofedGlb, Buffer.from("<html>not a glb</html>", "utf8"));
+
+  const qId = randomUUID();
+  const afterAsk = await manager.mutateQuestions(agentId, {
+    operation: "ask",
+    id: qId,
+    question: "Compare 3D vehicle models",
+    why: "Inspect geometry from any angle.",
+    recommendedDefault: "GLB Variant",
+    recommendedOptionIds: ["glb"],
+    input: {
+      kind: "choice",
+      options: [
+        { id: "glb", label: "GLB Variant", media: [{ path: validGlb, caption: "Binary GLB" }] },
+        { id: "gltf", label: "glTF Variant", media: [{ path: validGltf, caption: "JSON glTF" }] },
+      ],
+    },
+  });
+
+  const saved = afterAsk.find((item) => item.id === qId);
+  expect(saved?.input?.kind).toBe("choice");
+  const opts = saved?.input?.kind === "choice" ? saved.input.options : [];
+  const glbMedia = opts.find((o) => o.id === "glb")?.media?.[0];
+  const gltfMedia = opts.find((o) => o.id === "gltf")?.media?.[0];
+  expect(glbMedia?.mimeType).toBe("model/gltf-binary");
+  expect(gltfMedia?.mimeType).toBe("model/gltf+json");
+
+  const resolvedGlb = await previews.resolveQuestionMedia(glbMedia!.id!);
+  expect(resolvedGlb?.mimeType).toBe("model/gltf-binary");
+  expect(resolvedGlb?.inlineSafe).toBe(true);
+
+  const resolvedGltf = await previews.resolveQuestionMedia(gltfMedia!.id!);
+  expect(resolvedGltf?.mimeType).toBe("model/gltf+json");
+  expect(resolvedGltf?.inlineSafe).toBe(true);
+
+  await expect(
+    manager.mutateQuestions(agentId, {
+      operation: "ask",
+      id: randomUUID(),
+      question: "Spoofed GLB",
+      why: "Must reject non-glTF binary.",
+      recommendedDefault: "A",
+      recommendedOptionIds: ["a"],
+      input: {
+        kind: "choice",
+        options: [
+          { id: "a", label: "A", media: [{ path: spoofedGlb }] },
+          { id: "b", label: "B" },
+        ],
+      },
+    }),
+  ).rejects.toThrow(/valid binary glTF/i);
+
+  const published = await previews.publish(
+    {
+      title: "Cyber Behemoth 3D",
+      kind: "model",
+      lineage: "cyber-behemoth-3d",
+      path: validGlb,
+    },
+    agentId,
+  );
+  expect(published.kind).toBe("model");
+  expect(published.entry).toBe("vehicle.glb");
+
+  await expect(
+    previews.publish(
+      {
+        title: "Spoofed Artifact",
+        kind: "model",
+        lineage: "spoofed-3d",
+        path: spoofedGlb,
+      },
+      agentId,
+    ),
+  ).rejects.toThrow(/valid binary glTF/i);
+});

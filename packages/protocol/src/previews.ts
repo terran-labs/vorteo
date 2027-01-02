@@ -9,7 +9,8 @@ import { z } from "zod";
 /** Unguessable version token. It doubles as the capability in snapshot and viewer URLs. */
 export const PreviewVersionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
-export const PreviewKindSchema = z.enum(["web", "deck", "image", "pdf", "url"]);
+// COMPAT(previewModels): "model" (.glb/.gltf) added 2027-01-01; gated on CLIENT_CAPS.previewModels.
+export const PreviewKindSchema = z.enum(["web", "deck", "image", "pdf", "url", "model"]);
 export type PreviewKind = z.infer<typeof PreviewKindSchema>;
 
 const RectSchema = z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() });

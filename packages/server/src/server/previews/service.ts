@@ -289,7 +289,14 @@ export class PreviewsService {
       // here could read an internal service into an image served without daemon auth.
       // PDFs have no renderer. Both show a placeholder in the gallery.
       const base = this.options.loopbackBaseUrl();
-      if (version.liveUrl || !version.entry || version.kind === "pdf" || !base) return;
+      if (
+        version.liveUrl ||
+        !version.entry ||
+        version.kind === "pdf" ||
+        version.kind === "model" ||
+        !base
+      )
+        return;
       if (!this.options.renderThumbnail) return;
       const allowedPrefix = `${base}/api/previews/snap/${version.id}/`;
       const url = `${allowedPrefix}${version.entry.split("/").map(encodeURIComponent).join("/")}?bare=1`;

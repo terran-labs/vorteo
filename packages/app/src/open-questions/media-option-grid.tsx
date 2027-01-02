@@ -1,9 +1,14 @@
-import type { AgentQuestion, QuestionOption } from "@getpaseo/protocol/agent-questions";
+import {
+  isModel3dMime,
+  type AgentQuestion,
+  type QuestionOption,
+} from "@getpaseo/protocol/agent-questions";
 import { Check, Image as ImageIcon, Maximize2, Sparkles } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { Image, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ClipPlayer } from "@/components/clip-player";
+import { Model3dViewer } from "@/components/model-3d-viewer";
 import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
@@ -71,6 +76,80 @@ function SelectionCheck({ multi, selected }: { multi: boolean; selected: boolean
   );
 }
 
+function OptionTileVisual({
+  option,
+  primaryModel,
+  picture,
+  source,
+  visualCount,
+  httpBase,
+  onOpen,
+  mediaTestID,
+}: {
+  option: QuestionOption;
+  primaryModel: ReturnType<typeof optionFrozenMedia>[number] | null;
+  picture: ReturnType<typeof optionFrozenMedia>[number] | undefined;
+  source: { uri: string } | null;
+  visualCount: number;
+  httpBase: string | null;
+  onOpen: () => void;
+  mediaTestID: string;
+}) {
+  if (primaryModel && httpBase) {
+    return (
+      <View style={styles.modelWrap}>
+        <Model3dViewer
+          compact
+          uri={questionMediaUrl(httpBase, primaryModel.id)}
+          label={primaryModel.caption || option.label}
+          testID={mediaTestID}
+        />
+        <PressHighlight
+          onPress={onOpen}
+          style={styles.modelExpandButton}
+          accessibilityRole="button"
+          accessibilityLabel={`Inspect ${option.label} 3D model full screen`}
+          testID={`${mediaTestID}-expand`}
+        >
+          {visualCount > 1 ? <Text style={styles.expandCount}>{visualCount}</Text> : null}
+          <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
+        </PressHighlight>
+      </View>
+    );
+  }
+  if (!picture) return null;
+  return (
+    <PressHighlight
+      onPress={onOpen}
+      style={[styles.picture, !source && styles.pictureFallback]}
+      accessibilityRole="button"
+      accessibilityLabel={
+        visualCount > 1
+          ? `View ${option.label} full size (${visualCount} items)`
+          : `View ${option.label} full size`
+      }
+      testID={mediaTestID}
+    >
+      {source ? (
+        <Image
+          source={source}
+          style={styles.pictureImage}
+          resizeMode="cover"
+          accessibilityIgnoresInvertColors
+        />
+      ) : (
+        <ThemedImageIcon size={28} uniProps={mutedIcon} />
+      )}
+      <View style={styles.expandOverlay} pointerEvents="none">
+        <View style={styles.expandChip}>
+          {visualCount > 1 ? <Text style={styles.expandCount}>{visualCount}</Text> : null}
+          <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
+        </View>
+      </View>
+    </PressHighlight>
+  );
+}
+
 function OptionTile({
   option,
   multi,
@@ -101,8 +180,13 @@ function OptionTile({
 }) {
   const media = useMemo(() => optionFrozenMedia(option), [option]);
   const clips = useMemo(() => media.filter((item) => isClip(item.mimeType)), [media]);
-  const picture = useMemo(() => media.find((item) => !isClip(item.mimeType)), [media]);
-  const pictureCount = media.length - clips.length;
+  const models = useMemo(() => media.filter((item) => isModel3dMime(item.mimeType)), [media]);
+  const picture = useMemo(
+    () => media.find((item) => !isClip(item.mimeType) && !isModel3dMime(item.mimeType)),
+    [media],
+  );
+  const visualCount = media.length - clips.length;
+  const primaryModel = models[0] ?? null;
   const source = useMemo(
     () => (picture ? questionMediaSource(httpBase, picture.id) : null),
     [httpBase, picture],
@@ -129,36 +213,16 @@ function OptionTile({
           ))}
         </View>
       ) : null}
-      {picture ? (
-        <PressHighlight
-          onPress={open}
-          style={[styles.picture, !source && styles.pictureFallback]}
-          accessibilityRole="button"
-          accessibilityLabel={
-            pictureCount > 1
-              ? `View ${option.label} full size (${pictureCount} images)`
-              : `View ${option.label} full size`
-          }
-          testID={mediaTestID}
-        >
-          {source ? (
-            <Image
-              source={source}
-              style={styles.pictureImage}
-              resizeMode="cover"
-              accessibilityIgnoresInvertColors
-            />
-          ) : (
-            <ThemedImageIcon size={28} uniProps={mutedIcon} />
-          )}
-          <View style={styles.expandOverlay} pointerEvents="none">
-            <View style={styles.expandChip}>
-              {pictureCount > 1 ? <Text style={styles.expandCount}>{pictureCount}</Text> : null}
-              <ThemedMaximize size={14} uniProps={OVERLAY_ICON_PROPS} />
-            </View>
-          </View>
-        </PressHighlight>
-      ) : null}
+      <OptionTileVisual
+        option={option}
+        primaryModel={primaryModel}
+        picture={picture}
+        source={source}
+        visualCount={visualCount}
+        httpBase={httpBase}
+        onOpen={open}
+        mediaTestID={mediaTestID}
+      />
       <PressHighlight
         accessibilityRole={multi ? "checkbox" : "radio"}
         accessibilityLabel={recommended ? `${option.label}, recommended` : option.label}
@@ -346,6 +410,24 @@ const styles = StyleSheet.create((theme) => ({
   },
   selectHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   clips: { width: "100%" },
+  modelWrap: {
+    position: "relative",
+    width: "100%",
+  },
+  modelExpandButton: {
+    position: "absolute",
+    top: theme.spacing[2],
+    right: theme.spacing[2],
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    minWidth: 28,
+    height: 28,
+    paddingHorizontal: 7,
+    borderRadius: theme.borderRadius.full,
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
   // Flush top media tile with no shaded letterbox border below; full image opens on press.
   picture: {
     width: "100%",

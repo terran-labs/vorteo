@@ -54,6 +54,9 @@ const MIME: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
   ".map": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".bin": "application/octet-stream",
 };
 
 /**
@@ -411,10 +414,11 @@ export function createPreviewsRouter(
       const root = previews.store.filesDir(version.id);
       const requested = (req.params as Record<string, string>)["0"] ?? "";
       const bare = req.query.bare === "1";
-      const headers = {
+      const headers: Record<string, string> = {
         "Content-Security-Policy": SNAPSHOT_CSP,
         "Cache-Control": "private, max-age=3600",
         "Referrer-Policy": "no-referrer",
+        ...(version.kind === "model" ? { "Cross-Origin-Resource-Policy": "cross-origin" } : {}),
       };
       // An image gets a small wrapper document so the same picker works on it.
       if (requested === "" && version.kind === "image") {

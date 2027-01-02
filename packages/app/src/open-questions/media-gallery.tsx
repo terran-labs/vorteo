@@ -1,10 +1,12 @@
 import {
+  isModel3dMime,
   questionOptions,
   type AgentQuestion,
   type QuestionMediaItem,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
 import {
+  Box,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -27,6 +29,7 @@ import {
 import { Image, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ClipPlayer } from "@/components/clip-player";
+import { Model3dViewer } from "@/components/model-3d-viewer";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
@@ -53,6 +56,7 @@ import { useVortonTouch } from "@/vorton-touch";
 import { optionButtonLabel } from "./model";
 
 const MODAL_ICON = <TaskCardIcon kind="question" />;
+const ThemedBoxIcon = withUnistyles(Box);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const ThemedChevronRight = withUnistyles(ChevronRight);
@@ -137,6 +141,44 @@ function selectActionLabel(isMulti: boolean, selected: boolean, label: string): 
   return selected ? `Selected: ${label}` : `Include ${label}`;
 }
 
+function GalleryTilePreview({
+  isModel,
+  source,
+  size,
+  imageStyle,
+  showModelLabel,
+}: {
+  isModel: boolean;
+  source: { uri: string } | null;
+  size: number;
+  imageStyle: typeof styles.gridTileImage | typeof styles.stripImage;
+  showModelLabel?: boolean;
+}) {
+  if (isModel) {
+    return (
+      <View style={styles.tilePlaceholder}>
+        <ThemedBoxIcon size={size} uniProps={mutedIcon} />
+        {showModelLabel ? <Text style={styles.gridTileSub}>3D Model</Text> : null}
+      </View>
+    );
+  }
+  if (source) {
+    return (
+      <Image
+        source={source}
+        style={imageStyle}
+        resizeMode="cover"
+        accessibilityIgnoresInvertColors
+      />
+    );
+  }
+  return (
+    <View style={styles.tilePlaceholder}>
+      <ThemedImageIcon size={size} uniProps={mutedIcon} />
+    </View>
+  );
+}
+
 function GalleryGridTile({
   slide,
   idx,
@@ -154,6 +196,7 @@ function GalleryGridTile({
     () => questionMediaSource(httpBase, slide.mediaId),
     [httpBase, slide.mediaId],
   );
+  const isModel = isModel3dMime(slide.mimeType);
   const press = useCallback(() => onChooseSlide(idx), [idx, onChooseSlide]);
   return (
     <PressHighlight
@@ -162,18 +205,13 @@ function GalleryGridTile({
       accessibilityRole="button"
       accessibilityLabel={`${slide.optionLabel}${slide.caption ? `, ${slide.caption}` : ""}`}
     >
-      {source ? (
-        <Image
-          source={source}
-          style={styles.gridTileImage}
-          resizeMode="cover"
-          accessibilityIgnoresInvertColors
-        />
-      ) : (
-        <View style={styles.tilePlaceholder}>
-          <ThemedImageIcon size={24} uniProps={mutedIcon} />
-        </View>
-      )}
+      <GalleryTilePreview
+        isModel={isModel}
+        source={source}
+        size={24}
+        imageStyle={styles.gridTileImage}
+        showModelLabel
+      />
       <View style={styles.gridTileCaption}>
         <Text style={styles.gridTileOption} numberOfLines={1}>
           {slide.optionLabel}
@@ -207,6 +245,7 @@ function GalleryStripTile({
     () => questionMediaSource(httpBase, slide.mediaId),
     [httpBase, slide.mediaId],
   );
+  const isModel = isModel3dMime(slide.mimeType);
   const press = useCallback(() => onChooseSlide(idx), [idx, onChooseSlide]);
   const tileStyle = variant === "side" ? styles.sideStripTile : styles.stripTile;
   return (
@@ -217,18 +256,12 @@ function GalleryStripTile({
       accessibilityLabel={`Show ${slide.optionLabel}${slide.caption ? ` ${slide.caption}` : ""}`}
       testID={`question-gallery-thumb-${idx}`}
     >
-      {source ? (
-        <Image
-          source={source}
-          style={styles.stripImage}
-          resizeMode="cover"
-          accessibilityIgnoresInvertColors
-        />
-      ) : (
-        <View style={styles.tilePlaceholder}>
-          <ThemedImageIcon size={16} uniProps={mutedIcon} />
-        </View>
-      )}
+      <GalleryTilePreview
+        isModel={isModel}
+        source={source}
+        size={16}
+        imageStyle={styles.stripImage}
+      />
       <View style={styles.stripLabel} pointerEvents="none">
         <Text style={styles.stripLabelText} numberOfLines={1}>
           {slide.optionLabel}
@@ -264,10 +297,12 @@ function GalleryStage({
     [current.mediaId, onImageDimensions],
   );
   const isClip = /^(audio|video)\//.test(current.mimeType ?? "");
-  const prevButtonStyle = isClip
+  const isModel = isModel3dMime(current.mimeType);
+  const isInteractive = isClip || isModel;
+  const prevButtonStyle = isInteractive
     ? [styles.navButton, styles.navPrevInline]
     : [styles.navButton, styles.navButtonOverlay, styles.navPrevOverlay];
-  const nextButtonStyle = isClip
+  const nextButtonStyle = isInteractive
     ? [styles.navButton, styles.navNextInline]
     : [styles.navButton, styles.navButtonOverlay, styles.navNextOverlay];
   return (
@@ -277,7 +312,7 @@ function GalleryStage({
           onPress={onPrev}
           style={prevButtonStyle}
           accessibilityRole="button"
-          accessibilityLabel="Previous image"
+          accessibilityLabel="Previous item"
           testID="question-gallery-prev"
         >
           <ThemedChevronLeft size={22} uniProps={fgIcon} />
@@ -293,7 +328,15 @@ function GalleryStage({
             label={current.caption || current.optionLabel}
           />
         ) : null}
-        {source && !isClip ? (
+        {source && isModel ? (
+          <Model3dViewer
+            key={current.mediaId}
+            uri={source.uri}
+            label={current.caption || current.optionLabel}
+            testID="question-gallery-model-3d"
+          />
+        ) : null}
+        {source && !isInteractive ? (
           <ZoomableImage
             key={current.mediaId}
             uri={source.uri}
