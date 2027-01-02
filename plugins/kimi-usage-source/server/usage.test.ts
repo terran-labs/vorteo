@@ -16,7 +16,8 @@ function writeKimiCredentials(dir: string, accessToken: string, overrides: objec
     JSON.stringify({
       access_token: accessToken,
       refresh_token: "rt_kimi",
-      expires_at: 1_798_812_800,
+      // Always an hour ahead: a fixed date made these tests fail once it passed.
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
       expires_in: 900,
       scope: "kimi-code",
       token_type: "Bearer",
