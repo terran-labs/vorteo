@@ -675,6 +675,22 @@ it("retains a checklist in live, persisted, and closed directory snapshots", () 
 });
 
 describe("projectAgentSnapshotSummary", () => {
+  it("sends an emptied dependency list, so the app stops showing the old one", () => {
+    const agent = createManagedAgent({
+      tasks: [
+        {
+          id: "t-1",
+          text: "No longer waiting",
+          completed: false,
+          status: "pending",
+          source: "vorteo",
+          blockedBy: [],
+        },
+      ],
+    });
+    expect(projectAgentSnapshotSummary(toAgentPayload(agent)).tasks?.[0]?.blockedBy).toEqual([]);
+  });
+
   it("omits journal, closed questions, heavy task fields, and prompt metadata without mutating input", () => {
     const agent = createManagedAgent({
       backgroundWork: [

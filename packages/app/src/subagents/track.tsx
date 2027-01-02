@@ -47,7 +47,8 @@ import type { Theme } from "@/styles/theme";
 
 import { getPanelManifest } from "@/panels/panel-manifest";
 import type { ProviderSubagentRow, SubagentRow } from "./select";
-import { providerSubagentKey, useProviderSubagentStore } from "./provider-store";
+import { useProviderSubagentStore } from "./provider-store";
+import { useArchivedSubagentRows } from "./use-archived-rows";
 import { isBulkArchivableFailedSubagent, isClearableSubagent } from "./row-group";
 import {
   buildSubagentHeaderSummary,
@@ -85,8 +86,6 @@ const inheritedIconColorMapping = isWeb
 const quietIconColorMapping = isWeb
   ? () => ({ color: "currentColor" })
   : (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
-
-const EMPTY_ARCHIVED_ROWS: ProviderSubagentRow[] = [];
 
 export interface SubagentsTrackProps {
   serverId: string;
@@ -194,35 +193,7 @@ export function SubagentsTrack({
     for (const row of rows) ids.add(row.parentAgentId);
     return Array.from(ids).sort().join("\n");
   }, [parentAgentId, rows]);
-  const archivedRows = useProviderSubagentStore(
-    useCallback(
-      (state) => {
-        if (!parentIdsKey || state.hiddenFromTrack.size === 0) return EMPTY_ARCHIVED_ROWS;
-        const allowed = new Set(parentIdsKey.split("\n"));
-        const out: ProviderSubagentRow[] = [];
-        for (const descriptor of state.descriptors.values()) {
-          if (!allowed.has(descriptor.parentAgentId)) continue;
-          const key = providerSubagentKey(serverId, descriptor.parentAgentId, descriptor.id);
-          if (!state.hiddenFromTrack.has(key)) continue;
-          out.push({
-            kind: "provider",
-            id: descriptor.id,
-            parentAgentId: descriptor.parentAgentId,
-            provider: descriptor.provider,
-            title: descriptor.title ?? null,
-            description: descriptor.description ?? null,
-            subtitle: descriptor.subtitle ?? null,
-            status: descriptor.status,
-            requiresAttention: false,
-            createdAt: new Date(descriptor.createdAt),
-            updatedAt: descriptor.updatedAt ? new Date(descriptor.updatedAt) : undefined,
-          });
-        }
-        return out.length === 0 ? EMPTY_ARCHIVED_ROWS : out;
-      },
-      [parentIdsKey, serverId],
-    ),
-  );
+  const archivedRows = useArchivedSubagentRows(serverId, parentIdsKey);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
   const archivedA11yState = useMemo(() => ({ expanded: archivedOpen }), [archivedOpen]);

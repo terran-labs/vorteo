@@ -519,7 +519,8 @@ function compactSummaryTask(
     ...(task.checks !== undefined ? { checks: task.checks } : {}),
     ...(task.source !== undefined ? { source: task.source } : {}),
     ...(task.category !== undefined ? { category: task.category } : {}),
-    ...(task.blockedBy && task.blockedBy.length > 0 ? { blockedBy: task.blockedBy } : {}),
+    // An emptied list is sent too: leaving it out would keep the old dependencies in the app.
+    ...(task.blockedBy !== undefined ? { blockedBy: task.blockedBy } : {}),
     ...pickTaskTimestamps(task),
     ...(wakeConditionKind !== undefined ? { wakeConditionKind } : {}),
     ...(linkedAgentId !== undefined ? { linkedAgentId } : {}),

@@ -11,6 +11,8 @@ interface CategoryRailProps {
   categories: readonly CategorySummary[];
   selectedKey: string;
   onSelect: (key: string) => void;
+  /** Fill a column that already has its own width and border. */
+  embedded?: boolean;
   /** Compact/narrow cards render the rail as a horizontal strip above the rows. */
   horizontal: boolean;
 }
@@ -103,7 +105,13 @@ function CategoryRailItem({
  * at the top plus every active agent-curated workstream and its live spinning, ready-to-validate,
  * and stall signals.
  */
-export function CategoryRail({ categories, selectedKey, onSelect, horizontal }: CategoryRailProps) {
+export function CategoryRail({
+  categories,
+  selectedKey,
+  onSelect,
+  horizontal,
+  embedded,
+}: CategoryRailProps) {
   if (categories.length <= 1) return null;
 
   if (horizontal) {
@@ -129,7 +137,10 @@ export function CategoryRail({ categories, selectedKey, onSelect, horizontal }: 
   }
 
   return (
-    <View style={styles.verticalRail} testID="checklist-category-rail">
+    <View
+      style={embedded ? styles.embeddedRail : styles.verticalRail}
+      testID="checklist-category-rail"
+    >
       {categories.map((category) => (
         <CategoryRailItem
           key={category.key}
@@ -149,6 +160,11 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     borderRightWidth: theme.borderWidth[1],
     borderRightColor: theme.colors.divider,
+    paddingVertical: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[1.5],
+    gap: 2,
+  },
+  embeddedRail: {
     paddingVertical: theme.spacing[1.5],
     paddingHorizontal: theme.spacing[1.5],
     gap: 2,

@@ -136,6 +136,13 @@ test("direct /tasks load keeps sidebar, shows seeded tasks, navigates to thread 
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(bridgeOverflow).toBeLessThanOrEqual(1);
+    // Rows stay as tall as their content instead of stretching into mostly empty cards.
+    const rowBox = await page
+      .getByTestId("global-tasks-ready-section")
+      .getByTestId(/^global-task-row-/)
+      .first()
+      .boundingBox();
+    expect(rowBox?.height).toBeLessThan(180);
     if (SCREENSHOT_DIR) {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/tasks-bridge-390px.png` });
     }

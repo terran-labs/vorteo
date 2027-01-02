@@ -124,7 +124,7 @@ const BridgeTaskRow = memo(function BridgeTaskRow({
     >
       <PressHighlight
         onPress={openThread}
-        style={styles.rowMain}
+        style={compact ? styles.rowMainCompact : styles.rowMain}
         accessibilityRole="button"
         accessibilityLabel={`${row.projectName}: ${title}`}
       >
@@ -531,6 +531,7 @@ export function GlobalTasksBridgeView({
                 selectedKey={selectedCategory}
                 onSelect={onSelectCategory}
                 horizontal={false}
+                embedded
               />
               {stages.length > 0 ? (
                 <View style={styles.railSection}>
@@ -808,6 +809,12 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     flexBasis: 240,
     minWidth: 200,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  // Stacked on a phone, a flex basis would set the height instead of the width.
+  rowMainCompact: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
