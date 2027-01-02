@@ -235,6 +235,7 @@ export function normalizeAgentSnapshot(
     serverId,
     id: snapshot.id,
     tasks: snapshot.tasks,
+    taskHistoryCounts: snapshot.taskHistoryCounts,
     journal: snapshot.journal,
     questions: snapshot.questions,
     triageQuestions: snapshot.triageQuestions,

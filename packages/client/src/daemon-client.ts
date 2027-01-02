@@ -5795,6 +5795,41 @@ export class DaemonClient {
     }
   }
 
+  async getAgentChecklistPage(
+    agentId: string,
+    options?: {
+      filter?: import("@getpaseo/protocol/task-checklist").ChecklistGetFilter;
+      offset?: number;
+      limit?: number;
+    },
+  ): Promise<{
+    tasks: import("@getpaseo/protocol/agent-types").AgentTaskItem[];
+    total: number;
+    hasMore: boolean;
+  }> {
+    this.assertChecklistSupport();
+    const supportsPagination = this.lastServerInfoMessage?.features?.globalTasksProjection === true;
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.checklist.get.response">({
+        message: {
+          type: "agent.checklist.get.request",
+          agentId,
+          ...(supportsPagination && options?.filter ? { filter: options.filter } : {}),
+          ...(supportsPagination && options?.offset !== undefined
+            ? { offset: options.offset }
+            : {}),
+          ...(supportsPagination && options?.limit !== undefined ? { limit: options.limit } : {}),
+        },
+      });
+    if (result.error || !result.tasks)
+      throw new Error(result.error ?? "Checklist read unconfirmed");
+    return {
+      tasks: result.tasks,
+      total: result.total ?? result.tasks.length,
+      hasMore: result.hasMore ?? false,
+    };
+  }
+
   async mutateAgentChecklist(
     agentId: string,
     mutation: import("@getpaseo/protocol/task-checklist").ChecklistMutation,

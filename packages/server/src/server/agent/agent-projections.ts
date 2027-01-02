@@ -478,9 +478,41 @@ export function buildStoredAgentPayload(
   };
 }
 
+const SUMMARY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractSummaryLinkedAgentId(
+  metadata: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!metadata) return undefined;
+  const direct = metadata.agentId;
+  if (typeof direct === "string" && direct.trim().length > 0) return direct.trim();
+  const legacy = metadata.agent;
+  if (typeof legacy === "string" && SUMMARY_UUID_RE.test(legacy.trim())) return legacy.trim();
+  return undefined;
+}
+
+function pickTaskTimestamps(
+  task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
+): Partial<NonNullable<AgentSnapshotPayload["tasks"]>[number]> {
+  const out: Partial<NonNullable<AgentSnapshotPayload["tasks"]>[number]> = {};
+  if (task.createdAt !== undefined) out.createdAt = task.createdAt;
+  if (task.startedAt !== undefined) out.startedAt = task.startedAt;
+  if (task.updatedAt !== undefined) out.updatedAt = task.updatedAt;
+  if (task.completedAt !== undefined) out.completedAt = task.completedAt;
+  if (task.validatedAt !== undefined) out.validatedAt = task.validatedAt;
+  if (task.archivedAt !== undefined) out.archivedAt = task.archivedAt;
+  return out;
+}
+
 function compactSummaryTask(
   task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
 ): NonNullable<AgentSnapshotPayload["tasks"]>[number] {
+  const checksSummary =
+    task.checks && task.checks.length > 0
+      ? { passed: task.checks.filter((check) => check.done).length, total: task.checks.length }
+      : task.checksSummary;
+  const linkedAgentId = task.linkedAgentId ?? extractSummaryLinkedAgentId(task.metadata);
+  const wakeConditionKind = task.wakeConditionKind ?? task.wakeCondition?.kind;
   return {
     text: task.text,
     completed: task.completed,
@@ -489,8 +521,23 @@ function compactSummaryTask(
     ...(task.owner !== undefined ? { owner: task.owner } : {}),
     ...(task.progress !== undefined ? { progress: task.progress } : {}),
     ...(task.source !== undefined ? { source: task.source } : {}),
-    ...(task.checks !== undefined ? { checks: task.checks } : {}),
+    ...(task.category !== undefined ? { category: task.category } : {}),
+    ...(task.blockedBy && task.blockedBy.length > 0 ? { blockedBy: task.blockedBy } : {}),
+    ...pickTaskTimestamps(task),
+    ...(checksSummary !== undefined ? { checksSummary } : {}),
+    ...(wakeConditionKind !== undefined ? { wakeConditionKind } : {}),
+    ...(linkedAgentId !== undefined ? { linkedAgentId } : {}),
   };
+}
+
+function isHistoricalCompletedSummaryTask(
+  task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
+): boolean {
+  const done = task.completed || task.status === "completed";
+  if (!done) return false;
+  // Ready-to-validate tasks (completed with a completedAt timestamp and not yet validated)
+  // stay in the lean summary so /tasks and Ready-to-Validate badges render immediately.
+  return !task.completedAt || Boolean(task.validatedAt);
 }
 
 function compactSummaryPersistence(
@@ -535,7 +582,27 @@ export function projectAgentSnapshotSummary(
     );
   }
   if (snapshot.tasks !== undefined) {
-    projected.tasks = snapshot.tasks.filter((task) => !task.archivedAt).map(compactSummaryTask);
+    let completedHistory = 0;
+    let archivedHistory = 0;
+    const summaryTasks: NonNullable<AgentSnapshotPayload["tasks"]> = [];
+    for (const task of snapshot.tasks) {
+      if (task.archivedAt) {
+        archivedHistory += 1;
+        continue;
+      }
+      if (isHistoricalCompletedSummaryTask(task)) {
+        completedHistory += 1;
+        continue;
+      }
+      summaryTasks.push(compactSummaryTask(task));
+    }
+    projected.tasks = summaryTasks;
+    if (completedHistory > 0 || archivedHistory > 0) {
+      projected.taskHistoryCounts = {
+        completed: completedHistory,
+        archived: archivedHistory,
+      };
+    }
   }
   return projected;
 }

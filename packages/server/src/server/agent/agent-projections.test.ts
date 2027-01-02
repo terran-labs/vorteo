@@ -755,8 +755,20 @@ describe("projectAgentSnapshotSummary", () => {
           activeForm: "Working on projection",
           owner: "worker-1",
           blockedBy: ["t-0"],
-          metadata: { rawLog: "very large metadata blob" },
+          metadata: {
+            rawLog: "very large metadata blob",
+            agentId: "worker-agent-42",
+          },
           wakeCondition: { kind: "deadline", at: "2026-12-01T00:00:00.000Z" },
+        },
+        {
+          id: "t-done-history",
+          text: "Older validated task",
+          completed: true,
+          status: "completed",
+          source: "vorteo",
+          completedAt: "2026-11-29T00:00:00.000Z",
+          validatedAt: "2026-11-29T01:00:00.000Z",
         },
         {
           id: "t-archived",
@@ -837,9 +849,13 @@ describe("projectAgentSnapshotSummary", () => {
         owner: "worker-1",
         progress: 50,
         source: "vorteo",
-        checks: [{ text: "Tests pass", done: true }],
+        blockedBy: ["t-0"],
+        checksSummary: { passed: 1, total: 1 },
+        wakeConditionKind: "deadline",
+        linkedAgentId: "worker-agent-42",
       },
     ]);
+    expect(summary.taskHistoryCounts).toEqual({ completed: 1, archived: 1 });
     expect(summary.persistence).toEqual({
       provider: "claude",
       sessionId: "sess-1",

@@ -9647,10 +9647,25 @@ export class Session {
         : "agent.checklist.mutate.response";
     try {
       if (msg.type === "agent.checklist.get.request") {
-        const tasks = await this.readControlChecklist(msg.agentId);
+        const allTasks = await this.readControlChecklist(msg.agentId);
+        const filtered = filterChecklistForGet(allTasks, msg.filter);
+        const total = filtered.length;
+        const offset = msg.offset ?? 0;
+        const limit = msg.limit;
+        const tasks =
+          limit !== undefined ? filtered.slice(offset, offset + limit) : filtered.slice(offset);
+        const hasMore = offset + tasks.length < total;
         this.emit({
           type,
-          payload: { agentId: msg.agentId, requestId: msg.requestId, tasks, error: null },
+          payload: {
+            agentId: msg.agentId,
+            requestId: msg.requestId,
+            tasks,
+            ...(msg.filter !== undefined || msg.offset !== undefined || msg.limit !== undefined
+              ? { total, hasMore }
+              : {}),
+            error: null,
+          },
         });
         return;
       }
@@ -15685,6 +15700,20 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
     hasAny = true;
   }
   return hasAny ? out : null;
+}
+
+function filterChecklistForGet(
+  tasks: import("@getpaseo/protocol/agent-types").AgentTaskItem[],
+  filter: import("@getpaseo/protocol/task-checklist").ChecklistGetFilter | undefined,
+): import("@getpaseo/protocol/agent-types").AgentTaskItem[] {
+  if (!filter || filter === "all") return tasks;
+  if (filter === "archived") return tasks.filter((task) => Boolean(task.archivedAt));
+  if (filter === "completed") {
+    return tasks.filter(
+      (task) => !task.archivedAt && (task.completed || task.status === "completed"),
+    );
+  }
+  return tasks.filter((task) => !task.archivedAt && !task.completed && task.status !== "completed");
 }
 
 export { resolveThreadExecutionNodeBinding };

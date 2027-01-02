@@ -62,6 +62,15 @@ export const AgentTaskItemSchema = z.object({
   completedAt: z.string().optional(),
   validatedAt: z.string().optional(),
   archivedAt: z.string().optional(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; compact directory summary fields; older apps ignore them.
+  checksSummary: z
+    .object({
+      passed: z.number().int().nonnegative(),
+      total: z.number().int().nonnegative(),
+    })
+    .optional(),
+  wakeConditionKind: z.string().max(64).optional(),
+  linkedAgentId: z.string().max(128).optional(),
 });
 
 const TaskFields = {
@@ -127,10 +136,17 @@ export const ChecklistMutationSchema = z.discriminatedUnion("operation", [
 
 export type ChecklistMutation = z.infer<typeof ChecklistMutationSchema>;
 
+export const ChecklistGetFilterSchema = z.enum(["all", "active", "completed", "archived"]);
+export type ChecklistGetFilter = z.infer<typeof ChecklistGetFilterSchema>;
+
 export const ChecklistGetRequestSchema = z.object({
   type: z.literal("agent.checklist.get.request"),
   agentId: z.string(),
   requestId: z.string(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; optional pagination and filtering for archived/historical tasks.
+  filter: ChecklistGetFilterSchema.optional(),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(500).optional(),
 });
 export const ChecklistMutateRequestSchema = z.object({
   type: z.literal("agent.checklist.mutate.request"),
@@ -142,6 +158,9 @@ const ChecklistResultSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   tasks: z.array(AgentTaskItemSchema).nullable(),
+  // COMPAT(globalTasksProjection): added 2027-01-01; present when paginated get requests filter tasks.
+  total: z.number().int().nonnegative().optional(),
+  hasMore: z.boolean().optional(),
   error: z.string().nullable(),
 });
 export const ChecklistGetResponseSchema = z.object({

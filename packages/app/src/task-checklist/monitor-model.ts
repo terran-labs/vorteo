@@ -155,6 +155,9 @@ function firstIsoMs(values: ReadonlyArray<string | null | undefined>): number | 
 
 /** Extracts a linked thread UUID from `metadata.agentId` or legacy `metadata.agent`. */
 export function extractLinkedAgentId(task: AgentTaskItem): string | null {
+  if (typeof task.linkedAgentId === "string" && task.linkedAgentId.trim().length > 0) {
+    return task.linkedAgentId.trim();
+  }
   const direct = metadataString(task.metadata, "agentId");
   if (direct) return direct;
   const legacy = metadataString(task.metadata, "agent");

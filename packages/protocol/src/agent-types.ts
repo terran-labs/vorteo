@@ -484,6 +484,12 @@ export interface AgentTaskItem {
   validatedAt?: string;
   /** ISO-8601 timestamp recorded when the owner non-destructively archives a completed task. */
   archivedAt?: string;
+  /** Compact check counts carried on lean directory summaries instead of raw checks[] prose. */
+  checksSummary?: { passed: number; total: number };
+  /** Wake condition kind projected on lean directory summaries without full wake payloads. */
+  wakeConditionKind?: string;
+  /** Linked child/worker thread UUID projected from metadata on lean directory summaries. */
+  linkedAgentId?: string;
 }
 
 export type AgentTimelineItem =
