@@ -249,6 +249,8 @@ its delivery semantics.
 
 `COMPAT(globalTasksProjection)`, added 2027-01-01: daemons advertise `server_info.features.globalTasksProjection` when `projectAgentSnapshotSummary` projects lean summary task items (`checksSummary`, `wakeConditionKind`, `linkedAgentId`, `category`, `blockedBy`, and lifecycle timestamps, omitting archived and historical completed items while reporting `taskHistoryCounts: { completed, archived }`) and `agent.checklist.get.request` accepts optional `filter` (`"all" | "active" | "completed" | "archived"`), `offset`, and `limit`, returning optional `total` and `hasMore`. All fields are optional so older clients ignore them and older daemons return full unpaginated checklists. Remove the pagination feature gate after 2027-07-01.
 
+`COMPAT(artifactsArchive)`, added 2027-01-01: `PreviewVersionSchema` adds an optional `archivedAt` timestamp and `PreviewsActionSchema` adds `{ kind: "archive", scope: "thread" | "workspace" | "lineage" | "version", archived: boolean }`, gated by `server_info.features.artifactsArchive`. Older apps ignore `archivedAt` and continue using legacy remove/clear actions; against older daemons the app falls back cleanly to legacy removal. Remove the feature gate after 2027-07-01.
+
 On capable daemons, connecting creates no timeline or event demand. Client subscriptions own their network membership,
 release it on unsubscribe, and restore it after reconnect. Raw message observers inspect traffic
 without requesting streams. Application caches and which agents are visible remain caller-owned.

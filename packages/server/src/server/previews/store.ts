@@ -974,6 +974,43 @@ export class PreviewStore {
     });
   }
 
+  /** Non-destructively archive or restore artifact versions within a scope. */
+  archiveVersions(
+    scope: string,
+    options: {
+      target: "thread" | "workspace" | "lineage" | "version";
+      agentId?: string;
+      lineage?: string;
+      versionId?: string;
+      archived: boolean;
+      includeLiveUrls?: boolean;
+    },
+  ): Promise<number> {
+    return this.mutate((index) => {
+      const now = new Date().toISOString();
+      let updated = 0;
+      for (const version of index.versions) {
+        if (previewScope(version) !== scope) continue;
+        if (!options.includeLiveUrls && version.kind === "url") continue;
+        if (options.target === "thread" && options.agentId && version.agentId !== options.agentId) {
+          continue;
+        }
+        if (options.target === "lineage" && version.lineage !== options.lineage) continue;
+        if (options.target === "version" && version.id !== options.versionId) continue;
+        if (options.archived) {
+          if (!version.archivedAt) {
+            version.archivedAt = now;
+            updated += 1;
+          }
+        } else if (version.archivedAt) {
+          delete version.archivedAt;
+          updated += 1;
+        }
+      }
+      return updated;
+    });
+  }
+
   markThumbnail(versionId: string): Promise<void> {
     return this.mutate((index) => {
       const version = index.versions.find((candidate) => candidate.id === versionId);

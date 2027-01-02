@@ -165,6 +165,7 @@ export class DemoSession {
               checklistValidation: true,
               globalTasksProjection: true,
               previewModels: true,
+              artifactsArchive: true,
               agentJournal: true,
               workspaceFileEditing: true,
               agentQuestions: true,

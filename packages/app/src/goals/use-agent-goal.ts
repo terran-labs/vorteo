@@ -90,6 +90,8 @@ export function useAgentGoal(serverId: string, agentId: string, draft?: DraftGoa
   const error = goalControlError(query.error, state);
   const confirmed = goalQueryConfirmed(isDraft, query.isFetching, query.error);
   return {
+    serverId,
+    agentId,
     supported,
     connected,
     readOnly: snapshot.readOnly,
@@ -111,7 +113,10 @@ export function useAgentGoal(serverId: string, agentId: string, draft?: DraftGoa
   };
 }
 
-export type AgentGoalControl = ReturnType<typeof useAgentGoal>;
+export type AgentGoalControl = Omit<ReturnType<typeof useAgentGoal>, "serverId" | "agentId"> & {
+  serverId?: string;
+  agentId?: string;
+};
 
 function goalControlError(
   queryError: Error | null,

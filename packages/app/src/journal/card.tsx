@@ -12,9 +12,9 @@ import {
   parseClearedThrough,
   visibleJournalEntries,
 } from "./view-state";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
 import { TaskCard, TaskCardHeader, TaskCardAction } from "@/agent-stream/task-card";
@@ -22,7 +22,9 @@ import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
 import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
-import { BrushCleaning, History } from "lucide-react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Archive, ChevronDown, ChevronRight, RotateCcw } from "lucide-react-native";
+import type { Theme } from "@/styles/theme";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useVortonTouch } from "@/vorton-touch";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -96,6 +98,12 @@ function JournalContent({
   );
   const clearedThrough = cleared.data ?? 0;
   const visibleEntries = visibleJournalEntries(entries, clearedThrough);
+  const archivedEntries = useMemo(
+    () => entries.filter((entry) => entry.sequence <= clearedThrough),
+    [entries, clearedThrough],
+  );
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
   const count = visibleEntries.length;
   const seenState = useSeenEntries(serverId, agentId);
   const appVisible = useAppActivelyVisible();
@@ -147,7 +155,7 @@ function JournalContent({
       </TaskCardHeader>
       {expanded && count === 0 ? (
         <Text style={[styles.empty, taskCardStyles.proseInset]}>
-          Journal cleared on this device. New entries will appear here.
+          All journal entries are archived below. New entries will appear here.
         </Text>
       ) : null}
       {expanded ? (
@@ -166,17 +174,54 @@ function JournalContent({
           ))}
         </View>
       ) : null}
-      {expanded && hiddenCount > 0 && count > 0 ? (
-        <Button
-          variant="ghost"
-          size={buttonSize}
-          style={touch ? styles.touchAction : undefined}
-          disabled={changeView.isPending}
-          testID="journal-show-history"
-          onPress={showHistory}
-        >
-          Show history ({hiddenCount})
-        </Button>
+      {expanded && hiddenCount > 0 ? (
+        <View style={styles.archivedSection} testID="journal-archived-section">
+          <View style={styles.archivedHeader}>
+            <PressHighlight
+              onPress={toggleArchived}
+              style={styles.archivedToggle}
+              accessibilityRole="button"
+              accessibilityLabel={`Archived (${hiddenCount})`}
+              testID="journal-archived-fold"
+            >
+              {archivedOpen ? (
+                <ThemedChevronDown size={14} uniProps={mutedIcon} />
+              ) : (
+                <ThemedChevronRight size={14} uniProps={mutedIcon} />
+              )}
+              <Text style={styles.archivedTitle}>{`Archived (${hiddenCount})`}</Text>
+            </PressHighlight>
+            {archivedOpen ? (
+              <Button
+                variant="ghost"
+                size={buttonSize}
+                style={touch ? styles.touchAction : undefined}
+                disabled={changeView.isPending}
+                leftIcon={RotateCcw}
+                testID="journal-show-history"
+                onPress={showHistory}
+              >
+                Restore all
+              </Button>
+            ) : null}
+          </View>
+          {archivedOpen ? (
+            <View>
+              {archivedEntries.map((entry, index) => (
+                <JournalRow
+                  key={entry.id}
+                  entry={entry}
+                  first={index === 0}
+                  last={index === archivedEntries.length - 1}
+                  ready={seenState.ready}
+                  seen
+                  timestamps={timestamps}
+                  animate={false}
+                />
+              ))}
+            </View>
+          ) : null}
+        </View>
       ) : null}
     </TaskCard>
   );
@@ -216,15 +261,15 @@ function JournalViewAction({
   return (
     <TaskCardAction
       disabled={disabled}
-      accessibilityLabel={count ? "Clear journal" : "Show history"}
+      accessibilityLabel={count ? "Archive journal" : "Restore archived journal"}
       accessibilityHint={
         count
-          ? "Hides current journal entries on this device. Nothing is deleted; Show history restores them."
-          : "Restores journal entries hidden on this device."
+          ? "Moves current journal entries into the collapsed Archived section on this device."
+          : "Restores archived journal entries into the main list."
       }
       iconOnly
-      leftIcon={count ? BrushCleaning : History}
-      testID={count ? "journal-clear" : "journal-show-history"}
+      leftIcon={count ? Archive : RotateCcw}
+      testID={count ? "journal-archive" : "journal-restore-all"}
       onPress={count ? onClear : onShowHistory}
     />
   );
@@ -265,6 +310,10 @@ function JournalCount({ count, unread, ready }: { count: number; unread: number;
   return <CardTriageStrip summary={summary} />;
 }
 
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
 const styles = StyleSheet.create((theme) => ({
   touchAction: { minHeight: CONTROL_HEIGHTS.md.xs },
   readError: {
@@ -277,6 +326,28 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     padding: theme.spacing[2],
+  },
+  archivedSection: {
+    marginTop: theme.spacing[1],
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.divider,
+  },
+  archivedHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+  },
+  archivedToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 4,
+  },
+  archivedTitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
 }));
 

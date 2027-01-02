@@ -165,7 +165,7 @@ export class PreviewsService {
     return {
       revision: gallery.revision,
       versions: gallery.versions.filter(
-        (version) => version.kind === "url" && Boolean(version.liveUrl),
+        (version) => version.kind === "url" && Boolean(version.liveUrl) && !version.archivedAt,
       ),
       variantSets: [],
     };
@@ -448,6 +448,17 @@ export class PreviewsService {
       await store.clearScope(this.scopeOf(agentId), {
         agentId: action.scope === "thread" ? agentId : undefined,
         olderThanHours: action.olderThanHours,
+        includeLiveUrls: action.includeLiveUrls,
+      });
+      return { gallery: this.scoped(await this.changed(), agentId) };
+    }
+    if (action.kind === "archive") {
+      await store.archiveVersions(this.scopeOf(agentId), {
+        target: action.scope,
+        agentId: action.scope === "thread" ? agentId : undefined,
+        lineage: action.lineage,
+        versionId: action.versionId,
+        archived: action.archived,
         includeLiveUrls: action.includeLiveUrls,
       });
       return { gallery: this.scoped(await this.changed(), agentId) };

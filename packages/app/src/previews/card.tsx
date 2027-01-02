@@ -1,5 +1,15 @@
 import type { PreviewGallery } from "@getpaseo/protocol/previews";
-import { BrushCleaning, LayoutGrid, ListFilter, Rows2, Search, X } from "lucide-react-native";
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  LayoutGrid,
+  ListFilter,
+  RotateCcw,
+  Rows2,
+  Search,
+  X,
+} from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -48,6 +58,7 @@ import {
 import { kindLabel, PreviewThumb } from "./parts";
 import { PREVIEW_TILE_HOVER_GROUP, TileRating } from "./tile-rating";
 import {
+  useArtifactsArchiveSupported,
   useArtifactsV2Supported,
   usePreviewsActions,
   usePreviewsGallery,
@@ -66,7 +77,10 @@ const ThemedSearch = withUnistyles(Search);
 const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedLayoutGrid = withUnistyles(LayoutGrid);
 const ThemedRows2 = withUnistyles(Rows2);
-const ThemedBrushCleaning = withUnistyles(BrushCleaning);
+const ThemedArchive = withUnistyles(Archive);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedRotateCcw = withUnistyles(RotateCcw);
 const ThemedTextInput = withUnistyles(EditingTextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundExtraMuted,
   selectionColor: theme.colors.accent,
@@ -179,9 +193,12 @@ function ArtifactsContent({
   const [filterResetKey, setFilterResetKey] = useState(0);
   const [zoomLineage, setZoomLineage] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
   const httpBase = usePreviewsHttpBase(serverId);
   const actions = usePreviewsActions(serverId, agentId, httpBase);
   const artifactsV2 = useArtifactsV2Supported(serverId);
+  const artifactsArchive = useArtifactsArchiveSupported(serverId);
   const docked = useIsDockedChrome();
 
   const nonUrlVersions = useMemo(
@@ -192,9 +209,18 @@ function ArtifactsContent({
     () => scopeVersions(nonUrlVersions, scope, agentId),
     [agentId, nonUrlVersions, scope],
   );
+  const activeInScope = useMemo(() => inScope.filter((version) => !version.archivedAt), [inScope]);
+  const archivedInScope = useMemo(
+    () => inScope.filter((version) => Boolean(version.archivedAt)),
+    [inScope],
+  );
   const sortedLineages = useMemo(
-    () => sortLineages(groupByLineage(inScope), sort),
-    [inScope, sort],
+    () => sortLineages(groupByLineage(activeInScope), sort),
+    [activeInScope, sort],
+  );
+  const archivedLineages = useMemo(
+    () => sortLineages(groupByLineage(archivedInScope), "newest"),
+    [archivedInScope],
   );
   const visibleLineages = useMemo(
     () => filterLineages(sortedLineages, filterQuery),
@@ -243,12 +269,27 @@ function ArtifactsContent({
   const closeConfirmClear = useCallback(() => setConfirmClear(false), []);
   const handleClearAll = useCallback(() => {
     setConfirmClear(false);
+    if (artifactsArchive) {
+      actions.act({
+        kind: "archive",
+        scope: scope === "all" ? "workspace" : "thread",
+        archived: true,
+        includeLiveUrls: false,
+      });
+      return;
+    }
     actions.act({
       kind: "clear",
       scope: scope === "all" ? "workspace" : "thread",
       includeLiveUrls: false,
     });
-  }, [actions, scope]);
+  }, [actions, artifactsArchive, scope]);
+  const handleRestoreLineage = useCallback(
+    (lineage: string) => {
+      actions.act({ kind: "archive", scope: "lineage", lineage, archived: false });
+    },
+    [actions],
+  );
 
   const triage = useMemo(() => {
     let summary: CardHeaderSummary;
@@ -321,7 +362,7 @@ function ArtifactsContent({
         onSortChange={setSort}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
-        showClear={artifactsV2 && sortedLineages.length > 0}
+        showClear={(artifactsArchive || artifactsV2) && sortedLineages.length > 0}
         clearDisabled={!actions.canAct || actions.pending}
         onOpenConfirmClear={openConfirmClear}
       />
@@ -329,6 +370,7 @@ function ArtifactsContent({
   }, [
     actions.canAct,
     actions.pending,
+    artifactsArchive,
     artifactsV2,
     clearFilter,
     expanded,
@@ -394,10 +436,22 @@ function ArtifactsContent({
               httpBase={httpBase}
               showAgent={scope === "all"}
               artifactsV2={artifactsV2}
+              artifactsArchive={artifactsArchive}
               viewMode={viewMode}
               actions={actions}
               seen={review.seen}
               onOpen={setZoomLineage}
+            />
+          ) : null}
+
+          {archivedLineages.length > 0 ? (
+            <ArchivedArtifactsAccordion
+              lineages={archivedLineages}
+              expanded={archivedOpen}
+              disabled={!actions.canAct || actions.pending}
+              onToggle={toggleArchived}
+              onOpen={setZoomLineage}
+              onRestore={handleRestoreLineage}
             />
           ) : null}
 
@@ -438,6 +492,7 @@ function ArtifactsGridSection({
   httpBase,
   showAgent,
   artifactsV2,
+  artifactsArchive,
   viewMode,
   actions,
   seen,
@@ -448,6 +503,7 @@ function ArtifactsGridSection({
   httpBase: string | null;
   showAgent: boolean;
   artifactsV2: boolean;
+  artifactsArchive: boolean;
   viewMode: ArtifactViewMode;
   actions: PreviewsActions;
   seen: ReadonlySet<string> | undefined;
@@ -457,7 +513,7 @@ function ArtifactsGridSection({
     if (hasFilter) return null;
     return (
       <Text style={[styles.empty, taskCardStyles.proseInset]}>
-        This thread has no artifacts. Switch to Workspace to see the rest.
+        This thread has no active artifacts.
       </Text>
     );
   }
@@ -475,12 +531,100 @@ function ArtifactsGridSection({
           httpBase={httpBase}
           showAgent={showAgent}
           artifactsV2={artifactsV2}
+          artifactsArchive={artifactsArchive}
           compact={viewMode === "grid"}
           actions={actions}
           awaitingReview={seen?.has(lineage.newest.id) === false}
           onOpen={onOpen}
         />
       ))}
+    </View>
+  );
+}
+
+function ArchivedArtifactRow({
+  lineage,
+  disabled,
+  onOpen,
+  onRestore,
+}: {
+  lineage: PreviewLineage;
+  disabled: boolean;
+  onOpen: (lineage: string) => void;
+  onRestore: (lineage: string) => void;
+}) {
+  const open = useCallback(() => onOpen(lineage.lineage), [lineage.lineage, onOpen]);
+  const restore = useCallback(() => onRestore(lineage.lineage), [lineage.lineage, onRestore]);
+  return (
+    <View style={styles.archivedRow} testID={`artifact-archived-${lineage.lineage}`}>
+      <PressHighlight onPress={open} style={styles.archivedMain} accessibilityRole="button">
+        <Text style={styles.archivedTitle} numberOfLines={1}>
+          {lineage.newest.title}
+        </Text>
+        <Text style={styles.archivedMeta} numberOfLines={1}>
+          {`${kindLabel(lineage.newest.kind)} · v${lineage.newest.number}`}
+        </Text>
+      </PressHighlight>
+      <PressHighlight
+        onPress={restore}
+        disabled={disabled}
+        style={styles.restoreChip}
+        accessibilityRole="button"
+        accessibilityLabel={`Restore ${lineage.newest.title}`}
+        testID={`artifact-restore-${lineage.lineage}`}
+      >
+        <ThemedRotateCcw size={12} uniProps={mutedIcon} />
+        <Text style={styles.restoreChipText}>Restore</Text>
+      </PressHighlight>
+    </View>
+  );
+}
+
+function ArchivedArtifactsAccordion({
+  lineages,
+  expanded,
+  disabled,
+  onToggle,
+  onOpen,
+  onRestore,
+}: {
+  lineages: readonly PreviewLineage[];
+  expanded: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+  onOpen: (lineage: string) => void;
+  onRestore: (lineage: string) => void;
+}) {
+  return (
+    <View
+      style={[styles.archivedSection, taskCardStyles.proseInset]}
+      testID="artifacts-archived-section"
+    >
+      <PressHighlight
+        onPress={onToggle}
+        style={styles.archivedToggle}
+        accessibilityRole="button"
+        accessibilityLabel={`Archived (${lineages.length})`}
+        testID="artifacts-archived-fold"
+      >
+        {expanded ? (
+          <ThemedChevronDown size={14} uniProps={mutedIcon} />
+        ) : (
+          <ThemedChevronRight size={14} uniProps={mutedIcon} />
+        )}
+        <Text style={styles.archivedToggleText}>{`Archived (${lineages.length})`}</Text>
+      </PressHighlight>
+      {expanded
+        ? lineages.map((item) => (
+            <ArchivedArtifactRow
+              key={item.lineage}
+              lineage={item}
+              disabled={disabled}
+              onOpen={onOpen}
+              onRestore={onRestore}
+            />
+          ))
+        : null}
     </View>
   );
 }
@@ -719,7 +863,8 @@ function ClearArtifactsButton({
   disabled: boolean;
   onPress: () => void;
 }) {
-  const label = scope === "all" ? "Clear artifacts for all threads here" : "Clear thread artifacts";
+  const label =
+    scope === "all" ? "Archive artifacts for all threads here" : "Archive thread artifacts";
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
@@ -729,13 +874,16 @@ function ClearArtifactsButton({
           style={styles.toolbarIconButton}
           accessibilityRole="button"
           accessibilityLabel={label}
-          testID="artifacts-clear"
+          testID="artifacts-archive-all"
         >
-          <ThemedBrushCleaning size={14} uniProps={mutedIcon} />
+          <ThemedArchive size={14} uniProps={mutedIcon} />
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
-        <TooltipText label={label} description="Remove saved artifacts (live previews stay)" />
+        <TooltipText
+          label={label}
+          description="Moves saved artifacts into the collapsed Archived section (live previews stay)"
+        />
       </TooltipContent>
     </Tooltip>
   );
@@ -761,7 +909,8 @@ function ClearArtifactsModal({
   const scopeNoun = scope === "all" ? "this thread and the threads under it" : "this thread";
   const header = useMemo(
     () => ({
-      title: scope === "all" ? "Clear artifacts for all threads here?" : "Clear thread artifacts?",
+      title:
+        scope === "all" ? "Archive artifacts for all threads here?" : "Archive thread artifacts?",
     }),
     [scope],
   );
@@ -774,13 +923,13 @@ function ClearArtifactsModal({
           </Button>
         </ActionFooterLeading>
         <Button
-          variant="destructive"
+          variant="secondary"
           size="md"
           disabled={disabled}
           onPress={onConfirm}
           testID="artifacts-clear-confirm"
         >
-          {scope === "all" ? "Clear for all threads" : "Clear all"}
+          {scope === "all" ? "Archive for all threads" : "Archive all"}
         </Button>
       </ActionFooter>
     ),
@@ -796,7 +945,7 @@ function ClearArtifactsModal({
       testID="artifacts-clear-modal"
     >
       <Text style={styles.confirmBody}>
-        {`Remove ${count === 1 ? "1 saved artifact" : `all ${count} saved artifacts`} from ${scopeNoun}?${hasLivePreviews ? " Active live preview links will remain pinned." : ""}`}
+        {`Move ${count === 1 ? "1 saved artifact" : `all ${count} saved artifacts`} from ${scopeNoun} into the collapsed Archived section?${hasLivePreviews ? " Active live preview links will remain pinned." : ""}`}
       </Text>
     </AdaptiveModalSheet>
   );
@@ -812,6 +961,7 @@ function ArtifactTile({
   httpBase,
   showAgent,
   artifactsV2,
+  artifactsArchive,
   compact,
   actions,
   awaitingReview,
@@ -821,6 +971,7 @@ function ArtifactTile({
   httpBase: string | null;
   showAgent: boolean;
   artifactsV2: boolean;
+  artifactsArchive: boolean;
   compact: boolean;
   actions: PreviewsActions;
   /** Its newest version has not been opened on this device yet. */
@@ -834,12 +985,14 @@ function ArtifactTile({
     [actions, version.id],
   );
   const dismiss = useCallback(() => {
-    if (artifactsV2) {
+    if (artifactsArchive) {
+      actions.act({ kind: "archive", scope: "lineage", lineage: lineage.lineage, archived: true });
+    } else if (artifactsV2) {
       actions.act({ kind: "removeLineage", lineage: lineage.lineage });
     } else {
       actions.act({ kind: "remove", versionId: version.id });
     }
-  }, [actions, artifactsV2, lineage.lineage, version.id]);
+  }, [actions, artifactsArchive, artifactsV2, lineage.lineage, version.id]);
   const count = lineage.versions.length;
   const meta = [
     kindLabel(version.kind),
@@ -902,14 +1055,14 @@ function ArtifactTile({
               disabled={!actions.canAct || actions.pending}
               style={dismissStyle}
               accessibilityRole="button"
-              accessibilityLabel={`Clear ${version.title}`}
+              accessibilityLabel={`Archive ${version.title}`}
               testID={`artifact-dismiss-${lineage.lineage}`}
             >
-              <ThemedBrushCleaning size={compact && CAN_HOVER ? 12 : 14} uniProps={mutedIcon} />
+              <ThemedArchive size={compact && CAN_HOVER ? 12 : 14} uniProps={mutedIcon} />
             </PressHighlight>
           </TooltipTrigger>
           <TooltipContent side="top" offset={6}>
-            <TooltipText label="Clear artifact" />
+            <TooltipText label="Archive artifact" />
           </TooltipContent>
         </Tooltip>
       </View>
@@ -1154,5 +1307,50 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
+  },
+  archivedSection: {
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.divider,
+    paddingTop: theme.spacing[2],
+    gap: theme.spacing[1.5],
+  },
+  archivedToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 4,
+  },
+  archivedToggleText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  archivedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    paddingVertical: 4,
+  },
+  archivedMain: { flex: 1, minWidth: 0, gap: 2 },
+  archivedTitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundExtraMuted,
+  },
+  archivedMeta: {
+    fontSize: 11,
+    color: theme.colors.foregroundExtraMuted,
+  },
+  restoreChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  restoreChipText: {
+    fontSize: 11,
+    color: theme.colors.foregroundMuted,
   },
 }));
