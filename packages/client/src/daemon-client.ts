@@ -5767,25 +5767,75 @@ export class DaemonClient {
     }
   }
 
+  private assertChecklistMutationStatusSupport(
+    mutation: import("@getpaseo/protocol/task-checklist").ChecklistMutation,
+  ): void {
+    const features = this.lastServerInfoMessage?.features;
+    const expectedStatus = "expectedTask" in mutation ? mutation.expectedTask?.status : undefined;
+    const targetStatus = mutation.operation === "update" ? mutation.status : undefined;
+    if (
+      (targetStatus === "blocked" || expectedStatus === "blocked") &&
+      !features?.checklistBlockedStatus
+    ) {
+      throw new Error("Update the daemon before using blocked checklist status.");
+    }
+    if (
+      (targetStatus === "review" || expectedStatus === "review") &&
+      !features?.checklistReviewStatus
+    ) {
+      throw new Error("Update the daemon before using Review checklist status.");
+    }
+    if (
+      (mutation.operation === "validate" || mutation.operation === "archive") &&
+      !features?.checklistValidation
+    ) {
+      throw new Error(
+        "Update the daemon before validating or archiving completed checklist tasks.",
+      );
+    }
+  }
+
+  async getAgentChecklistPage(
+    agentId: string,
+    options?: {
+      filter?: import("@getpaseo/protocol/task-checklist").ChecklistGetFilter;
+      offset?: number;
+      limit?: number;
+    },
+  ): Promise<{
+    tasks: import("@getpaseo/protocol/agent-types").AgentTaskItem[];
+    total: number;
+    hasMore: boolean;
+  }> {
+    this.assertChecklistSupport();
+    const supportsPagination = this.lastServerInfoMessage?.features?.globalTasksProjection === true;
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.checklist.get.response">({
+        message: {
+          type: "agent.checklist.get.request",
+          agentId,
+          ...(supportsPagination && options?.filter ? { filter: options.filter } : {}),
+          ...(supportsPagination && options?.offset !== undefined
+            ? { offset: options.offset }
+            : {}),
+          ...(supportsPagination && options?.limit !== undefined ? { limit: options.limit } : {}),
+        },
+      });
+    if (result.error || !result.tasks)
+      throw new Error(result.error ?? "Checklist read unconfirmed");
+    return {
+      tasks: result.tasks,
+      total: result.total ?? result.tasks.length,
+      hasMore: result.hasMore ?? false,
+    };
+  }
+
   async mutateAgentChecklist(
     agentId: string,
     mutation: import("@getpaseo/protocol/task-checklist").ChecklistMutation,
   ): Promise<import("@getpaseo/protocol/agent-types").AgentTaskItem[]> {
     this.assertChecklistSupport();
-    if (
-      ((mutation.operation === "update" && mutation.status === "blocked") ||
-        ("expectedTask" in mutation && mutation.expectedTask?.status === "blocked")) &&
-      this.lastServerInfoMessage?.features?.checklistBlockedStatus !== true
-    ) {
-      throw new Error("Update the daemon before using blocked checklist status.");
-    }
-    if (
-      ((mutation.operation === "update" && mutation.status === "review") ||
-        ("expectedTask" in mutation && mutation.expectedTask?.status === "review")) &&
-      this.lastServerInfoMessage?.features?.checklistReviewStatus !== true
-    ) {
-      throw new Error("Update the daemon before using Review checklist status.");
-    }
+    this.assertChecklistMutationStatusSupport(mutation);
     this.assertChecklistWakeConditionSupport(mutation);
     const result =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.checklist.mutate.response">({

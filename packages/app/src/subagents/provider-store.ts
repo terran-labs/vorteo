@@ -32,6 +32,7 @@ interface ProviderSubagentState {
   trackedParents: Set<string>;
   trackParent(serverId: string, parentAgentId: string): void;
   hideFromTrack(serverId: string, parentAgentId: string, subagentIds: readonly string[]): void;
+  restoreToTrack(serverId: string, parentAgentId: string, subagentIds: readonly string[]): void;
   replaceList(
     serverId: string,
     parentAgentId: string,
@@ -239,6 +240,15 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       for (const subagentId of subagentIds) {
         const key = providerSubagentKey(serverId, parentAgentId, subagentId);
         if (state.descriptors.get(key)?.status !== "running") hiddenFromTrack.add(key);
+      }
+      return { hiddenFromTrack };
+    });
+  },
+  restoreToTrack(serverId, parentAgentId, subagentIds) {
+    set((state) => {
+      const hiddenFromTrack = new Set(state.hiddenFromTrack);
+      for (const subagentId of subagentIds) {
+        hiddenFromTrack.delete(providerSubagentKey(serverId, parentAgentId, subagentId));
       }
       return { hiddenFromTrack };
     });

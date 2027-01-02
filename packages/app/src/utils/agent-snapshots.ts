@@ -158,10 +158,19 @@ export function starterFacts(
   return { stopSeenByParentAt, stopHandledByParentAt, resultSummary, quietSince };
 }
 
+function projectTaskFields(
+  agent: Agent,
+): Pick<AgentSnapshotPayload, "tasks" | "taskHistoryCounts"> {
+  return {
+    tasks: agent.tasks,
+    ...(agent.taskHistoryCounts ? { taskHistoryCounts: agent.taskHistoryCounts } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
-    tasks: agent.tasks,
+    ...projectTaskFields(agent),
     journal: agent.journal,
     ...projectAgentQuestionFields(agent),
     backgroundWork: agent.backgroundWork,
@@ -235,6 +244,7 @@ export function normalizeAgentSnapshot(
     serverId,
     id: snapshot.id,
     tasks: snapshot.tasks,
+    taskHistoryCounts: snapshot.taskHistoryCounts,
     journal: snapshot.journal,
     questions: snapshot.questions,
     triageQuestions: snapshot.triageQuestions,
@@ -336,6 +346,9 @@ function mergeSummaryTasks(
     if (!previous) return task;
     return {
       ...task,
+      ...(task.checks === undefined && previous.checks !== undefined
+        ? { checks: previous.checks }
+        : {}),
       ...(task.description === undefined && previous.description !== undefined
         ? { description: previous.description }
         : {}),

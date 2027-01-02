@@ -675,6 +675,22 @@ it("retains a checklist in live, persisted, and closed directory snapshots", () 
 });
 
 describe("projectAgentSnapshotSummary", () => {
+  it("sends an emptied dependency list, so the app stops showing the old one", () => {
+    const agent = createManagedAgent({
+      tasks: [
+        {
+          id: "t-1",
+          text: "No longer waiting",
+          completed: false,
+          status: "pending",
+          source: "vorteo",
+          blockedBy: [],
+        },
+      ],
+    });
+    expect(projectAgentSnapshotSummary(toAgentPayload(agent)).tasks?.[0]?.blockedBy).toEqual([]);
+  });
+
   it("omits journal, closed questions, heavy task fields, and prompt metadata without mutating input", () => {
     const agent = createManagedAgent({
       backgroundWork: [
@@ -755,8 +771,28 @@ describe("projectAgentSnapshotSummary", () => {
           activeForm: "Working on projection",
           owner: "worker-1",
           blockedBy: ["t-0"],
-          metadata: { rawLog: "very large metadata blob" },
+          metadata: {
+            rawLog: "very large metadata blob",
+            agentId: "worker-agent-42",
+          },
           wakeCondition: { kind: "deadline", at: "2026-12-01T00:00:00.000Z" },
+        },
+        {
+          id: "t-done-history",
+          text: "Older validated task",
+          completed: true,
+          status: "completed",
+          source: "vorteo",
+          completedAt: "2026-11-29T00:00:00.000Z",
+          validatedAt: "2026-11-29T01:00:00.000Z",
+        },
+        {
+          id: "t-archived",
+          text: "Archived historical task",
+          completed: true,
+          status: "completed",
+          source: "vorteo",
+          archivedAt: "2026-11-30T00:05:00.000Z",
         },
       ],
       persistence: {
@@ -820,6 +856,8 @@ describe("projectAgentSnapshotSummary", () => {
     // Not queued any more, or on an archived thread: it will not be delivered, so it says nothing.
     expect(listed({ queue: null })).toEqual(open);
     expect(listed({ archived: true })).toEqual(open);
+    // Directory summaries keep every unarchived task (including completed/validated) and raw checks[],
+    // omitting only archived tasks and reporting their count in taskHistoryCounts.archived.
     expect(summary.tasks).toEqual([
       {
         id: "t-1",
@@ -828,10 +866,23 @@ describe("projectAgentSnapshotSummary", () => {
         status: "in_progress",
         owner: "worker-1",
         progress: 50,
-        source: "vorteo",
         checks: [{ text: "Tests pass", done: true }],
+        source: "vorteo",
+        blockedBy: ["t-0"],
+        wakeConditionKind: "deadline",
+        linkedAgentId: "worker-agent-42",
+      },
+      {
+        id: "t-done-history",
+        text: "Older validated task",
+        completed: true,
+        status: "completed",
+        source: "vorteo",
+        completedAt: "2026-11-29T00:00:00.000Z",
+        validatedAt: "2026-11-29T01:00:00.000Z",
       },
     ]);
+    expect(summary.taskHistoryCounts).toEqual({ completed: 0, archived: 1 });
     expect(summary.persistence).toEqual({
       provider: "claude",
       sessionId: "sess-1",

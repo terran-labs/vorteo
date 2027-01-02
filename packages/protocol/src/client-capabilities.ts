@@ -71,6 +71,10 @@ export const CLIENT_CAPS = {
   // that are still queued in listing summaries; another would go on showing a delivered one as
   // waiting.
   waitingQuestionAnswers: "waiting_question_answers",
+  // COMPAT(previewModels): added 2027-01-01; retain through 2027-07-01. Older clients reject
+  // `kind: "model"` in strict PreviewKindSchema, so the daemon filters model artifacts unless
+  // this capability is advertised.
+  previewModels: "preview_models",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

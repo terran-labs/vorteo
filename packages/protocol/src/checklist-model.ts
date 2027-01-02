@@ -142,42 +142,174 @@ export function normalizeTaskProgress(task: AgentTaskItem): AgentTaskItem {
 }
 
 /**
- * Apps from before checklist progress drop `progress` and `checks` when they parse an item, so
- * their expectedTask never contains them. Compare those fields only when the client sent them;
- * every other field keeps exact optimistic concurrency. Agents own these fields; editors never
- * change them.
+ * Strip summary-only derived fields from `expectedTask` and ignore fields omitted by older apps
+ * or directory summary projections so edits, checkbox toggles, and deletes work on tasks known
+ * only from a summary while keeping exact optimistic concurrency on every field the client sent.
  */
+function comparableExpected(expected: AgentTaskItem): AgentTaskItem {
+  const cleaned = { ...expected };
+  delete cleaned.checksSummary;
+  delete cleaned.wakeConditionKind;
+  delete cleaned.linkedAgentId;
+  return cleaned;
+}
+
 function comparableTask(expected: AgentTaskItem, current: AgentTaskItem): AgentTaskItem {
   const comparable = { ...current };
   if (!("progress" in expected)) delete comparable.progress;
   if (!("checks" in expected)) delete comparable.checks;
+  if (!("createdAt" in expected)) delete comparable.createdAt;
+  if (!("startedAt" in expected)) delete comparable.startedAt;
+  if (!("updatedAt" in expected)) delete comparable.updatedAt;
+  if (!("completedAt" in expected)) delete comparable.completedAt;
+  if (!("validatedAt" in expected)) delete comparable.validatedAt;
+  if (!("archivedAt" in expected)) delete comparable.archivedAt;
+  if (!("category" in expected)) delete comparable.category;
+  if (!("description" in expected)) delete comparable.description;
+  if (!("activeForm" in expected)) delete comparable.activeForm;
+  if (!("metadata" in expected)) delete comparable.metadata;
+  if (
+    !("wakeCondition" in expected) &&
+    "wakeConditionKind" in expected &&
+    current.wakeCondition?.kind === expected.wakeConditionKind
+  ) {
+    delete comparable.wakeCondition;
+  }
   return comparable;
 }
 
-export function mutateChecklist(
+function applyCategoryField(
+  task: AgentTaskItem,
+  category: string | null | undefined,
+): AgentTaskItem {
+  if (category === undefined) return task;
+  const next = { ...task };
+  const trimmed = category === null ? "" : category.trim();
+  if (!trimmed) delete next.category;
+  else next.category = trimmed;
+  return next;
+}
+
+function validateTasks(
   items: readonly AgentTaskItem[],
-  mutation: ChecklistMutation,
-  platform: { createId: () => string; equal: (left: unknown, right: unknown) => boolean },
+  mutation: Extract<ChecklistMutation, { operation: "validate" }>,
+  now: string,
 ): AgentTaskItem[] {
-  if ("text" in mutation && mutation.text !== undefined) {
-    const text = mutation.text.trim();
-    if (!text) throw new ChecklistError("invalid", "Task text must not be blank.");
-    mutation = { ...mutation, text };
-  }
-  if (mutation.operation === "create") {
-    const {
-      operation: _operation,
-      id = platform.createId(),
-      progress,
-      wakeCondition,
-      ...fields
-    } = mutation;
-    if (items.some((item) => item.id === id)) {
-      throw new ChecklistError("duplicate", `Task ${id} already exists. Read it before retrying.`);
+  const shouldValidate = mutation.validated !== false;
+  const targetIds = new Set(mutation.ids);
+  for (const id of targetIds) {
+    const task =
+      items.find((item) => item.id === id && item.source === "vorteo") ??
+      items.find((item) => item.id === id);
+    if (!task) throw new ChecklistError("not_found", `Task ${id} does not exist.`);
+    if (task.source !== "vorteo") {
+      throw new ChecklistError(
+        "provider_owned",
+        "Use the native provider task tool to edit this provider-owned task.",
+      );
     }
-    if (items.length >= 500)
-      throw new ChecklistError("limit", "A checklist can contain at most 500 tasks.");
-    const created = applyWakeCondition(
+    const isCompleted = task.completed || task.status === "completed";
+    if (shouldValidate && !isCompleted) {
+      throw new ChecklistError("invalid", "Only completed tasks can be validated.");
+    }
+  }
+  return items.map((item) => {
+    if (item.source !== "vorteo" || !item.id || !targetIds.has(item.id)) return item;
+    if (shouldValidate) {
+      return item.validatedAt ? item : { ...item, validatedAt: now };
+    }
+    if (item.validatedAt === undefined) return item;
+    const next = { ...item };
+    delete next.validatedAt;
+    return next;
+  });
+}
+
+export const MAX_ACTIVE_CHECKLIST_TASKS = 500;
+export const MAX_ARCHIVED_CHECKLIST_TASKS = 2000;
+
+function archiveTasks(
+  items: readonly AgentTaskItem[],
+  mutation: Extract<ChecklistMutation, { operation: "archive" }>,
+  now: string,
+): AgentTaskItem[] {
+  const shouldArchive = mutation.archived !== false;
+  const targetIds = new Set(mutation.ids);
+  let newlyTransitioned = 0;
+  for (const id of targetIds) {
+    const task =
+      items.find((item) => item.id === id && item.source === "vorteo") ??
+      items.find((item) => item.id === id);
+    if (!task) throw new ChecklistError("not_found", `Task ${id} does not exist.`);
+    if (task.source !== "vorteo") {
+      throw new ChecklistError(
+        "provider_owned",
+        "Use the native provider task tool to edit this provider-owned task.",
+      );
+    }
+    const isCompleted = task.completed || task.status === "completed";
+    if (shouldArchive && !isCompleted) {
+      throw new ChecklistError("invalid", "Only completed tasks can be archived.");
+    }
+    if (shouldArchive && !task.archivedAt) newlyTransitioned += 1;
+    if (!shouldArchive && task.archivedAt) newlyTransitioned += 1;
+  }
+  const existingArchived = items.filter((item) => Boolean(item.archivedAt)).length;
+  const existingActive = items.length - existingArchived;
+  if (shouldArchive && existingArchived + newlyTransitioned > MAX_ARCHIVED_CHECKLIST_TASKS) {
+    throw new ChecklistError(
+      "limit",
+      `A checklist can contain at most ${MAX_ARCHIVED_CHECKLIST_TASKS} archived tasks.`,
+    );
+  }
+  if (!shouldArchive && existingActive + newlyTransitioned > MAX_ACTIVE_CHECKLIST_TASKS) {
+    throw new ChecklistError(
+      "limit",
+      `Restoring these tasks would exceed the ${MAX_ACTIVE_CHECKLIST_TASKS} active task limit.`,
+    );
+  }
+  return items.map((item) => {
+    if (item.source !== "vorteo" || !item.id || !targetIds.has(item.id)) return item;
+    if (shouldArchive) {
+      return {
+        ...item,
+        validatedAt: item.validatedAt ?? now,
+        archivedAt: item.archivedAt ?? now,
+      };
+    }
+    if (item.archivedAt === undefined) return item;
+    const next = { ...item };
+    delete next.archivedAt;
+    return next;
+  });
+}
+
+function createTask(
+  items: readonly AgentTaskItem[],
+  mutation: Extract<ChecklistMutation, { operation: "create" }>,
+  id: string,
+  now: string,
+): AgentTaskItem[] {
+  const {
+    operation: _operation,
+    id: _ignored,
+    progress,
+    wakeCondition,
+    category,
+    ...fields
+  } = mutation;
+  if (items.some((item) => item.id === id)) {
+    throw new ChecklistError("duplicate", `Task ${id} already exists. Read it before retrying.`);
+  }
+  const activeCount = items.filter((item) => !item.archivedAt).length;
+  if (activeCount >= MAX_ACTIVE_CHECKLIST_TASKS) {
+    throw new ChecklistError(
+      "limit",
+      `A checklist can contain at most ${MAX_ACTIVE_CHECKLIST_TASKS} active tasks.`,
+    );
+  }
+  const created = applyCategoryField(
+    applyWakeCondition(
       {
         ...fields,
         ...(progress === null || progress === undefined ? {} : { progress }),
@@ -185,26 +317,84 @@ export function mutateChecklist(
         source: "vorteo",
         status: "pending",
         completed: false,
+        createdAt: now,
+        updatedAt: now,
       },
       wakeCondition,
-    );
-    const next: AgentTaskItem[] = [...items, normalizeTaskProgress(created)];
-    validateDependencies(next.filter((item) => item.source === "vorteo"));
-    return next;
+    ),
+    category,
+  );
+  const next: AgentTaskItem[] = [...items, normalizeTaskProgress(created)];
+  validateDependencies(next.filter((item) => item.source === "vorteo"));
+  return next;
+}
+
+function reorderTasks(items: readonly AgentTaskItem[], ids: readonly string[]): AgentTaskItem[] {
+  const managed = items.filter((item) => item.source === "vorteo");
+  const unarchived = managed.filter((item) => !item.archivedAt);
+  const archived = managed.filter((item) => Boolean(item.archivedAt));
+  const unique = new Set(ids);
+
+  const isFullSet = unique.size === managed.length && ids.length === managed.length;
+  const isUnarchivedSet =
+    archived.length > 0 && unique.size === unarchived.length && ids.length === unarchived.length;
+
+  if (!isFullSet && !isUnarchivedSet) {
+    throw new ChecklistError("order", "Supply every Vorteo task ID exactly once.");
+  }
+
+  const targetPool = isFullSet ? managed : unarchived;
+  const byId = new Map(targetPool.map((item) => [item.id, item]));
+  const ordered = ids.map((id) => {
+    const item = byId.get(id);
+    if (!item) throw new ChecklistError("order", `Unknown Vorteo task ${id}.`);
+    return item;
+  });
+  const trailingArchived = isFullSet ? [] : archived;
+  return [...items.filter((item) => item.source !== "vorteo"), ...ordered, ...trailingArchived];
+}
+
+function deleteTask(
+  items: readonly AgentTaskItem[],
+  current: AgentTaskItem,
+  id: string,
+): AgentTaskItem[] {
+  return items
+    .filter((item) => item !== current)
+    .map((item) => {
+      if (item.source !== "vorteo" || !item.blockedBy?.includes(id)) return item;
+      return Object.assign({}, item, {
+        blockedBy: item.blockedBy.filter((depId) => depId !== id),
+      });
+    });
+}
+
+export function mutateChecklist(
+  items: readonly AgentTaskItem[],
+  mutation: ChecklistMutation,
+  platform: {
+    createId: () => string;
+    equal: (left: unknown, right: unknown) => boolean;
+    now?: () => string;
+  },
+): AgentTaskItem[] {
+  const now = platform.now ? platform.now() : new Date().toISOString();
+  if ("text" in mutation && mutation.text !== undefined) {
+    const text = mutation.text.trim();
+    if (!text) throw new ChecklistError("invalid", "Task text must not be blank.");
+    mutation = { ...mutation, text };
+  }
+  if (mutation.operation === "create") {
+    return createTask(items, mutation, mutation.id ?? platform.createId(), now);
   }
   if (mutation.operation === "reorder") {
-    const managed = items.filter((item) => item.source === "vorteo");
-    const byId = new Map(managed.map((item) => [item.id, item]));
-    const unique = new Set(mutation.ids);
-    const completeOrder = unique.size === managed.length && mutation.ids.length === managed.length;
-    if (!completeOrder)
-      throw new ChecklistError("order", "Supply every Vorteo task ID exactly once.");
-    const ordered = mutation.ids.map((id) => {
-      const item = byId.get(id);
-      if (!item) throw new ChecklistError("order", `Unknown Vorteo task ${id}.`);
-      return item;
-    });
-    return [...items.filter((item) => item.source !== "vorteo"), ...ordered];
+    return reorderTasks(items, mutation.ids);
+  }
+  if (mutation.operation === "validate") {
+    return validateTasks(items, mutation, now);
+  }
+  if (mutation.operation === "archive") {
+    return archiveTasks(items, mutation, now);
   }
   const current =
     items.find((item) => item.id === mutation.id && item.source === "vorteo") ??
@@ -218,7 +408,10 @@ export function mutateChecklist(
   }
   if (
     mutation.expectedTask &&
-    !platform.equal(mutation.expectedTask, comparableTask(mutation.expectedTask, current))
+    !platform.equal(
+      comparableExpected(mutation.expectedTask),
+      comparableTask(mutation.expectedTask, current),
+    )
   ) {
     throw new ChecklistError(
       "conflict",
@@ -226,16 +419,9 @@ export function mutateChecklist(
     );
   }
   if (mutation.operation === "delete") {
-    return items
-      .filter((item) => item !== current)
-      .map((item) => {
-        if (item.source !== "vorteo" || !item.blockedBy?.includes(mutation.id)) return item;
-        return Object.assign({}, item, {
-          blockedBy: item.blockedBy.filter((id) => id !== mutation.id),
-        });
-      });
+    return deleteTask(items, current, mutation.id);
   }
-  return updateTask(items, current, mutation);
+  return updateTask(items, current, mutation, now);
 }
 
 /** Omission preserves the condition; null removes it from stored task data. */
@@ -289,6 +475,7 @@ function updateTask(
   items: readonly AgentTaskItem[],
   current: AgentTaskItem,
   mutation: Extract<ChecklistMutation, { operation: "update" }>,
+  now: string,
 ): AgentTaskItem[] {
   const {
     operation: _operation,
@@ -298,10 +485,32 @@ function updateTask(
     addBlockedBy,
     progress,
     wakeCondition,
+    category,
     ...fields
   } = mutation;
   const status = fields.status ?? current.status ?? "pending";
-  let updated: AgentTaskItem = { ...current, ...fields, status, completed: status === "completed" };
+  const wasCompleted = current.completed || current.status === "completed";
+  const isCompleted = status === "completed";
+  let updated: AgentTaskItem = {
+    ...current,
+    ...fields,
+    status,
+    completed: isCompleted,
+    updatedAt: now,
+  };
+  if (status === "in_progress" && updated.startedAt === undefined) {
+    updated.startedAt = now;
+  }
+  if (isCompleted && !wasCompleted) {
+    updated.completedAt = now;
+    delete updated.validatedAt;
+    delete updated.archivedAt;
+  } else if (!isCompleted && wasCompleted) {
+    delete updated.completedAt;
+    delete updated.validatedAt;
+    delete updated.archivedAt;
+  }
+  updated = applyCategoryField(updated, category);
   updated = applyWakeCondition(updated, wakeCondition);
   updated = applyProgressFields(current, updated, progress, fields.checks);
   assertChecksPassedForCompletion(updated, fields);

@@ -478,9 +478,37 @@ export function buildStoredAgentPayload(
   };
 }
 
+const SUMMARY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractSummaryLinkedAgentId(
+  metadata: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!metadata) return undefined;
+  const direct = metadata.agentId;
+  if (typeof direct === "string" && direct.trim().length > 0) return direct.trim();
+  const legacy = metadata.agent;
+  if (typeof legacy === "string" && SUMMARY_UUID_RE.test(legacy.trim())) return legacy.trim();
+  return undefined;
+}
+
+function pickTaskTimestamps(
+  task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
+): Partial<NonNullable<AgentSnapshotPayload["tasks"]>[number]> {
+  const out: Partial<NonNullable<AgentSnapshotPayload["tasks"]>[number]> = {};
+  if (task.createdAt !== undefined) out.createdAt = task.createdAt;
+  if (task.startedAt !== undefined) out.startedAt = task.startedAt;
+  if (task.updatedAt !== undefined) out.updatedAt = task.updatedAt;
+  if (task.completedAt !== undefined) out.completedAt = task.completedAt;
+  if (task.validatedAt !== undefined) out.validatedAt = task.validatedAt;
+  if (task.archivedAt !== undefined) out.archivedAt = task.archivedAt;
+  return out;
+}
+
 function compactSummaryTask(
   task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
 ): NonNullable<AgentSnapshotPayload["tasks"]>[number] {
+  const linkedAgentId = task.linkedAgentId ?? extractSummaryLinkedAgentId(task.metadata);
+  const wakeConditionKind = task.wakeConditionKind ?? task.wakeCondition?.kind;
   return {
     text: task.text,
     completed: task.completed,
@@ -488,8 +516,14 @@ function compactSummaryTask(
     ...(task.status !== undefined ? { status: task.status } : {}),
     ...(task.owner !== undefined ? { owner: task.owner } : {}),
     ...(task.progress !== undefined ? { progress: task.progress } : {}),
-    ...(task.source !== undefined ? { source: task.source } : {}),
     ...(task.checks !== undefined ? { checks: task.checks } : {}),
+    ...(task.source !== undefined ? { source: task.source } : {}),
+    ...(task.category !== undefined ? { category: task.category } : {}),
+    // An emptied list is sent too: leaving it out would keep the old dependencies in the app.
+    ...(task.blockedBy !== undefined ? { blockedBy: task.blockedBy } : {}),
+    ...pickTaskTimestamps(task),
+    ...(wakeConditionKind !== undefined ? { wakeConditionKind } : {}),
+    ...(linkedAgentId !== undefined ? { linkedAgentId } : {}),
   };
 }
 
@@ -518,12 +552,15 @@ function compactSummaryPersistence(
 /**
  * Lightweight directory projection for sidebar and global-badge consumers.
  * Omits thread journals, closed question history, heavy task prose/metadata,
- * and large prompt strings stored in persistence metadata.
+ * archived task records (reported via taskHistoryCounts.archived), and large
+ * prompt strings stored in persistence metadata.
  */
 export function projectAgentSnapshotSummary(
   snapshot: AgentSnapshotPayload,
-  /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
-  options?: { waitingAnswers?: boolean },
+  options?: {
+    /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
+    waitingAnswers?: boolean;
+  },
 ): AgentSnapshotPayload {
   const { journal: _journal, ...projected } = snapshot;
   projected.persistence = compactSummaryPersistence(snapshot.persistence);
@@ -535,7 +572,22 @@ export function projectAgentSnapshotSummary(
     );
   }
   if (snapshot.tasks !== undefined) {
-    projected.tasks = snapshot.tasks.map(compactSummaryTask);
+    let archivedHistory = 0;
+    const summaryTasks: NonNullable<AgentSnapshotPayload["tasks"]> = [];
+    for (const task of snapshot.tasks) {
+      if (task.archivedAt) {
+        archivedHistory += 1;
+        continue;
+      }
+      summaryTasks.push(compactSummaryTask(task));
+    }
+    projected.tasks = summaryTasks;
+    if (archivedHistory > 0) {
+      projected.taskHistoryCounts = {
+        completed: 0,
+        archived: archivedHistory,
+      };
+    }
   }
   return projected;
 }

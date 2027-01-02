@@ -165,6 +165,7 @@ function route(base: string, path: string): string {
 export function placeholderReason(version: Pick<PreviewVersion, "kind">): string {
   if (version.kind === "url") return "Live page";
   if (version.kind === "pdf") return "PDF";
+  if (version.kind === "model") return "3D model";
   return "No thumbnail here";
 }
 
@@ -176,6 +177,16 @@ export function thumbnailUrl(base: string, versionId: string): string {
 export function snapshotUrl(base: string, versionId: string, bare: boolean): string {
   const url = route(base, `/api/previews/snap/${encodeURIComponent(versionId)}/`);
   return bare ? `${url}?bare=1` : url;
+}
+
+/** Direct URL to a frozen 3D model entry so relative .gltf buffers resolve inside its snapshot. */
+export function modelSnapshotUrl(
+  base: string,
+  version: Pick<PreviewVersion, "id" | "entry">,
+): string {
+  if (!version.entry) return snapshotUrl(base, version.id, true);
+  const encodedEntry = version.entry.split("/").map(encodeURIComponent).join("/");
+  return route(base, `/api/previews/snap/${encodeURIComponent(version.id)}/${encodedEntry}`);
 }
 
 function isHttpsOrHttp(value: string): boolean {

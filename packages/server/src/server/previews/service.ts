@@ -165,7 +165,7 @@ export class PreviewsService {
     return {
       revision: gallery.revision,
       versions: gallery.versions.filter(
-        (version) => version.kind === "url" && Boolean(version.liveUrl),
+        (version) => version.kind === "url" && Boolean(version.liveUrl) && !version.archivedAt,
       ),
       variantSets: [],
     };
@@ -289,7 +289,14 @@ export class PreviewsService {
       // here could read an internal service into an image served without daemon auth.
       // PDFs have no renderer. Both show a placeholder in the gallery.
       const base = this.options.loopbackBaseUrl();
-      if (version.liveUrl || !version.entry || version.kind === "pdf" || !base) return;
+      if (
+        version.liveUrl ||
+        !version.entry ||
+        version.kind === "pdf" ||
+        version.kind === "model" ||
+        !base
+      )
+        return;
       if (!this.options.renderThumbnail) return;
       const allowedPrefix = `${base}/api/previews/snap/${version.id}/`;
       const url = `${allowedPrefix}${version.entry.split("/").map(encodeURIComponent).join("/")}?bare=1`;
@@ -441,6 +448,17 @@ export class PreviewsService {
       await store.clearScope(this.scopeOf(agentId), {
         agentId: action.scope === "thread" ? agentId : undefined,
         olderThanHours: action.olderThanHours,
+        includeLiveUrls: action.includeLiveUrls,
+      });
+      return { gallery: this.scoped(await this.changed(), agentId) };
+    }
+    if (action.kind === "archive") {
+      await store.archiveVersions(this.scopeOf(agentId), {
+        target: action.scope,
+        agentId: action.scope === "thread" ? agentId : undefined,
+        lineage: action.lineage,
+        versionId: action.versionId,
+        archived: action.archived,
         includeLiveUrls: action.includeLiveUrls,
       });
       return { gallery: this.scoped(await this.changed(), agentId) };

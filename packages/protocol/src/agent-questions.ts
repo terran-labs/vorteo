@@ -22,6 +22,22 @@ export function clipMime(path: string): string | undefined {
   return clipMimeTypes[path.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() ?? ""];
 }
 
+/** 3D model containers accepted for interactive orbit/zoom preview. */
+export const model3dMimeTypes: Readonly<Record<string, string>> = {
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+};
+
+export function model3dMime(path: string): string | undefined {
+  return model3dMimeTypes[path.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() ?? ""];
+}
+
+export function isModel3dMime(mimeType: string | undefined): boolean {
+  if (!mimeType) return false;
+  const normalized = mimeType.trim().toLowerCase().split(";")[0];
+  return normalized === "model/gltf-binary" || normalized === "model/gltf+json";
+}
+
 /** Unguessable token for media attached to a question option or answer. */
 export const QuestionMediaIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
@@ -91,9 +107,7 @@ export const QuestionOptionSchema = z.object({
     .array(QuestionMediaItemSchema)
     .max(12)
     .optional()
-    .describe(
-      "Optional images, audio clips or videos attached to this choice (pass absolute file paths in path).",
-    ),
+    .describe("Media files (images, audio, video, .glb/.gltf) as absolute paths."),
   // Added December 2026. Older apps ignore it and send the answer without words; the daemon's
   // COMPAT(agentQuestionNeedsNote) shim in questions/model.ts tells the agent.
   needsNote: z

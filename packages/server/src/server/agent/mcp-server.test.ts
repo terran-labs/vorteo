@@ -10451,6 +10451,9 @@ describe("thread checklist MCP tools", () => {
         description: "Card updates without reloading",
         status: "completed",
         completed: true,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+        completedAt: expect.any(String),
       };
       expect(read.structuredContent).toEqual({ task, blocks: [] });
       expect((await storage.get(agent.id))?.tasks).toEqual([task]);

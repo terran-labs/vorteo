@@ -25,8 +25,9 @@ import { useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
 import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { BrushCleaning, ChevronDown, ChevronRight, MoreVertical, X } from "lucide-react-native";
+import { Archive, ChevronDown, ChevronRight, MoreVertical, RotateCcw } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useProviderIcon } from "@/components/provider-icons";
 import { COMPOSER_TRACK_ROW_HOVER_GROUP, ComposerTrackRow } from "@/composer/tracks";
 import {
@@ -47,6 +48,7 @@ import type { Theme } from "@/styles/theme";
 import { getPanelManifest } from "@/panels/panel-manifest";
 import type { ProviderSubagentRow, SubagentRow } from "./select";
 import { useProviderSubagentStore } from "./provider-store";
+import { useArchivedSubagentRows } from "./use-archived-rows";
 import { isBulkArchivableFailedSubagent, isClearableSubagent } from "./row-group";
 import {
   buildSubagentHeaderSummary,
@@ -66,7 +68,8 @@ import { useBandChangeTints } from "@/card-list/band-change";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { CardRowTint } from "@/card-list/row-tint";
 
-const ThemedX = withUnistyles(X);
+const ThemedArchive = withUnistyles(Archive);
+const ThemedRotateCcw = withUnistyles(RotateCcw);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedMoreVertical = withUnistyles(MoreVertical);
@@ -86,6 +89,8 @@ const quietIconColorMapping = isWeb
 
 export interface SubagentsTrackProps {
   serverId: string;
+  /** Explicit parent thread ID so archived sub-agents remain reachable even after remounting with zero visible rows. */
+  parentAgentId?: string;
   rows: ProviderSubagentRow[];
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
 }
@@ -117,12 +122,63 @@ function hideRows(serverId: string, rows: readonly ProviderSubagentRow[]): void 
   }
 }
 
+function restoreRow(serverId: string, parentAgentId: string, subagentId: string): void {
+  useProviderSubagentStore.getState().restoreToTrack(serverId, parentAgentId, [subagentId]);
+}
+
+function ArchivedSubagentRow({
+  serverId,
+  row,
+  onOpen,
+  onRestore,
+}: {
+  serverId: string;
+  row: ProviderSubagentRow;
+  onOpen: (parentAgentId: string, subagentId: string) => void;
+  onRestore: (parentAgentId: string, subagentId: string) => void;
+}) {
+  const presentation = useRowPresentation(row, serverId);
+  const label = resolveRowLabel(presentation.label);
+  const handleOpen = useCallback(
+    () => onOpen(row.parentAgentId, row.id),
+    [onOpen, row.id, row.parentAgentId],
+  );
+  const handleRestore = useCallback(
+    () => onRestore(row.parentAgentId, row.id),
+    [onRestore, row.id, row.parentAgentId],
+  );
+  return (
+    <View style={styles.archivedSubRow} testID={`subagents-archived-row-${row.id}`}>
+      <PressHighlight
+        onPress={handleOpen}
+        style={styles.archivedSubMain}
+        accessibilityRole="button"
+      >
+        <Text style={[styles.rowLabel, styles.archivedSubLabel]} numberOfLines={1}>
+          {label}
+        </Text>
+      </PressHighlight>
+      <PressHighlight
+        onPress={handleRestore}
+        style={styles.restoreChip}
+        accessibilityRole="button"
+        accessibilityLabel={`Restore ${label}`}
+        testID={`subagents-restore-${row.id}`}
+      >
+        <ThemedRotateCcw size={12} uniProps={foregroundMutedColorMapping} />
+        <Text style={styles.restoreChipText}>Restore</Text>
+      </PressHighlight>
+    </View>
+  );
+}
+
 /**
  * The helpers a provider helper started, and the others its own call started, shown in that helper's
  * activity: they are not threads, so the sidebar has no row for them, and no launch row opens them.
  */
 export function SubagentsTrack({
   serverId,
+  parentAgentId,
   rows,
   onOpenProviderSubagent,
 }: SubagentsTrackProps): ReactElement | null {
@@ -131,6 +187,20 @@ export function SubagentsTrack({
   const toggleExpanded = useCallback(() => setExpanded((value) => !value), [setExpanded]);
   const [visibleCount, setVisibleCount] = useState(24);
   const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
+  const parentIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    if (parentAgentId) ids.add(parentAgentId);
+    for (const row of rows) ids.add(row.parentAgentId);
+    return Array.from(ids).sort().join("\n");
+  }, [parentAgentId, rows]);
+  const archivedRows = useArchivedSubagentRows(serverId, parentIdsKey);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const toggleArchived = useCallback(() => setArchivedOpen((v) => !v), []);
+  const archivedA11yState = useMemo(() => ({ expanded: archivedOpen }), [archivedOpen]);
+  const handleRestore = useCallback(
+    (ownerAgentId: string, subagentId: string) => restoreRow(serverId, ownerAgentId, subagentId),
+    [serverId],
+  );
   const enteredAt = useRetainedSubagentEnteredAt(rows);
   const groups = useMemo(() => groupSubagentRows(rows, enteredAt), [rows, enteredAt]);
   const finishedRows = useMemo(() => rows.filter(isClearableSubagent), [rows]);
@@ -161,7 +231,7 @@ export function SubagentsTrack({
     ),
     [rows, t],
   );
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && archivedRows.length === 0) return null;
   const title = t("subagents.providerTitle");
   const renderRow = (row: SubagentRow) =>
     row.kind === "provider" ? (
@@ -197,9 +267,9 @@ export function SubagentsTrack({
               onPress={hideFinished}
               disabled={finishedRows.length === 0}
               testID="subagents-track-archive-finished"
-              leftIcon={BrushCleaning}
+              leftIcon={Archive}
               accessibilityLabel={`${t("subagents.archiveFinishedAction")} (${finishedRows.length})`}
-              tooltipDescription="Clears finished sub-agents from this track. Running sub-agents remain."
+              tooltipDescription="Moves finished sub-agents into the collapsed Archived section for this session (resets on reload)."
             />
             {failedRows.length > 0 ? (
               <HideHelpersMenu
@@ -238,6 +308,45 @@ export function SubagentsTrack({
                 <Text style={styles.rowLabel}>Show more ({page.remaining})</Text>
               </ComposerTrackRow>
             )}
+            {archivedRows.length > 0 ? (
+              <View style={styles.archivedSection} testID="subagents-archived-section">
+                <PressHighlight
+                  onPress={toggleArchived}
+                  style={styles.archivedToggle}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Archived (${archivedRows.length})`}
+                  accessibilityState={archivedA11yState}
+                  aria-expanded={archivedOpen}
+                  testID="subagents-archived-fold"
+                >
+                  {archivedOpen ? (
+                    <ThemedChevronDown
+                      size={ROW_ICON_SIZE}
+                      uniProps={foregroundMutedColorMapping}
+                    />
+                  ) : (
+                    <ThemedChevronRight
+                      size={ROW_ICON_SIZE}
+                      uniProps={foregroundMutedColorMapping}
+                    />
+                  )}
+                  <Text style={styles.archivedToggleLabel}>
+                    {`Archived (${archivedRows.length})`}
+                  </Text>
+                </PressHighlight>
+                {archivedOpen
+                  ? archivedRows.map((row) => (
+                      <ArchivedSubagentRow
+                        key={row.id}
+                        serverId={serverId}
+                        row={row}
+                        onOpen={onOpenProviderSubagent}
+                        onRestore={handleRestore}
+                      />
+                    ))
+                  : null}
+              </View>
+            ) : null}
           </View>
         ) : null}
       </TaskCard>
@@ -373,7 +482,7 @@ function HideHelpersMenu({
       <DropdownMenuContent
         align="end"
         width={240}
-        sheetTitle="Hide sub-agents"
+        sheetTitle="Archive sub-agents"
         testID="subagents-group-provider-bulk-menu"
       >
         <DropdownMenuItem
@@ -381,14 +490,14 @@ function HideHelpersMenu({
           onSelect={onHideFinished}
           testID="subagents-group-provider-bulk-clear-finished"
         >
-          {`${t("subagents.archiveFinishedAction")} (${finishedCount})`}
+          {`${t("subagents.clearFinishedProvider")} (${finishedCount})`}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={onHideFailed}
           testID="subagents-group-provider-bulk-archive-failed"
         >
-          {`Hide failed (${failedCount})`}
+          {`${t("subagents.clearFailedProvider")} (${failedCount})`}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -549,7 +658,7 @@ function DismissButton({
           style={[quiet ? styles.actionButtonQuiet : styles.actionButton, rowActionStyle]}
         >
           {({ pressed }) => (
-            <ThemedX
+            <ThemedArchive
               size={ROW_ICON_SIZE}
               uniProps={pressed ? foregroundColorMapping : restMapping}
             />
@@ -622,6 +731,49 @@ const styles = StyleSheet.create((theme) => ({
   tooltipText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
+  },
+  archivedSection: {
+    marginTop: theme.spacing[1],
+    paddingTop: theme.spacing[1],
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.divider,
+  },
+  archivedToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1.5],
+  },
+  archivedToggleLabel: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  archivedSubRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1],
+  },
+  archivedSubMain: { flex: 1, minWidth: 0 },
+  archivedSubLabel: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundExtraMuted,
+  },
+  restoreChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  restoreChipText: {
+    fontSize: 11,
+    color: theme.colors.foregroundMuted,
   },
 }));
 

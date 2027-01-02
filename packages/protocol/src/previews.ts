@@ -9,7 +9,8 @@ import { z } from "zod";
 /** Unguessable version token. It doubles as the capability in snapshot and viewer URLs. */
 export const PreviewVersionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
-export const PreviewKindSchema = z.enum(["web", "deck", "image", "pdf", "url"]);
+// COMPAT(previewModels): "model" (.glb/.gltf) added 2027-01-01; gated on CLIENT_CAPS.previewModels.
+export const PreviewKindSchema = z.enum(["web", "deck", "image", "pdf", "url", "model"]);
 export type PreviewKind = z.infer<typeof PreviewKindSchema>;
 
 const RectSchema = z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() });
@@ -67,6 +68,8 @@ export const PreviewVersionSchema = z.object({
   rating: z.number().int().min(1).max(5).nullable(),
   approved: z.boolean(),
   annotations: z.array(PreviewAnnotationSchema),
+  // COMPAT(artifactsArchive): added 2027-01-01; non-destructive archive timestamp; older apps ignore it.
+  archivedAt: z.string().datetime().optional(),
 });
 export type PreviewVersion = z.infer<typeof PreviewVersionSchema>;
 
@@ -238,6 +241,15 @@ export const PreviewsActionSchema = z.discriminatedUnion("kind", [
     kind: z.literal("clear"),
     scope: z.enum(["thread", "workspace"]),
     olderThanHours: z.number().nonnegative().optional(),
+    includeLiveUrls: z.boolean().optional(),
+  }),
+  // COMPAT(artifactsArchive): added 2027-01-01; sent only when server advertises artifactsArchive.
+  z.object({
+    kind: z.literal("archive"),
+    scope: z.enum(["thread", "workspace", "lineage", "version"]),
+    lineage: z.string().min(1).max(120).optional(),
+    versionId: PreviewVersionIdSchema.optional(),
+    archived: z.boolean(),
     includeLiveUrls: z.boolean().optional(),
   }),
   /** Mint a one-time ticket that pairs the owner's browser with the review frame. */

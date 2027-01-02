@@ -232,8 +232,8 @@ test("card cleanup icons explain their effects", async ({ page }) => {
   await page.goto("/?demo=1");
   await page.getByTestId("sidebar-workspace-thread-demo-agent-0").click();
   for (const [id, label, detail] of [
-    ["checklist-clear-completed", "Clear completed tasks", "Deletes completed Vorteo tasks"],
-    ["journal-clear", "Clear journal", "Nothing is deleted"],
+    ["checklist-archive-completed", "Archive completed tasks", "collapsed Archived"],
+    ["journal-archive", "Archive journal", "collapsed Archived"],
   ]) {
     const button = page.getByTestId(id);
     await expect(button).toHaveAccessibleName(label);
@@ -248,6 +248,22 @@ test("card cleanup icons explain their effects", async ({ page }) => {
     await page.keyboard.press("Escape");
     await expect(tooltip).toHaveCount(0);
   }
+
+  // Exercise non-destructive Archive -> Archived accordion -> Restore on Tasks and Journal.
+  await page.getByTestId("checklist-archive-completed").click();
+  const checklistArchived = page.getByTestId("checklist-archived-fold");
+  await expect(checklistArchived).toBeVisible();
+  await checklistArchived.click();
+  const firstRestore = page.locator("[data-testid^='checklist-restore-']").first();
+  await expect(firstRestore).toBeVisible();
+  await firstRestore.click();
+
+  await page.getByTestId("journal-archive").click();
+  const journalArchived = page.getByTestId("journal-archived-fold");
+  await expect(journalArchived).toBeVisible();
+  await journalArchived.click();
+  await page.getByTestId("journal-show-history").click();
+  await expect(journalArchived).toHaveCount(0);
 });
 
 test("restores responsive sidebars without replacing manual preferences", async ({ page }) => {

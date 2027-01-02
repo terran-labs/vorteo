@@ -788,3 +788,33 @@ test("question-media serves non-raster and spoofed files as sandboxed downloads 
   expect(pdfRes.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
   expect(pdfRes.headers.get("x-content-type-options")).toBe("nosniff");
 });
+
+test("archive and restore actions mark archivedAt non-destructively without deleting snapshots", async () => {
+  const service = new PreviewsService({
+    store,
+    describeAgent: () => ({ workspaceId: "wks_archive" }),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const html = path.join(root, "deck.html");
+  await writeFile(html, "<h1>Deck</h1>", "utf8");
+  const version = await service.publish(
+    { title: "Pitch Deck", kind: "deck", lineage: "pitch-deck", path: html },
+    "agent-1",
+  );
+
+  const archived = await service.act(
+    { kind: "archive", scope: "lineage", lineage: "pitch-deck", archived: true },
+    "agent-1",
+  );
+  const archivedVersion = archived.gallery.versions.find((v) => v.id === version.id);
+  expect(archivedVersion?.archivedAt).toBeTruthy();
+
+  const restored = await service.act(
+    { kind: "archive", scope: "lineage", lineage: "pitch-deck", archived: false },
+    "agent-1",
+  );
+  const restoredVersion = restored.gallery.versions.find((v) => v.id === version.id);
+  expect(restoredVersion?.archivedAt).toBeUndefined();
+});
