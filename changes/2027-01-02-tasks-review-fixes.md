@@ -7,4 +7,4 @@
 
 ## Maintenance review
 
-Moved the archived sub-agent selector into `use-archived-rows.ts` with a test that failed on the old selector. README, onboarding and setup docs are unaffected.
+Moved the archived sub-agent selector into `use-archived-rows.ts` with a test that failed on the old selector. README, onboarding and setup docs are unaffected. Added a browser test that opens a real 3D model, checks that drawing stops when idle, and checks that files from other sites are never requested.
