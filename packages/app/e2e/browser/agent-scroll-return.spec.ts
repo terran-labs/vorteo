@@ -245,3 +245,55 @@ test("editing keys in an embedded question keep output following", async ({ page
     await longChat.cleanup();
   }
 });
+
+test("wheel input in the empty side margins scrolls the conversation", async ({ page }) => {
+  test.setTimeout(180_000);
+  const longChat = await seedLongMockAgentTimeline({ turns: 12 });
+  try {
+    await page.setViewportSize({ width: 1800, height: 800 });
+    await openAgentTimeline(page, longChat);
+    await expectTimelinePromptVisible(page, longChat.newestPrompt);
+    await expectChatAtBottom(page);
+
+    const offset = async () => (await readScrollMetrics(page)).offsetY;
+    const region = (await page
+      .getByTestId("thread-content-region")
+      .filter({ visible: true })
+      .boundingBox())!;
+    const column = (await page
+      .locator('[data-testid="agent-chat-scroll"]:visible')
+      .first()
+      .boundingBox())!;
+    const middle = column.y + column.height / 2;
+    const left = (region.x + column.x) / 2;
+    const right = (column.x + column.width + region.x + region.width) / 2;
+    expect(column.x - region.x, "Expected an empty left margin").toBeGreaterThan(80);
+
+    // Up from each margin, then down from each, by the distance the wheel reported.
+    for (const [x, delta] of [
+      [left, -300],
+      [right, -300],
+      [left, 200],
+      [right, 200],
+    ]) {
+      const before = await offset();
+      await page.mouse.move(x, middle);
+      await page.mouse.wheel(0, delta);
+      await expect.poll(async () => Math.round((await offset()) - before)).toBe(delta);
+    }
+
+    // The message field keeps its own wheel input.
+    const field = (await page
+      .getByRole("textbox", { name: "Message agent..." })
+      .filter({ visible: true })
+      .first()
+      .boundingBox())!;
+    const before = await offset();
+    await page.mouse.move(field.x + field.width / 2, field.y + field.height / 2);
+    await page.mouse.wheel(0, -200);
+    await page.waitForTimeout(300);
+    expect(await offset()).toBe(before);
+  } finally {
+    await longChat.cleanup();
+  }
+});

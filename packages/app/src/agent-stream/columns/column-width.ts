@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useContext, useMemo, type RefObject } from "react";
+import type { View } from "react-native";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 export const StreamColumnWidthContext = createContext<number | undefined>(undefined);
@@ -9,6 +10,12 @@ export const StreamColumnWidthContext = createContext<number | undefined>(undefi
  * stream columns.
  */
 export const StreamContentLeftContext = createContext<number | undefined>(undefined);
+
+/** The whole area around the transcript column, whose empty margins scroll the conversation. */
+export const StreamRegionContext = createContext<RefObject<View | null> | null>(null);
+
+/** Marks a part of the region that handles wheel input itself, see `useMarginWheelScroll`. */
+export const OWN_WHEEL_DATASET = { ownWheel: "true" };
 
 /**
  * Width cap for anything laid out in the transcript column. A resized text column can be wider
